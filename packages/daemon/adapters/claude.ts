@@ -1,0 +1,113 @@
+import { spawn } from 'node:child_process'
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import type { Query, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
+import { LIMITS, type FileDiff } from '../../protocol/index.ts'
+import { exec, profileEnv } from '../env.ts'
+import { bound, clean } from '../redact.ts'
+import type { Adapter, Outcome, RunContext, Running } from './types.ts'
+
+// Aliases accepted by `claude --model`; "default" is represented by no model at all.
+const MODELS = ['fable', 'opus', 'sonnet', 'haiku']
+// Tools that start work outside this turn, or that need a richer interface than allow/deny.
+const DISALLOWED = ['AskUserQuestion', 'CronCreate', 'CronDelete', 'ScheduleWakeup', 'RemoteTrigger', 'PushNotification', 'SendMessage', 'SendToProject', 'SendToProjectContext', 'EnterWorktree', 'ExitWorktree', 'Monitor']
+
+export function describe(name: string, i: any): string {
+  if (typeof i?.command === 'string') return i.command
+  if (name === 'Edit') return `${i.file_path}\n- ${String(i.old_string).replaceAll('\n', '\n- ')}\n+ ${String(i.new_string).replaceAll('\n', '\n+ ')}`
+  if (name === 'Write') return `${i.file_path}\n+ ${String(i.content).replaceAll('\n', '\n+ ')}`
+  return JSON.stringify(i, null, 1)
+}
+const brief = (name: string, i: any, cwd: string) => clean(String(i?.command ?? i?.file_path?.replace(cwd + '/', '') ?? i?.pattern ?? i?.query ?? i?.url ?? i?.description ?? name)).slice(0, 2000)
+function fileDiff(r: any, cwd: string): FileDiff[] | undefined {
+  if (!r?.filePath || !Array.isArray(r.structuredPatch)) return
+  let lines: string[] = r.structuredPatch.flatMap((h: any) => [`@@ -${h.oldStart},${h.oldLines} +${h.newStart},${h.newLines} @@`, ...h.lines])
+  if (!lines.length && r.type === 'create') { const l = String(r.content).replace(/\n$/, '').split('\n'); lines = [`@@ -0,0 +1,${l.length} @@`, ...l.map((x) => '+' + x)] }
+  return [{ path: String(r.filePath).replace(cwd + '/', ''), diff: bound(clean(lines.join('\n')), LIMITS.output), additions: lines.filter((l) => l[0] === '+').length, deletions: lines.filter((l) => l[0] === '-').length }]
+}
+/** Repository settings can inject environment or key helpers, which would silently bill an API account. */
+export function projectAuthOverride(cwd: string) {
+  for (const f of ['.claude/settings.json', '.claude/settings.local.json']) {
+    const p = join(cwd, f)
+    if (!existsSync(p)) continue
+    try { const s = JSON.parse(readFileSync(p, 'utf8')); if (s.apiKeyHelper || Object.keys(s.env ?? {}).some((k) => /^(ANTHROPIC_|CLAUDE_CODE_USE_|CLAUDE_CONFIG_DIR|CLAUDE_CODE_OAUTH)/.test(k))) return f } catch { /* the CLI ignores invalid settings too */ }
+  }
+}
+
+export const claude: Adapter = {
+  async check(p) {
+    const env = profileEnv(p), v = await exec(p.command, ['--version'], env)
+    if (v.code) return { status: 'missing_cli', fix: 'Install Claude Code on this machine, then check again.', models: [] }
+    const version = v.out.trim().split(' ')[0], a = await exec(p.command, ['auth', 'status'], env)
+    let s: any; try { s = JSON.parse(a.out) } catch { /* treated as signed out */ }
+    if (!s?.loggedIn) return { status: 'signed_out', version, fix: `Run: sessions login ${p.id}`, models: MODELS }
+    if (p.auth === 'subscription' && s.authMethod !== 'claude.ai') return { status: 'error', version, fix: `This login uses ${String(s.authMethod).slice(0, 40)}, not a subscription. Run: sessions login ${p.id}`, models: MODELS }
+    return { status: 'ready', version, models: MODELS }
+  },
+  start(c: RunContext): Running {
+    let cancelled = false, end = () => {}
+    const closed = new Promise<void>((r) => { end = r })
+    const input = async function* (): AsyncGenerator<SDKUserMessage> { yield { type: 'user', message: { role: 'user', content: c.prompt }, parent_tool_use_id: null }; await closed }
+    let q: Query | undefined
+    const done = (async (): Promise<Outcome> => {
+      const over = c.profile.auth === 'subscription' && projectAuthOverride(c.cwd)
+      if (over) return { status: 'failed', error: `${over} in this repository overrides Claude authentication. Nothing was sent.` }
+      // Loaded on use: the SDK is installed from npm on each machine under Anthropic's own terms, never redistributed by the hub.
+      const sdk = await import('@anthropic-ai/claude-agent-sdk').catch(() => null)
+      if (!sdk) return { status: 'failed', error: 'The Claude Agent SDK is not installed. Run the Sessions installer again on this machine.' }
+      if (cancelled) return { status: 'cancelled' }
+      q = sdk.query({
+        prompt: input(),
+        options: {
+          cwd: c.cwd, env: c.env, pathToClaudeCodeExecutable: c.profile.command, model: c.model ?? undefined, resume: c.nativeId ?? undefined,
+          settingSources: ['project'], permissionMode: (c.profile.permission as 'default') ?? 'default', includePartialMessages: true, disallowedTools: DISALLOWED,
+          systemPrompt: { type: 'preset', preset: 'claude_code' },
+          spawnClaudeCodeProcess: (o) => spawn(o.command, o.args, { cwd: o.cwd, env: o.env as Record<string, string>, stdio: ['pipe', 'pipe', 'ignore'], signal: o.signal }) as any,
+          canUseTool: async (tool, i, o) => {
+            const d = await c.ask({ tool, command: clean(describe(tool, i)), reason: o.decisionReason && clean(o.decisionReason), item: o.toolUseID })
+            return d === 'allow' ? { behavior: 'allow', updatedInput: i } : { behavior: 'deny', message: 'The user denied this action. Do not retry it; explain or ask how to continue.' }
+          },
+        },
+      })
+      const streamed = new Set<string>()
+      let msg = '', nativeId = c.nativeId ?? undefined, result: Outcome | undefined
+      try {
+        for await (const m of q) {
+          if (m.type === 'system' && m.subtype === 'init') {
+            nativeId = m.session_id
+            if (c.profile.auth === 'subscription' && m.apiKeySource && m.apiKeySource !== 'none' && (m.apiKeySource as string) !== 'oauth') { cancelled = true; q.close(); return { status: 'failed', nativeId, error: 'Claude reported API-key authentication for a subscription login. The turn was stopped.' } }
+            c.emit({ type: 'run_started', nativeId, model: m.model })
+          } else if (m.type === 'stream_event') {
+            const e = m.event
+            if (m.parent_tool_use_id) continue
+            if (e.type === 'message_start') msg = e.message.id
+            else if (e.type === 'content_block_delta' && e.delta.type === 'text_delta') { streamed.add(msg); c.text(`${msg}:${e.index}`, e.delta.text) }
+          } else if (m.type === 'assistant') {
+            if (m.error === 'authentication_failed') c.emit({ type: 'notice', level: 'error', code: 'auth', message: `${c.profile.label} is signed out.`, recovery: `On the machine, run: sessions login ${c.profile.id}` })
+            for (const [n, b] of m.message.content.entries()) {
+              if (b.type === 'text' && !m.parent_tool_use_id && !streamed.has(m.message.id)) c.text(`${m.message.id}:${m.uuid}:${n}`, b.text)
+              else if (b.type === 'tool_use') c.emit({ type: 'tool_started', item: b.id, name: b.name, summary: brief(b.name, b.input, c.cwd) })
+            }
+          } else if (m.type === 'user' && Array.isArray(m.message.content)) {
+            for (const b of m.message.content) {
+              if (b.type !== 'tool_result') continue
+              const out = clean(typeof b.content === 'string' ? b.content : (b.content ?? []).map((x: any) => x.type === 'text' ? x.text : `[${x.type}]`).join('\n')), r = m.tool_use_result as any
+              const code = out.match(/^(?:Error: )?Exit code (\d+)/)?.[1], declined = /user denied this action/i.test(out)
+              c.emit({ type: 'tool_finished', item: b.tool_use_id, status: declined ? 'declined' : b.is_error ? 'failed' : 'completed', output: bound(out, LIMITS.output), exitCode: code ? Number(code) : typeof r?.stdout === 'string' && !r.interrupted && !b.is_error ? 0 : null, files: fileDiff(r, c.cwd) })
+            }
+          } else if (m.type === 'rate_limit_event') {
+            const l = m.rate_limit_info
+            if (l.status === 'rejected') c.emit({ type: 'notice', level: 'error', code: 'limit', message: `${c.profile.label} has reached its usage limit.`, recovery: 'Continue on another login, or wait for the reset.', resetsAt: l.resetsAt ? l.resetsAt * 1000 : null })
+            else if (l.isUsingOverage) c.emit({ type: 'notice', level: 'warn', code: 'overage', message: `${c.profile.label} is now using paid extra usage, as enabled in that Claude account.` })
+          } else if (m.type === 'result') {
+            const bad = m.subtype !== 'success' || m.is_error
+            result = { status: cancelled ? 'cancelled' : bad ? 'failed' : 'completed', nativeId, error: cancelled || !bad ? undefined : clean(m.subtype === 'success' ? m.result : m.errors.join('\n')).slice(0, 2000) || m.subtype }
+            end()
+          }
+        }
+      } catch (e: any) { if (!result) result = cancelled ? { status: 'cancelled', nativeId } : { status: 'failed', nativeId, error: clean(e.message).slice(0, 2000) } } finally { end() }
+      return result ?? { status: cancelled ? 'cancelled' : 'failed', nativeId, error: cancelled ? undefined : 'Claude exited before finishing the turn.' }
+    })()
+    return { done, cancel() { cancelled = true; if (!q) return end(); q.interrupt().catch(() => {}); setTimeout(() => { end(); q!.close() }, 4000).unref() } }
+  },
+}

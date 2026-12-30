@@ -1,0 +1,251 @@
+import { serve } from '@hono/node-server'
+import { Hono, type Context } from 'hono'
+import { bodyLimit } from 'hono/body-limit'
+import { HTTPException } from 'hono/http-exception'
+import { WebSocketServer } from 'ws'
+import type { IncomingMessage, Server } from 'node:http'
+import { existsSync, readFileSync } from 'node:fs'
+import { extname, join, normalize } from 'node:path'
+import { randomInt } from 'node:crypto'
+import { z } from 'zod'
+import { FromBrowser, Id, LIMITS, Model, Target } from '../protocol/index.ts'
+import type { Config } from './config.ts'
+import { Db } from './db.ts'
+import { Auth, type Env } from './auth.ts'
+import { Service, type Client } from './service.ts'
+import { toMarkdown } from './context.ts'
+import { fail, limiter, sha, token } from './util.ts'
+
+const Uuid = z.string().uuid(), Text = z.string().trim().min(1).max(LIMITS.prompt)
+const MIME: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json', '.sh': 'text/plain; charset=utf-8', '.map': 'application/json' }
+const ALPHABET = 'ABCDEFGHJKMNPQRSTVWXYZ23456789'
+
+export async function startHub(cfg: Config) {
+  const db = new Db(cfg.DATABASE_URL)
+  await db.migrate(cfg.MIGRATIONS_DIR ?? join(import.meta.dirname, 'migrations'))
+  const auth = new Auth(cfg, db), svc = new Service(cfg, db)
+  auth.onAccessChange = (u) => svc.enforce(u)
+  auth.onSessionEnd = (ids) => { for (const c of svc.clients) if (ids.includes(c.user.session)) { svc.send(c, { t: 'signed_out' }); c.ws.close(4401, 'signed out') } }
+  await svc.boot()
+
+  const app = new Hono<Env>()
+  const body = async <T extends z.ZodTypeAny>(c: Context, s: T): Promise<z.infer<T>> => {
+    const r = s.safeParse(await c.req.json().catch(() => null))
+    return r.success ? r.data : fail(400, 'Invalid request: ' + r.error.issues.map((i) => `${i.path.join('.')} ${i.message}`).join('; ').slice(0, 300))
+  }
+  const uuid = (c: Context, k = 'id') => { const r = Uuid.safeParse(c.req.param(k)); return r.success ? r.data : fail(404, 'Not found.') }
+  const ip = (c: Context) => (cfg.TRUST_PROXY && c.req.header('x-forwarded-for')?.split(',').at(-1)?.trim()) || (c.env as any)?.incoming?.socket?.remoteAddress || 'unknown'
+  const loginLimit = limiter(30, 60_000), enrollLimit = limiter(10, 60_000), pollLimit = limiter(120, 60_000), codeLimit = limiter(20, 60_000)
+
+  app.onError((e, c) => {
+    if (e instanceof HTTPException) return c.json({ error: e.message }, e.status)
+    console.error('request failed:', c.req.method, c.req.path, e.message)
+    return c.json({ error: 'Something went wrong on the hub. Try again.' }, 500)
+  })
+  app.use(async (c, next) => {
+    await next()
+    c.header('x-content-type-options', 'nosniff'); c.header('referrer-policy', 'no-referrer'); c.header('x-frame-options', 'DENY')
+    c.header('content-security-policy', `default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ${cfg.origin.replace(/^http/, 'ws')}; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`)
+    if (c.req.path.startsWith('/api') || c.req.path.startsWith('/auth')) c.header('cache-control', 'no-store')
+  })
+  app.use(bodyLimit({ maxSize: 1_000_000, onError: () => fail(413, 'That is too large to send.') }))
+
+  app.get('/healthz', async (c) => { await db.one('select 1'); return c.text('ok') })
+  app.get('/auth/login', (c) => loginLimit(ip(c)) ? auth.login(c) : fail(429, 'Too many attempts.'))
+  app.get('/auth/callback', (c) => auth.callback(c))
+  app.post('/auth/backchannel-logout', (c) => auth.backchannel(c))
+  app.post('/auth/logout', auth.require, (c) => auth.logout(c))
+
+  // ----- enrollment, machine side: outbound HTTPS only -----
+  app.post('/api/enroll', async (c) => {
+    if (!enrollLimit(ip(c))) return fail(429, 'Too many enrollment attempts. Wait a minute.')
+    const b = await body(c, z.object({ name: z.string().trim().min(1).max(64).regex(/^[\w.-]+$/), credentialHash: z.string().regex(/^[0-9a-f]{64}$/) }))
+    const code = Array.from({ length: 8 }, () => ALPHABET[randomInt(ALPHABET.length)]).join(''), poll = token()
+    const fingerprint = sha('fp:' + b.credentialHash).slice(0, 16).toUpperCase().match(/.{4}/g)!.join(' ')
+    await db.rows('delete from enrollments where expires_at < now()')
+    await db.rows(`insert into enrollments(code_hash,poll_hash,name,fingerprint,credential_hash,expires_at) values ($1,$2,$3,$4,$5, now() + interval '5 minutes')`, [sha(code), sha(poll), b.name, fingerprint, b.credentialHash])
+    return c.json({ code: code.slice(0, 4) + ' ' + code.slice(4), poll, fingerprint, expiresIn: 300 })
+  })
+  app.post('/api/enroll/poll', async (c) => {
+    if (!pollLimit(ip(c))) return fail(429, 'Slow down.')
+    const b = await body(c, z.object({ poll: z.string().max(100) }))
+    const e = await db.one('select machine_id from enrollments where poll_hash=$1 and expires_at > now()', [sha(b.poll)])
+    if (!e) return fail(410, 'The enrollment code expired.')
+    return c.json({ machineId: e.machine_id })
+  })
+
+  // ----- signed-in API -----
+  const api = new Hono<Env>()
+  api.use(auth.require)
+  const admin = (c: Context<Env>) => c.get('user').isAdmin ? c.get('user') : fail(404, 'Not found.')
+  api.get('/state', async (c) => {
+    const u = c.get('user')
+    return c.json({ me: { id: u.id, name: u.name ?? u.email ?? 'You', email: u.email, isAdmin: u.isAdmin, csrf: u.csrf }, contact: cfg.ADMIN_CONTACT, threads: await svc.threads(u.id, (c.req.query('q') ?? '').slice(0, 200)), machines: await svc.machines(u) })
+  })
+  api.post('/threads', async (c) => {
+    const b = await body(c, z.object({ target: Target, text: Text, actionId: Id }))
+    return c.json({ id: await svc.create(c.get('user'), b.target, b.text, b.actionId) })
+  })
+  api.patch('/threads/:id', async (c) => {
+    const b = await body(c, z.object({ title: z.string().trim().min(1).max(120).optional(), pinned: z.boolean().optional(), archived: z.boolean().optional() }))
+    const t = await svc.thread(c.get('user').id, uuid(c))
+    await db.rows('update threads set title=coalesce($2,title), pinned=coalesce($3,pinned), archived=coalesce($4,archived) where id=$1', [t.id, b.title ?? null, b.pinned ?? null, b.archived ?? null])
+    svc.poke(t.owner)
+    return c.json({ ok: true })
+  })
+  api.get('/threads/:id/events', async (c) => {
+    const t = await svc.thread(c.get('user').id, uuid(c))
+    return c.json({ events: await svc.events(t.id, Number(c.req.query('after')) || 0, 1000) })
+  })
+  api.post('/threads/:id/messages', async (c) => {
+    const b = await body(c, z.object({ text: Text, model: Model.nullish(), actionId: Id }))
+    await svc.message(c.get('user'), uuid(c), b.text, b.model, b.actionId)
+    return c.json({ ok: true })
+  })
+  api.post('/threads/:id/stop', async (c) => c.json(await svc.stop(c.get('user'), uuid(c))))
+  api.get('/threads/:id/diff', async (c) => c.json(await svc.diff(c.get('user'), uuid(c))))
+  api.get('/threads/:id/export', async (c) => {
+    const t = await svc.thread(c.get('user').id, uuid(c))
+    c.header('content-disposition', `attachment; filename="session-${t.id.slice(0, 8)}.md"`); c.header('content-type', 'text/markdown; charset=utf-8')
+    return c.body(toMarkdown(t.title, await svc.events(t.id)))
+  })
+  api.post('/approvals/:id', async (c) => {
+    const b = await body(c, z.object({ decision: z.enum(['allow', 'deny']) })), id = Id.safeParse(c.req.param('id'))
+    if (!id.success) return fail(404, 'Not found.')
+    await svc.decide(c.get('user'), id.data, b.decision)
+    return c.json({ ok: true })
+  })
+  api.post('/threads/:id/handoffs', async (c) => c.json(await svc.prepareHandoff(c.get('user'), uuid(c), await body(c, z.object({ machineId: Uuid, profileId: Id, model: Model.nullish() })))))
+  api.post('/handoffs/:id/commit', async (c) => {
+    const b = await body(c, z.object({ confirm: z.literal(true), context: z.string().max(LIMITS.context), untracked: z.array(z.string().max(4096)).max(LIMITS.files), text: z.string().max(LIMITS.prompt), actionId: Id }))
+    await svc.commitHandoff(c.get('user'), uuid(c), b)
+    return c.json({ ok: true })
+  })
+  api.post('/handoffs/:id/cancel', async (c) => { await svc.cancelHandoff(c.get('user'), uuid(c)); return c.json({ ok: true }) })
+  api.post('/machines/:id/check', async (c) => {
+    const u = c.get('user'), id = uuid(c)
+    if (!u.isAdmin && !(await svc.canUse(u.id, id))) return fail(404, 'Not found.')
+    return c.json(await svc.remote(svc.links.call(id, 'profiles.check', {}, 60_000)))
+  })
+
+  // ----- administration -----
+  const code = z.object({ code: z.string().transform((s) => s.replace(/[\s-]/g, '').toUpperCase()).pipe(z.string().length(8)) })
+  api.post('/enrollments/lookup', async (c) => {
+    const u = admin(c), b = await body(c, code)
+    if (!codeLimit(u.id)) return fail(429, 'Too many attempts. Wait a minute.')
+    const e = await db.one('select name, fingerprint, expires_at from enrollments where code_hash=$1 and machine_id is null and expires_at > now()', [sha(b.code)])
+    return e ? c.json({ name: e.name, fingerprint: e.fingerprint, expiresAt: e.expires_at }) : fail(404, 'That code is wrong, used or expired. Run the enroll command again.')
+  })
+  api.post('/enrollments/approve', async (c) => {
+    const u = admin(c), b = await body(c, code.extend({ fingerprint: z.string().max(40) }))
+    if (!codeLimit(u.id)) return fail(429, 'Too many attempts. Wait a minute.')
+    const id = await db.tx(async (q) => {
+      const e = await db.one('select * from enrollments where code_hash=$1 and fingerprint=$2 and machine_id is null and expires_at > now() for update', [sha(b.code), b.fingerprint], q)
+      if (!e) return fail(410, 'That code is wrong, used or expired. Run the enroll command again.')
+      const m = (await db.one('insert into machines(name,fingerprint,credential_hash) values ($1,$2,$3) returning id', [e.name, e.fingerprint, e.credential_hash], q))!
+      await q.query('update enrollments set machine_id=$2, approved_by=$3 where code_hash=$1', [sha(b.code), m.id, u.id])
+      await q.query('insert into direct_grants values ($1,$2)', [u.id, m.id])
+      await svc.audit(u.id, 'machine.enroll', m.id, { name: e.name, fingerprint: e.fingerprint }, q)
+      return m.id
+    })
+    svc.poke(u.id)
+    return c.json({ id })
+  })
+  api.get('/machines/:id/access', async (c) => {
+    admin(c); const id = uuid(c)
+    return c.json({
+      users: await db.rows(`select u.id, coalesce(u.name,u.email,u.subject) as name, u.email, u.is_admin as "isAdmin", exists(select 1 from direct_grants d where d.user_id=u.id and d.machine_id=$1) as direct,
+        exists(select 1 from machine_access a where a.user_id=u.id and a.machine_id=$1) as effective from users u order by 2`, [id]),
+      groups: (await db.rows('select group_name from group_grants where machine_id=$1 order by 1', [id])).map((r) => r.group_name),
+    })
+  })
+  api.post('/machines/:id/access', async (c) => {
+    const u = admin(c), id = uuid(c), b = await body(c, z.object({ allow: z.boolean() }).and(z.union([z.object({ userId: Uuid }), z.object({ group: z.string().trim().min(1).max(200) })])))
+    if (!(await db.one('select 1 from machines where id=$1 and revoked_at is null', [id]))) return fail(404, 'Unknown machine.')
+    if ('userId' in b) {
+      if (!(await db.one('select 1 from users where id=$1', [b.userId]))) return fail(404, 'Unknown person.')
+      await db.rows(b.allow ? 'insert into direct_grants values ($1,$2) on conflict do nothing' : 'delete from direct_grants where user_id=$1 and machine_id=$2', [b.userId, id])
+    } else await db.rows(b.allow ? 'insert into group_grants values ($1,$2) on conflict do nothing' : 'delete from group_grants where group_name=$1 and machine_id=$2', [b.group, id])
+    await svc.audit(u.id, b.allow ? 'access.grant' : 'access.revoke', id, 'userId' in b ? { user: b.userId } : { group: b.group })
+    if ('userId' in b) await svc.enforce(b.userId)
+    else { await svc.enforce(); for (const cl of svc.clients) svc.send(cl, { t: 'state' }) }
+    return c.json({ ok: true })
+  })
+  api.delete('/machines/:id', async (c) => { await svc.disconnectMachine(admin(c), uuid(c)); return c.json({ ok: true }) })
+  api.get('/audit', async (c) => { admin(c); return c.json(await db.rows('select a.at, coalesce(u.name,u.subject) as actor, a.action, a.target, a.detail from audit a left join users u on u.id=a.actor order by a.id desc limit 200')) })
+  app.route('/api', api)
+  app.all('/api/*', () => fail(404, 'Not found.'))
+
+  // ----- static files -----
+  const file = (root: string | undefined, path: string) => {
+    if (!root) return
+    const p = join(root, normalize('/' + path))
+    return existsSync(p) && extname(p) ? { data: readFileSync(p), type: MIME[extname(p)] ?? 'application/octet-stream' } : undefined
+  }
+  app.get('/download/:name', (c) => {
+    const f = file(cfg.DOWNLOAD_DIR, c.req.param('name'))
+    if (!f) return fail(404, 'Not found.')
+    c.header('content-type', f.type)
+    return c.body(c.req.param('name') === 'install.sh' ? f.data.toString().replaceAll('__HUB__', cfg.origin) : f.data)
+  })
+  app.get('*', (c) => {
+    const f = file(cfg.WEB_DIR, c.req.path) ?? (extname(c.req.path) ? undefined : file(cfg.WEB_DIR, 'index.html'))
+    if (!f) return c.text('Not found', 404)
+    c.header('content-type', f.type); c.header('cache-control', c.req.path.startsWith('/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache')
+    return c.body(f.data)
+  })
+
+  // ----- sockets -----
+  const wsDaemon = new WebSocketServer({ noServer: true, maxPayload: LIMITS.frame }), wsBrowser = new WebSocketServer({ noServer: true, maxPayload: 64_000 })
+  const server = await new Promise<Server>((ok) => { const s = serve({ fetch: app.fetch, port: cfg.PORT, hostname: cfg.HOST }, () => ok(s)) as Server })
+  server.on('upgrade', async (req: IncomingMessage, socket, head) => {
+    const deny = (s: string) => socket.end(`HTTP/1.1 ${s}\r\nconnection: close\r\ncontent-length: 0\r\n\r\n`)
+    socket.on('error', () => {})
+    try {
+      const path = new URL(req.url ?? '/', 'http://x').pathname
+      if (path === '/api/daemon') {
+        const [id, secret] = (req.headers.authorization?.match(/^Bearer (.+)$/)?.[1] ?? '').split('.')
+        const m = id && secret && Uuid.safeParse(id).success && await db.one('select id, revoked_at from machines where id=$1 and credential_hash=$2', [id, sha(secret)])
+        if (!m) return deny('401 Unauthorized')
+        wsDaemon.handleUpgrade(req, socket, head, (ws) => m.revoked_at ? ws.close(4401, 'machine disconnected by administrator') : svc.links.attach(m.id, ws))
+      } else if (path === '/api/live') {
+        if (req.headers.origin !== cfg.origin) return deny('403 Forbidden')
+        const user = await auth.userFromHeader(req.headers.cookie)
+        if (!user) return deny('401 Unauthorized')
+        wsBrowser.handleUpgrade(req, socket, head, (ws) => {
+          const cl: Client = { ws, user, subs: new Map() }
+          svc.clients.add(cl)
+          let alive = true
+          const t = setInterval(() => { if (!alive) return ws.terminate(); alive = false; ws.ping() }, 20_000)
+          ws.on('pong', () => { alive = true }); ws.on('error', () => {})
+          ws.on('close', () => { clearInterval(t); svc.clients.delete(cl) })
+          ws.on('message', (raw) => {
+            let m
+            try { m = FromBrowser.parse(JSON.parse(raw.toString())) } catch { return ws.close(4400, 'invalid') }
+            if (!Uuid.safeParse(m.threadId).success) return svc.send(cl, { t: 'removed', threadId: m.threadId })
+            if (m.t === 'unsubscribe') cl.subs.delete(m.threadId)
+            else if (cl.subs.size < 20) svc.subscribe(cl, m.threadId, m.after).catch((e) => { console.error('subscribe:', e.message); ws.close(1011) })
+          })
+          svc.send(cl, { t: 'state' })
+        })
+      } else deny('404 Not Found')
+    } catch (e: any) { console.error('upgrade:', e.message); deny('500 Internal Server Error') }
+  })
+
+  let busy = false
+  const sweep = setInterval(async () => {
+    if (busy) return
+    busy = true
+    try { await auth.reconcile(); await svc.enforce() } catch (e: any) { console.error('sweep:', e.message) } finally { busy = false }
+  }, cfg.SWEEP_SECONDS * 1000)
+  console.log(`Sessions hub on ${cfg.HOST}:${cfg.PORT} for ${cfg.origin}`)
+  return {
+    db, svc,
+    async close() {
+      clearInterval(sweep); svc.links.close()
+      for (const c of svc.clients) c.ws.terminate()
+      server.closeAllConnections(); await new Promise((r) => server.close(r))
+      await new Promise((r) => setTimeout(r, 50)); await db.pool.end()
+    },
+  }
+}

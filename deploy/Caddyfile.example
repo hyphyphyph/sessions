@@ -1,0 +1,4 @@
+# For a Caddy container attached to the same external edge network.
+agents.example.com {
+	reverse_proxy sessions-hub:8080
+}

@@ -1,0 +1,51 @@
+{
+  "name": "sessions",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "packageManager": "pnpm@12.29.0",
+  "devDependencies": {
+    "@playwright/test": "^1.66.1",
+    "@types/node": "^26.6.12",
+    "@types/pg": "^8.23.1",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@types/ws": "^8.18.2",
+    "@vitejs/plugin-react": "^6.4.0",
+    "embedded-postgres": "19.0.0-beta.20",
+    "esbuild": "^0.28.2",
+    "oidc-provider": "^9.16.4",
+    "playwright": "^1.66.1",
+    "tsx": "^4.23.18",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6",
+    "vitest": "^5.1.2"
+  },
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "^0.3.358",
+    "@hono/node-server": "^2.2.0",
+    "hono": "^5.0.6",
+    "jose": "^6.3.1",
+    "openid-client": "^6.9.1",
+    "pg": "^8.23.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1",
+    "ws": "^8.23.4",
+    "zod": "^4.6.7"
+  },
+  "version": "0.1.0",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc -p .",
+    "test": "vitest run",
+    "dev": "node scripts/build.mjs && tsx scripts/dev.ts",
+    "check:live": "node scripts/build.mjs && tsx tests/live.check.ts",
+    "check:codex": "tsx tests/codex.check.ts",
+    "check:keycloak": "node scripts/build.mjs && tsx tests/keycloak.check.ts"
+  }
+}

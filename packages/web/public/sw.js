@@ -1,0 +1,15 @@
+// Caches the application shell only. API responses and transcripts are never stored.
+const CACHE = 'shell-v1'
+self.addEventListener('install', (e) => e.waitUntil((async () => {
+  const c = await caches.open(CACHE), r = await fetch('/'), html = await r.clone().text()
+  await c.put('/', r)
+  await c.addAll([...html.matchAll(/(?:src|href)="(\/[^"]+\.(?:js|css|svg|webmanifest))"/g)].map((m) => m[1]))
+  await self.skipWaiting()
+})()))
+self.addEventListener('activate', (e) => e.waitUntil(caches.keys().then((k) => Promise.all(k.filter((n) => n !== CACHE).map((n) => caches.delete(n)))).then(() => self.clients.claim())))
+self.addEventListener('fetch', (e) => {
+  const u = new URL(e.request.url)
+  if (e.request.method !== 'GET' || u.origin !== location.origin || /^\/(api|auth|download|healthz)/.test(u.pathname)) return
+  const key = e.request.mode === 'navigate' ? '/' : e.request
+  e.respondWith(fetch(e.request).then((r) => { if (r.ok) { const c = r.clone(); caches.open(CACHE).then((x) => x.put(key, c)) } return r }).catch(() => caches.match(key).then((r) => r || Response.error())))
+})

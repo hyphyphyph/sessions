@@ -1,0 +1,22 @@
+Sessions
+Copyright 2026 the Sessions authors
+Licensed under the Apache License, Version 2.0.
+
+The hub, web app and daemon bundle these packages. License comments are kept in the
+adjacent *.LEGAL.txt files, and full texts are in each package.
+  hono 5.0.6 (MIT)
+  @hono/node-server 2.2.0 (MIT)
+  ws 8.23.4 (MIT)
+  pg 8.23.1 (MIT)
+  openid-client 6.9.1 (MIT)
+  jose 6.3.1 (MIT)
+  zod 4.6.7 (MIT)
+  react 19.3.1 (MIT)
+  react-dom 19.3.1 (MIT)
+  react-markdown 10.1.0 (MIT)
+  remark-gfm 4.0.1 (MIT)
+
+Not bundled or redistributed:
+  @anthropic-ai/claude-agent-sdk is proprietary to Anthropic PBC. The daemon installer
+  fetches it from npm onto each machine, where Anthropic's own terms apply.
+  Claude Code and the Codex CLI are installed and licensed separately.

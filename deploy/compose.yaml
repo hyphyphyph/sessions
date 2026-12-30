@@ -1,0 +1,28 @@
+name: sessions
+services:
+  hub:
+    build: { context: .., dockerfile: deploy/Dockerfile }
+    image: sessions-hub:0.1.0
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL: postgres://sessions:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/sessions
+      PORT: "8080"
+      TRUST_PROXY: "1"
+    depends_on: { db: { condition: service_healthy } }
+    networks: { edge: { aliases: [sessions-hub] }, internal: {} }
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+  db:
+    image: postgres:19-alpine
+    restart: unless-stopped
+    environment: { POSTGRES_USER: sessions, POSTGRES_DB: sessions, POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}" }
+    volumes: ["db:/var/lib/postgresql"]
+    healthcheck: { test: ["CMD", "pg_isready", "-U", "sessions"], interval: 5s, timeout: 3s, retries: 20 }
+    networks: [internal]
+volumes: { db: {} }
+networks:
+  internal: { internal: true }
+  edge: { external: true, name: "${EDGE_NETWORK:-edge}" }

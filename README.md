@@ -1,0 +1,47 @@
+# Sessions
+
+Run Claude Code and Codex on your own Linux machines and pick the conversation up from any browser. One self-hosted hub, one small daemon per machine, your existing subscriptions. Apache-2.0.
+
+At every prompt you see the machine, provider and login that will receive it. Sessions never switches login by itself.
+
+## Try it locally
+
+Needs Node 24+, pnpm and git. No Docker, database or identity provider required.
+
+    pnpm install && pnpm dev
+
+This starts a throwaway hub, sign-in page and two daemons with **simulated** providers.
+
+## Deploy the hub
+
+1. Register a confidential client with your OpenID provider. Authorization code flow, PKCE S256, callback `https://YOUR_HOST/auth/callback`, optional back-channel logout `https://YOUR_HOST/auth/backchannel-logout`. Add a `groups` claim if you want group-based access.
+2. `cp deploy/.env.example deploy/.env && chmod 600 deploy/.env`, then fill it in.
+3. `docker network create edge` if you do not have a shared proxy network yet. Attach your Caddy to it and add `deploy/Caddyfile.example`.
+4. `docker compose -f deploy/compose.yaml up -d --build`
+
+Migrations run at start. Back up with `deploy/backup.sh`, restore with `deploy/restore.sh FILE --yes`. Upgrade by pulling, then repeating step 4.
+
+## Add a machine
+
+As the unprivileged user that should run the agents (Node 24+, npm, git, and the provider CLIs):
+
+    curl -fsSL https://YOUR_HOST/download/install.sh | sh
+    sessions enroll https://YOUR_HOST
+    sessions profile add personal --adapter claude
+    sessions login personal
+    sessions profile add work --adapter claude
+    sessions login work
+    sessions project add ~/code/outboard
+    sessions doctor --live
+    systemctl --user enable --now sessions
+    loginctl enable-linger
+
+Enter the code from `enroll` under Machines, Add machine. An existing login directory can be reused with `--dir ~/.claude`. Codex works the same way with `--adapter codex`. Remove the daemon with `curl -fsSL https://YOUR_HOST/download/uninstall.sh | sh`.
+
+Access to a machine means shell access as that user. For people who do not trust each other, use a separate OS account or container per person, each with its own daemon.
+
+## Moving a conversation
+
+**Continue on** switches login or machine between turns. Another machine needs the same Git repository registered and the base commit present. Uncommitted changes move into a new worktree under `~/.local/share/sessions/worktrees`; existing checkouts are never touched. Remove finished worktrees with `git worktree remove`.
+
+See [docs/security.md](docs/security.md) for the trust model and [docs/verification.md](docs/verification.md) for what has and has not been tested.

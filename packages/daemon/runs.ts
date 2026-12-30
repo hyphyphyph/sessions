@@ -1,0 +1,159 @@
+import { randomUUID } from 'node:crypto'
+import { existsSync, realpathSync } from 'node:fs'
+import { hostname, userInfo } from 'node:os'
+import { join } from 'node:path'
+import { Rpc, type Checkout, type DaemonBody, type Inventory, type Profile, type RpcName, type RpcParams, type RpcResult } from '../protocol/index.ts'
+import { DATA_DIR, SIMULATE, VERSION, type Config, type LocalProfile } from './config.ts'
+import { Store } from './store.ts'
+import { profileEnv, quiesce } from './env.ts'
+import { bound, clean, TextBatch } from './redact.ts'
+import * as git from './git.ts'
+import { claude } from './adapters/claude.ts'
+import { codex } from './adapters/codex.ts'
+import { simulated } from './adapters/simulated.ts'
+import type { Adapter, Running } from './adapters/types.ts'
+
+export const adapterFor = (p: LocalProfile): Adapter => p.simulated ? simulated : p.adapter === 'claude' ? claude : codex
+export const usable = (p: LocalProfile) => !p.simulated || SIMULATE
+const APPROVAL_TTL = Number(process.env.SESSIONS_APPROVAL_TTL_MS ?? 30 * 60_000)
+
+type Active = { runId: string; thread: string; generation: number; path: string; running?: Running; asks: Map<string, (d: 'allow' | 'deny' | 'expired' | 'cancelled') => void>; cancelled: boolean; reason?: 'cancelled' | 'interrupted' }
+
+export class Runner {
+  store = new Store()
+  active = new Map<string, Active>()
+  health = new Map<string, Pick<Profile, 'status' | 'version' | 'fix' | 'models'>>()
+  onEvent = () => {}
+  onInventory: (now?: Inventory) => void = () => {}
+  constructor(public cfg: Config) {}
+
+  private emit(a: { runId: string; thread: string; generation: number }, body: DaemonBody) { this.store.put(this.wrap(a, body)); this.onEvent() }
+  private wrap(a: { runId: string; thread: string; generation: number }, body: DaemonBody) { return { id: randomUUID(), runId: a.runId, threadId: a.thread, generation: a.generation, at: Date.now(), body } }
+
+  /** Work that was running when the previous daemon died is stopped and reported, never resumed silently. */
+  async recover() {
+    for (const r of this.store.running()) {
+      const q = await quiesce(r.id)
+      this.store.finish(r.id, 'interrupted', this.wrap({ runId: r.id, thread: r.thread, generation: r.generation }, { type: 'run_finished', status: 'interrupted', error: `The daemon restarted during this turn.${q.stopped ? ` ${q.stopped} leftover process(es) were stopped.` : ''} Check the files before continuing.` }))
+    }
+    this.onEvent()
+  }
+
+  checkouts(): { id: string; projectId: string; label: string; path: string; worktree: boolean }[] {
+    return [...this.cfg.projects.map((p) => ({ id: p.id, projectId: p.projectId, label: p.label, path: p.root, worktree: false })),
+      ...this.store.worktrees().map((w) => ({ id: w.id, projectId: w.projectId, label: w.label, path: w.path, worktree: true }))]
+  }
+  /** Only registered paths resolve, and a path that has since become a symlink elsewhere is refused. */
+  private checkout(id: string) {
+    const c = this.checkouts().find((x) => x.id === id)
+    if (!c) throw new Error('That checkout is not registered on this machine.')
+    let real; try { real = realpathSync(c.path) } catch { throw new Error(`${c.path} no longer exists.`) }
+    if (real !== c.path) throw new Error(`${c.path} now points somewhere else. Register it again.`)
+    return c
+  }
+  async inventory(): Promise<Inventory> {
+    const checkouts: Checkout[] = []
+    for (const c of this.checkouts()) if (existsSync(c.path)) checkouts.push({ id: c.id, projectId: c.projectId, project: c.label, path: c.path, branch: await git.branch(c.path), worktree: c.worktree })
+    return {
+      hostname: hostname(), osUser: userInfo().username, daemonVersion: VERSION, checkouts,
+      profiles: this.cfg.profiles.filter(usable).map((p) => ({ id: p.id, label: p.label, adapter: p.adapter, simulated: p.simulated, ...(this.health.get(p.id) ?? { status: 'checking' as const, models: [] }) })),
+    }
+  }
+  async checkProfiles() {
+    await Promise.all(this.cfg.profiles.filter(usable).map(async (p) => { this.health.set(p.id, await adapterFor(p).check(p).catch((e) => ({ status: 'error' as const, fix: clean(e.message).slice(0, 300), models: [] }))) }))
+    this.onInventory()
+  }
+
+  async handle(method: RpcName, raw: unknown): Promise<unknown> {
+    const params = Rpc[method].parse(raw)
+    return (this.methods[method] as (p: any) => unknown)(params)
+  }
+  private methods: { [K in RpcName]: (p: RpcParams<K>) => Promise<RpcResult[K]> | RpcResult[K] } = {
+    'run.start': (p) => {
+      if (this.store.run(p.runId)) return { accepted: true } // redelivery: never launch twice
+      const profile = this.cfg.profiles.find((x) => x.id === p.profileId && usable(x))
+      if (!profile) throw new Error('That login is not configured on this machine.')
+      const c = this.checkout(p.checkoutId)
+      if ([...this.active.values()].some((a) => a.path === c.path)) throw new Error('Another turn is still using this checkout.')
+      if (!this.store.begin({ id: p.runId, thread: p.threadId, generation: p.generation, checkout: c.id })) throw new Error('This turn is stale and was not started.')
+      if (c.worktree) this.store.db.prepare('update worktrees set used=1 where id=?').run(c.id)
+      const a: Active = { runId: p.runId, thread: p.threadId, generation: p.generation, path: c.path, asks: new Map(), cancelled: false }
+      this.active.set(p.runId, a)
+      void this.execute(a, p, profile)
+      return { accepted: true }
+    },
+    'run.cancel': (p) => { const a = this.active.get(p.runId); if (a && a.generation === p.generation) this.cancel(a, 'cancelled'); return { ok: true } },
+    'runs.status': (p) => Object.fromEntries(p.runIds.map((id) => [id, (this.store.run(id)?.status ?? 'missing') as 'running'])),
+    'approval.resolve': (p) => {
+      const a = this.active.get(p.runId), f = a?.generation === p.generation ? a.asks.get(p.approvalId) : undefined
+      if (!f) throw new Error('This request is no longer waiting.')
+      f(p.decision); return { ok: true }
+    },
+    'checkout.diff': (p) => git.checkoutDiff(this.checkout(p.checkoutId).path),
+    'handoff.inspect': (p) => { const c = this.checkout(p.checkoutId); return git.inspect(c.path, c.projectId) },
+    'handoff.check': async (p) => { const r = this.cfg.projects.find((x) => x.projectId === p.projectId); return r ? { blockers: await git.checkBase(this.checkout(r.id).path, p.base), checkoutId: r.id } : { blockers: ['This project is not registered on the destination. Clone it there and run: sessions project add <path>'], checkoutId: null } },
+    'handoff.export': (p) => { const c = this.checkout(p.checkoutId); if ([...this.active.values()].some((a) => a.path === c.path)) throw new Error('The source checkout is still in use.'); return git.exportBundle(c.path, c.projectId, p.digest, p.untracked) },
+    'handoff.prepare': async ({ handoffId, bundle }) => {
+      const had = this.store.worktrees().find((w) => w.id === handoffId)
+      if (had) return { checkoutId: had.id }
+      const r = this.cfg.projects.find((x) => x.projectId === bundle.projectId)
+      if (!r) throw new Error('This project is not registered on the destination.')
+      const repo = this.checkout(r.id).path, path = join(realpathSync(DATA_DIR), 'worktrees', handoffId.slice(0, 13), git.projectName(repo)), branch = `sessions/${handoffId.slice(0, 13)}`
+      const digest = await git.prepareWorktree(repo, path, branch, bundle)
+      this.store.db.prepare('insert into worktrees(id,project,projectId,label,path,repo,branch,digest) values (?,?,?,?,?,?,?,?)').run(handoffId, r.id, r.projectId, r.label, path, repo, branch, digest)
+      this.onInventory(await this.inventory())
+      return { checkoutId: handoffId }
+    },
+    'handoff.discard': async (p) => {
+      const w = this.store.worktrees().find((x) => x.id === p.handoffId)
+      if (w && !w.used) { await git.removeWorktree(w.repo, w.path, w.branch); this.store.db.prepare('delete from worktrees where id=?').run(w.id); this.onInventory() }
+      return { ok: true }
+    },
+    'profiles.check': async () => { await this.checkProfiles(); return { ok: true } },
+  }
+
+  private async execute(a: Active, p: RpcParams<'run.start'>, profile: LocalProfile) {
+    const t0 = Date.now(), text = new TextBatch((item, delta) => { for (let i = 0; i < delta.length; i += 50_000) this.emit(a, { type: 'text', item, delta: delta.slice(i, i + 50_000) }) })
+    let out: Awaited<Running['done']>
+    try {
+      a.running = adapterFor(profile).start({
+        runId: a.runId, prompt: p.prompt, cwd: a.path, model: p.model, nativeId: p.nativeId, profile, env: profileEnv(profile, a.runId),
+        emit: (b) => { text.flush(true); this.emit(a, b) }, text: (i, d) => text.push(i, d),
+        ask: (q) => {
+          text.flush(true)
+          if (a.cancelled) return Promise.resolve('deny')
+          return new Promise((ok) => {
+            const approvalId = randomUUID(), expiresAt = Date.now() + APPROVAL_TTL
+            const settle = (d: 'allow' | 'deny' | 'expired' | 'cancelled') => { if (!a.asks.delete(approvalId)) return; clearTimeout(t); this.emit(a, { type: 'approval_resolved', approvalId, decision: d }); ok(d === 'allow' ? 'allow' : 'deny') }
+            const t = setTimeout(() => settle('expired'), APPROVAL_TTL)
+            a.asks.set(approvalId, settle)
+            this.emit(a, { type: 'approval_requested', approvalId, item: q.item, tool: q.tool, command: bound(q.command, 90_000), cwd: q.cwd ?? a.path, reason: q.reason?.slice(0, 4000), expiresAt })
+          })
+        },
+      })
+      if (a.cancelled) a.running.cancel()
+      out = await a.running.done
+    } catch (e: any) { out = { status: 'failed', error: clean(e.message ?? 'Unknown error').slice(0, 2000) } }
+    for (const f of [...a.asks.values()]) f('cancelled')
+    text.flush(true)
+    // The turn is over only when nothing it started is still running.
+    const q = await quiesce(a.runId, out.status === 'completed' ? 4000 : 2500)
+    if (q.remaining) this.emit(a, { type: 'notice', level: 'error', code: 'not_quiet', message: `${q.remaining} process(es) from this turn could not be stopped. The files may still change.` })
+    const status = a.cancelled ? a.reason! : out.status
+    this.active.delete(a.runId)
+    this.store.finish(a.runId, status, this.wrap(a, { type: 'run_finished', status, error: status === 'interrupted' ? 'The daemon shut down during this turn. Check the files before continuing.' : out.error, nativeId: out.nativeId, durationMs: Date.now() - t0 }))
+    this.onEvent(); this.onInventory()
+  }
+  private cancel(a: Active, reason: 'cancelled' | 'interrupted') {
+    if (a.cancelled) return
+    a.cancelled = true; a.reason = reason
+    for (const f of [...a.asks.values()]) f('cancelled')
+    a.running?.cancel()
+    // Backstop for an agent or command that ignores the polite request.
+    setTimeout(() => { if (this.active.has(a.runId)) void quiesce(a.runId) }, 1500)
+  }
+  async stopAll(reason: 'cancelled' | 'interrupted') {
+    for (const a of this.active.values()) this.cancel(a, reason)
+    for (const end = Date.now() + 15_000; this.active.size && Date.now() < end;) await new Promise((r) => setTimeout(r, 50))
+  }
+}

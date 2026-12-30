@@ -1,0 +1,29 @@
+# Trust model
+
+- **The hub is trusted with content.** It stores transcripts, diffs, commands and approvals in PostgreSQL and its operator can read them. This is not end-to-end encryption. Backups contain the same data.
+- **Provider credentials stay on the execution machine.** The hub sees only labels, CLI versions and sign-in status.
+- **Machine access is shell access** to the daemon's OS user. Logins and project roots are conveniences, not isolation.
+- **Threads are private to their owner.** Administrators manage machines and grants but cannot open other people's threads in the app. Losing access to any machine a thread used hides the whole thread; an outage does not.
+
+## How long can removed access last?
+
+| Change | Effect |
+| --- | --- |
+| Grant or group mapping removed in Sessions, machine disconnected | Immediate: views close, approvals are cancelled, runs are stopped. An offline machine gets the stop when it reconnects. |
+| Session ended at the provider with back-channel logout | Immediate for that browser session |
+| Group removed at the provider while signed in | Up to `CLAIMS_REFRESH_SECONDS` (10 minutes) plus a 30 second sweep |
+| No session left to refresh, or the provider is unreachable | Group access expires after `GROUPS_TTL_SECONDS` (12 hours). Direct grants stay until removed in Sessions. |
+
+Disabling a person at the provider blocks new sign-ins. Also revoke their direct grants.
+
+## Execution
+
+- Children get an allowlisted environment plus their own `CLAUDE_CONFIG_DIR` or `CODEX_HOME`. API keys in the daemon's environment are not passed on, and a subscription login that reports API-key authentication is refused.
+- Claude loads project settings and `CLAUDE.md`, so allow rules committed to a repository apply. User-level Claude settings are not loaded. Register only repositories you trust.
+- Claude runs in its default permission mode, Codex as `untrusted` with a `workspace-write` sandbox. `--permission` can change this per login, locally on the machine. Bypass modes are not offered.
+- When a turn ends, processes it started are terminated, found by an inherited `SESSIONS_RUN_ID`. A process that deliberately clears its environment escapes this.
+- Redaction of credentials in output is pattern-based and best effort.
+
+## Connections
+
+The daemon opens one outbound WebSocket. Its 256-bit credential is generated locally, stored with mode 0600, and only a hash reaches the hub. Pairing codes last five minutes and work once. Events are journaled on the machine until the hub confirms them, and a run whose machine is unreachable is shown as unknown, never as finished.

@@ -1,0 +1,56 @@
+// DEVELOPMENT AND TEST ONLY. Requires SESSIONS_SIMULATE=1 and is labeled "Simulated" everywhere it appears.
+import { spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import type { Adapter, Outcome, RunContext, Running } from './types.ts'
+
+/** Obeys "!" lines in the user's message: !say, !sleep, !write, !run, !limit, !env. Anything else is echoed. Commands really run after approval. */
+export const simulated: Adapter = {
+  async check(p) {
+    if (existsSync(join(p.configDir, 'signed-out'))) return { status: 'signed_out', version: 'simulated', fix: `Run: sessions login ${p.id}`, models: ['sim-small', 'sim-large'] }
+    return { status: 'ready', version: 'simulated', models: ['sim-small', 'sim-large'] }
+  },
+  start(c: RunContext): Running {
+    let cancelled = false, wake = () => {}
+    const sleep = (ms: number) => new Promise<void>((r) => { const t = setTimeout(r, ms); wake = () => { clearTimeout(t); r() } })
+    const done = (async (): Promise<Outcome> => {
+      const nativeId = c.nativeId ?? 'sim-' + randomUUID(), state = join(c.profile.configDir, 'sessions', nativeId + '.json')
+      if (c.nativeId && !existsSync(state)) return { status: 'failed', error: `No conversation found with session ID ${c.nativeId}` }
+      mkdirSync(dirname(state), { recursive: true })
+      const turns: number = existsSync(state) ? JSON.parse(readFileSync(state, 'utf8')).turns + 1 : 1
+      writeFileSync(state, JSON.stringify({ turns }))
+      c.emit({ type: 'run_started', nativeId, model: c.model ?? 'sim-small' })
+      const carried = c.prompt.startsWith('# Continued work'), msg = carried ? c.prompt.split('# Current instruction from the user\n\n').at(-1)! : c.prompt
+      let n = 0
+      const say = (s: string) => c.text(`t${n++}`, s)
+      say(`Simulated ${c.profile.adapter} (${c.profile.label}), turn ${turns}.${carried ? ' Received the portable context.' : ''}\n\n`)
+      for (const line of msg.split('\n')) {
+        if (cancelled) return { status: 'cancelled', nativeId }
+        const [, op, arg = ''] = line.match(/^!(\w+)\s*(.*)$/) ?? []
+        const item = randomUUID()
+        if (op === 'say') for (const w of arg.split(/(?<= )/)) { c.text('say' + n, w); await sleep(15) }
+        else if (op === 'sleep') { for (let t = 0; t < Number(arg) && !cancelled; t += 100) { await sleep(100); if (t % 500 === 0) c.text('sleep' + n, '. ') } }
+        else if (op === 'env') { c.text('env' + n, `\`${c.profile.adapter === 'claude' ? c.env.CLAUDE_CONFIG_DIR : c.env.CODEX_HOME}\` keys:${Object.keys(c.env).filter((k) => /KEY|TOKEN/.test(k)).join(',') || 'none'}`) }
+        else if (op === 'limit') { c.emit({ type: 'notice', level: 'error', code: 'limit', message: `${c.profile.label} has reached its usage limit.`, recovery: 'Continue on another login, or wait for the reset.', resetsAt: Date.now() + 3600_000 }); return { status: 'failed', error: 'Usage limit reached.', nativeId } }
+        else if (op === 'write') {
+          const [path, ...rest] = arg.split(' '), body = rest.join(' ').replaceAll('\\n', '\n') + '\n', old = existsSync(join(c.cwd, path!)) ? readFileSync(join(c.cwd, path!), 'utf8') : ''
+          const L = (s: string) => s.replace(/\n$/, '').split('\n').filter((x, i, a) => x || a.length > 1)
+          c.emit({ type: 'tool_started', item, name: 'Edit', summary: path! })
+          mkdirSync(dirname(join(c.cwd, path!)), { recursive: true }); writeFileSync(join(c.cwd, path!), body)
+          c.emit({ type: 'tool_finished', item, status: 'completed', files: [{ path: path!, diff: `@@ -1,${L(old).length} +1,${L(body).length} @@\n` + [...L(old).map((x) => '-' + x), ...L(body).map((x) => '+' + x)].join('\n'), additions: L(body).length, deletions: L(old).length }] })
+        } else if (op === 'run') {
+          c.emit({ type: 'tool_started', item, name: 'Bash', summary: arg })
+          if (await c.ask({ tool: 'Bash', command: arg, item }) === 'deny') { c.emit({ type: 'tool_finished', item, status: 'declined' }); continue }
+          const r = await new Promise<{ code: number | null; out: string }>((ok) => {
+            const p = spawn('/bin/sh', ['-c', arg], { cwd: c.cwd, env: c.env, stdio: ['ignore', 'pipe', 'pipe'] }); let out = ''
+            p.stdout.on('data', (d) => out += d); p.stderr.on('data', (d) => out += d); p.on('exit', (code) => setTimeout(() => ok({ code, out }), 20))
+          })
+          c.emit({ type: 'tool_finished', item, status: r.code === 0 ? 'completed' : 'failed', output: r.out.slice(0, 20_000), exitCode: r.code })
+        } else if (line.trim()) say(`Heard: ${line}\n\n`)
+      }
+      return { status: cancelled ? 'cancelled' : 'completed', nativeId }
+    })()
+    return { done, cancel() { cancelled = true; wake() } }
+  },
+}

@@ -1,0 +1,147 @@
+// Shared, validated contract between browser, hub and daemon.
+import { z } from 'zod'
+
+export const PROTOCOL_VERSION = 1
+export const LIMITS = { prompt: 100_000, context: 24_000, output: 20_000, diff: 200_000, patchBytes: 10_000_000, fileBytes: 2_000_000, files: 200, frame: 32_000_000 }
+
+export const Id = z.string().min(1).max(128).regex(/^[A-Za-z0-9:_.-]+$/)
+export const AdapterName = z.enum(['claude', 'codex'])
+export type AdapterName = z.infer<typeof AdapterName>
+export const Model = z.string().max(80).regex(/^[A-Za-z0-9._:\[\]\/-]+$/)
+
+export const Target = z.object({ machineId: Id, checkoutId: Id, profileId: Id, model: Model.nullish() })
+export type Target = z.infer<typeof Target>
+
+export const FileDiff = z.object({ path: z.string().max(4096), diff: z.string(), additions: z.number(), deletions: z.number() })
+export type FileDiff = z.infer<typeof FileDiff>
+
+export const RunOutcome = z.enum(['completed', 'failed', 'cancelled', 'interrupted'])
+export type RunOutcome = z.infer<typeof RunOutcome>
+
+const TargetLabel = z.object({ machine: z.string(), adapter: AdapterName, profile: z.string(), model: z.string().nullish(), simulated: z.boolean().optional() })
+export type TargetLabel = z.infer<typeof TargetLabel>
+
+/** Events a daemon may emit. Everything else in EventBody is written by the hub only. */
+const daemonBodies = [
+  z.object({ type: z.literal('run_started'), nativeId: z.string().max(200).nullish(), model: z.string().max(200).nullish() }),
+  z.object({ type: z.literal('text'), item: z.string().max(200), delta: z.string().max(100_000) }),
+  z.object({ type: z.literal('tool_started'), item: z.string().max(200), name: z.string().max(200), summary: z.string().max(LIMITS.output) }),
+  z.object({
+    type: z.literal('tool_finished'), item: z.string().max(200), status: z.enum(['completed', 'failed', 'declined']),
+    output: z.string().max(LIMITS.output + 200).nullish(), exitCode: z.number().nullish(), files: z.array(FileDiff).max(LIMITS.files).nullish(),
+  }),
+  z.object({
+    type: z.literal('approval_requested'), approvalId: Id, item: z.string().max(200).nullish(), tool: z.string().max(200),
+    command: z.string().max(100_000), cwd: z.string().max(4096), reason: z.string().max(4000).nullish(), expiresAt: z.number(),
+  }),
+  z.object({ type: z.literal('approval_resolved'), approvalId: Id, decision: z.enum(['allow', 'deny', 'expired', 'cancelled']) }),
+  z.object({
+    type: z.literal('notice'), level: z.enum(['info', 'warn', 'error']), code: z.string().max(60), message: z.string().max(4000),
+    recovery: z.string().max(1000).nullish(), resetsAt: z.number().nullish(),
+  }),
+  z.object({ type: z.literal('run_finished'), status: RunOutcome, error: z.string().max(4000).nullish(), nativeId: z.string().max(200).nullish(), durationMs: z.number().nullish() }),
+] as const
+export const DaemonBody = z.discriminatedUnion('type', [...daemonBodies])
+export type DaemonBody = z.infer<typeof DaemonBody>
+
+export const EventBody = z.discriminatedUnion('type', [
+  ...daemonBodies,
+  z.object({ type: z.literal('user_message'), text: z.string() }),
+  z.object({ type: z.literal('boundary'), from: TargetLabel, to: TargetLabel, mode: z.enum(['native', 'portable']), context: z.string(), files: z.number(), provenance: z.string() }),
+])
+export type EventBody = z.infer<typeof EventBody>
+export type ThreadEvent = { id: string; seq: number; runId: string | null; at: number; body: EventBody }
+
+export const DaemonEvent = z.object({ n: z.number(), id: Id, runId: Id, threadId: Id, generation: z.number(), at: z.number(), body: DaemonBody })
+export type DaemonEvent = z.infer<typeof DaemonEvent>
+
+export const Profile = z.object({
+  id: Id, label: z.string().max(60), adapter: AdapterName, simulated: z.boolean(),
+  status: z.enum(['ready', 'signed_out', 'missing_cli', 'error', 'checking']), version: z.string().max(100).nullish(), fix: z.string().max(500).nullish(), models: z.array(Model).max(60),
+})
+export type Profile = z.infer<typeof Profile>
+export const Checkout = z.object({ id: Id, projectId: Id, project: z.string().max(100), path: z.string().max(4096), branch: z.string().max(300).nullish(), worktree: z.boolean() })
+export type Checkout = z.infer<typeof Checkout>
+export const Inventory = z.object({ hostname: z.string().max(255), osUser: z.string().max(64), daemonVersion: z.string().max(40), profiles: z.array(Profile).max(50), checkouts: z.array(Checkout).max(500) })
+export type Inventory = z.infer<typeof Inventory>
+
+// ---- git transfer ----
+export const ChangedFile = z.object({ path: z.string(), additions: z.number().nullable(), deletions: z.number().nullable(), staged: z.boolean() })
+export const UntrackedFile = z.object({ path: z.string(), size: z.number(), blocked: z.string().nullish() })
+export const Inspection = z.object({
+  projectId: Id, head: z.string().nullable(), branch: z.string().nullish(), files: z.array(ChangedFile), untracked: z.array(UntrackedFile),
+  blockers: z.array(z.string()), patchBytes: z.number(), digest: z.string(),
+})
+export type Inspection = z.infer<typeof Inspection>
+export const Bundle = z.object({
+  projectId: Id, base: z.string().regex(/^[0-9a-f]{40,64}$/), staged: z.string(), unstaged: z.string(),
+  untracked: z.array(z.object({ path: z.string().min(1).max(4096), executable: z.boolean(), data: z.string() })).max(LIMITS.files),
+})
+export type Bundle = z.infer<typeof Bundle>
+
+// ---- hub -> daemon RPC ----
+export const Rpc = {
+  'run.start': z.object({
+    runId: Id, threadId: Id, generation: z.number(), checkoutId: Id, profileId: Id, model: Model.nullish(), nativeId: z.string().max(200).nullish(),
+    prompt: z.string().max(LIMITS.prompt + LIMITS.context + 5000),
+  }),
+  'run.cancel': z.object({ runId: Id, generation: z.number() }),
+  'runs.status': z.object({ runIds: z.array(Id).max(1000) }),
+  'approval.resolve': z.object({ runId: Id, generation: z.number(), approvalId: Id, decision: z.enum(['allow', 'deny']) }),
+  'checkout.diff': z.object({ checkoutId: Id }),
+  'handoff.inspect': z.object({ checkoutId: Id }),
+  'handoff.check': z.object({ projectId: Id, base: z.string() }),
+  'handoff.export': z.object({ checkoutId: Id, digest: z.string(), untracked: z.array(z.string()).max(LIMITS.files) }),
+  'handoff.prepare': z.object({ handoffId: Id, bundle: Bundle }),
+  'handoff.discard': z.object({ handoffId: Id }),
+  'profiles.check': z.object({}),
+} as const
+export type RpcName = keyof typeof Rpc
+export type RpcParams<K extends RpcName> = z.infer<(typeof Rpc)[K]>
+export type RpcResult = {
+  'run.start': { accepted: true }
+  'run.cancel': { ok: true }
+  'runs.status': Record<string, 'running' | 'missing' | RunOutcome>
+  'approval.resolve': { ok: true }
+  'checkout.diff': { files: FileDiff[]; truncated: boolean; branch: string | null; head: string | null }
+  'handoff.inspect': Inspection
+  'handoff.check': { blockers: string[]; checkoutId: string | null }
+  'handoff.export': Bundle
+  'handoff.prepare': { checkoutId: string }
+  'handoff.discard': { ok: true }
+  'profiles.check': { ok: true }
+}
+
+export const ToHub = z.discriminatedUnion('t', [
+  z.object({ t: z.literal('hello'), protocol: z.number(), inventory: Inventory }),
+  z.object({ t: z.literal('inventory'), inventory: Inventory }),
+  z.object({ t: z.literal('events'), events: z.array(DaemonEvent).max(200) }),
+  z.object({ t: z.literal('res'), id: z.string(), ok: z.boolean(), data: z.unknown().optional(), error: z.string().max(2000).optional() }),
+])
+export type ToHub = z.infer<typeof ToHub>
+export const ToDaemon = z.discriminatedUnion('t', [
+  z.object({ t: z.literal('welcome'), protocol: z.number(), machineId: Id }),
+  z.object({ t: z.literal('ack'), upTo: z.number() }),
+  z.object({ t: z.literal('req'), id: z.string(), method: z.enum(Object.keys(Rpc) as [RpcName, ...RpcName[]]), params: z.unknown() }),
+])
+export type ToDaemon = z.infer<typeof ToDaemon>
+
+// ---- browser API shapes ----
+export type RunStatus = 'dispatching' | 'running' | 'unknown' | 'rejected' | 'quarantined' | RunOutcome
+export type ThreadSummary = {
+  id: string; title: string; project: string; projectId: string; pinned: boolean; archived: boolean; updatedAt: number
+  target: Target; label: TargetLabel; path: string; branch: string | null
+  run: { id: string; status: RunStatus; startedAt: number } | null; waiting: boolean; lastStatus: RunStatus | null; contextPending: boolean
+}
+export type MachineView = { id: string; name: string; online: boolean; revoked: boolean; lastSeen: number | null; fingerprint: string; inventory: Inventory | null; granted: boolean }
+export type HandoffPreview = {
+  id: string; mode: 'native' | 'portable'; sameHost: boolean; from: TargetLabel; to: TargetLabel; blockers: string[]; context: string; omitted: string[]
+  inspection: Inspection | null; destination: string; crosses: string[]
+}
+export type ToBrowser =
+  | { t: 'events'; threadId: string; events: ThreadEvent[]; caughtUp?: boolean }
+  | { t: 'state' } | { t: 'removed'; threadId: string } | { t: 'signed_out' }
+export const FromBrowser = z.discriminatedUnion('t', [
+  z.object({ t: z.literal('subscribe'), threadId: Id, after: z.number().int().min(0) }),
+  z.object({ t: z.literal('unsubscribe'), threadId: Id }),
+])
