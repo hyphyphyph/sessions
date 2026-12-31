@@ -1,6 +1,7 @@
 import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
 import { IMAGE_TYPES, LIMITS, type Attachment, type Mode, type Permission, type Profile, type ThreadSummary } from '../protocol/index.ts'
 import { actionId, api, local, upload } from './api.ts'
+import { mod } from './palette.tsx'
 import { cap, Err, Icon, Sheet } from './ui.tsx'
 
 export type Payload = { text: string; attachments: string[]; model: string | null; effort: string | null; mode: Mode; actionId: string }
@@ -9,6 +10,12 @@ type Option = { id: string; label: string; hint?: string; icon?: Parameters<type
 type Saved = { files?: Attachment[]; model?: string; effort?: string; mode?: Mode }
 const read = (k: string): Saved => { try { return JSON.parse(local.get(k) || '{}') } catch { return {} } }
 export const fine = () => matchMedia('(pointer:fine)').matches
+const LEVELS = [
+  { id: 'ask', label: 'Ask', short: 'Ask', icon: 'shield', about: 'Checks before commands and edits' },
+  { id: 'edits', label: 'Allow edits', short: 'Edits', icon: 'pen', about: 'Edits files freely, asks for most commands' },
+  { id: 'all', label: 'Allow everything', short: 'All', icon: 'bolt', about: 'Runs any command without asking' },
+] as const
+const nice = (model: string) => /^[a-z]+$/.test(model) ? cap(model) : model
 const narrow = () => matchMedia('(max-width:760px)').matches
 
 export function Composer(p: {
@@ -17,14 +24,18 @@ export function Composer(p: {
 }) {
   const key = 'draft:' + p.id, okey = 'opts:' + p.id, box = useRef<HTMLTextAreaElement>(null), picker = useRef<HTMLInputElement>(null)
   const [text, setText] = useState(() => local.get(key)), [o, setO] = useState<Saved>(() => { const s = read(okey); return { ...s, model: s.model ?? p.initialModel ?? '' } })
-  const [err, setErr] = useState(''), [busy, setBusy] = useState(false), [up, setUp] = useState(0), [drag, setDrag] = useState(false), [tall, setTall] = useState(false), [sheet, setSheet] = useState(false)
+  const [err, setErr] = useState(''), [busy, setBusy] = useState(false), [up, setUp] = useState(0), [drag, setDrag] = useState(false), [tall, setTall] = useState(false), [open, setOpen] = useState<'' | 'tune' | 'permit'>(''), [want, setWant] = useState<Permission | null>(null)
   const [menu, setMenu] = useState<{ kind: '@' | '/'; from: number; q: string } | null>(null), [found, setFound] = useState<string[] | null>(null), [pick, setPick] = useState(0)
   const act = useRef(''), hist = useRef(-1), files = o.files ?? [], models = p.profile?.models ?? [], efforts = p.profile?.efforts ?? [], plan = o.mode === 'plan'
   const model = models.includes(o.model ?? '') ? o.model! : '', effort = efforts.includes(o.effort ?? '') ? o.effort! : ''
-  const permission = p.permission ?? p.profile?.permission ?? 'ask'
+  // Shown at once; the saved value takes over when it arrives.
+  const permission = want ?? p.permission ?? p.profile?.permission ?? 'ask', level = LEVELS.find((x) => x.id === permission)!
+  useEffect(() => setWant(null), [p.permission])
   const permit = async (v: Permission) => {
-    setErr('')
-    try { await p.onPermission(v) } catch (e: any) { setErr(e.message) }
+    close(); setErr('')
+    if (v === permission) return
+    setWant(v)
+    try { await p.onPermission(v) } catch (e: any) { setWant(null); setErr(e.message) }
   }
   const change = (v: string) => { setText(v); local.set(key, v); act.current = '' }
   const set = (n: Saved) => { act.current = ''; setO((x) => { const y = { ...x, ...n }; local.set(okey, JSON.stringify(y)); return y }) }
@@ -101,37 +112,49 @@ export function Composer(p: {
     }
   }
   const choices = (name: string, list: string[], value: string, on: (v: string) => void) => list.length > 0 && <fieldset><legend>{name}</legend>
-    {['', ...list].map((x) => <label key={x} className={x === value ? 'on' : ''}><input type="radio" className="sr" name={name + p.id} checked={x === value} onChange={() => on(x)} /><span className="clip">{!x ? 'Default' : name === 'Effort' ? cap(x) : x}</span>{x === value && <Icon n="check" />}</label>)}</fieldset>
+    {['', ...list].map((x) => <label key={x} className={x === value ? 'on' : ''}><input type="radio" className="sr" name={name + p.id} checked={x === value} onChange={() => on(x)} /><span className="clip">{!x ? 'Default' : name === 'Effort' ? cap(x) : nice(x)}</span>{x === value && <Icon n="check" />}</label>)}</fieldset>
   const tuning = <div className="tune">{choices('Model', models, model, (v) => set({ model: v }))}{choices('Effort', efforts, effort, (v) => set({ effort: v }))}</div>
-  const pop = useRef<HTMLDivElement>(null), tuner = useRef<HTMLButtonElement>(null)
+  const levels = <div className="levels" role="menu" aria-label="Permissions" onKeyDown={(e) => {
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
+    e.preventDefault(); const l = [...e.currentTarget.querySelectorAll('button')], at = l.indexOf(document.activeElement as HTMLButtonElement); l[(at + (e.key === 'ArrowDown' ? 1 : l.length - 1)) % l.length]!.focus()
+  }}>{LEVELS.map((x) => <button key={x.id} role="menuitemradio" aria-checked={x.id === permission} className={x.id} onClick={() => void permit(x.id)}><Icon n={x.icon} /><span className="grow"><b>{x.label}</b><small>{x.about}</small></span>{x.id === permission && <Icon n="check" />}</button>)}</div>
+  const pop = useRef<HTMLDivElement>(null), tuner = useRef<HTMLButtonElement>(null), guard = useRef<HTMLButtonElement>(null)
+  const close = () => { (open === 'tune' ? tuner : guard).current?.focus(); setOpen('') }
   useEffect(() => {
-    if (!sheet || narrow()) return
-    pop.current?.querySelector<HTMLInputElement>('input:checked')?.focus()
-    const out = (e: Event) => { if (!pop.current?.contains(e.target as Node) && !tuner.current?.contains(e.target as Node)) setSheet(false) }, esc = (e: KeyboardEvent) => { if (e.key === 'Escape' || e.key === 'Enter') { e.preventDefault(); setSheet(false); tuner.current?.focus() } }
-    const el = pop.current; document.addEventListener('pointerdown', out); el?.addEventListener('keydown', esc); return () => { document.removeEventListener('pointerdown', out); el?.removeEventListener('keydown', esc) }
-  }, [sheet])
+    if (!open || narrow()) return
+    const from = open === 'tune' ? tuner : guard, el = pop.current
+    el?.querySelector<HTMLElement>('input:checked,[aria-checked=true]')?.focus()
+    const out = (e: Event) => { if (!el?.contains(e.target as Node) && !from.current?.contains(e.target as Node)) setOpen('') }
+    const key = (e: KeyboardEvent) => { if (e.key === 'Escape' || (e.key === 'Enter' && open === 'tune')) { e.preventDefault(); setOpen(''); from.current?.focus() } else if (e.key === 'Tab') setOpen('') }
+    document.addEventListener('pointerdown', out); el?.addEventListener('keydown', key); return () => { document.removeEventListener('pointerdown', out); el?.removeEventListener('keydown', key) }
+  }, [open])
   const menuId = 'menu-' + p.id
-  return <div className={'composer' + (drag ? ' drag' : '') + (plan ? ' planning' : '')} onDragOver={(e) => { if ([...e.dataTransfer.items].some((i) => i.kind === 'file')) { e.preventDefault(); setDrag(true) } }} onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setDrag(false) }} onDrop={(e) => { e.preventDefault(); setDrag(false); void attach(e.dataTransfer.files) }}>
+  const long = tall || text.split('\n').length > 5
+  return <div className="compose"><div className={'composer' + (long ? ' long' : '') + (drag ? ' drag' : '') + (plan ? ' planning' : '')} onDragOver={(e) => { if ([...e.dataTransfer.items].some((i) => i.kind === 'file')) { e.preventDefault(); setDrag(true) } }} onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setDrag(false) }} onDrop={(e) => { e.preventDefault(); setDrag(false); void attach(e.dataTransfer.files) }}>
     {menu && (options.length > 0 || menu.kind === '@') && <div className="pop" role="listbox" id={menuId} aria-label={menu.kind === '@' ? 'Files' : 'Commands'}>
       {options.map((x, i) => <div key={x.id} id={menuId + i} role="option" aria-selected={i === pick} ref={(e) => { if (i === pick) e?.scrollIntoView({ block: 'nearest' }) }} onMouseMove={() => { if (i !== pick) setPick(i) }} onMouseDown={(e) => { e.preventDefault(); choose(x) }}><Icon n={x.icon ?? 'cmd'} /><span className="opt">{x.label}</span><small className="path"><bdi>{x.hint}</bdi></small></div>)}
       {!options.length && <p className="mut">{found ? 'No matching files.' : 'Searching files…'}</p>}</div>}
     {(files.length > 0 || up > 0) && <div className="thumbs">{files.map((f) => <figure key={f.id}><img src={`/api/attachments/${f.id}`} alt={f.name} /><button aria-label={`Remove ${f.name}`} onClick={() => drop(f)}><Icon n="x" /></button></figure>)}{up > 0 && <figure className="loading" role="status">Uploading…</figure>}</div>}
-    <textarea ref={box} className={tall ? 'tall' : ''} rows={p.rows ?? 1} style={p.rows ? { minHeight: `${p.rows * 1.55 + 0.5}em` } : undefined} aria-label="Message" placeholder={p.running ? 'Queue a follow-up for after this turn' : p.placeholder} value={text} role="combobox" aria-expanded={!!menu} aria-controls={menuId} aria-autocomplete="list" aria-activedescendant={menu && options.length ? menuId + pick : undefined}
+    <textarea ref={box} className={tall ? 'tall' : ''} rows={p.rows ?? 1} style={p.rows ? { minHeight: `${p.rows * 1.55 + 0.5}em` } : undefined} aria-label="Message" placeholder={p.running ? 'Queue a follow-up' : plan ? 'What should be planned?' : p.placeholder} value={text} role="combobox" aria-expanded={!!menu} aria-controls={menuId} aria-autocomplete="list" aria-activedescendant={menu && options.length ? menuId + pick : undefined}
       onChange={(e) => { change(e.target.value); locate(e.target.value, e.target.selectionStart) }} onKeyDown={keys} onBlur={() => setMenu(null)} onPaste={(e) => { const f = [...e.clipboardData.files]; if (f.some((x) => x.type.startsWith('image/'))) { e.preventDefault(); void attach(f) } }} />
     <Err m={err || p.blocked || ''} />{text.length > LIMITS.prompt * 0.8 && <small className={text.length > LIMITS.prompt ? 'err' : 'mut'}>{text.length.toLocaleString()} of {LIMITS.prompt.toLocaleString()} characters</small>}
-    <div className="controls"><div className="target-slot">{p.target}</div>
+    {long && <button className="icon corner desk" aria-label={tall ? 'Shrink editor' : 'Expand editor'} title={tall ? 'Shrink editor' : 'Expand editor'} aria-pressed={tall} onClick={() => { setTall(!tall); box.current?.focus() }}><Icon n={tall ? 'fold' : 'expand'} /></button>}
+    <div className="controls">
       <input ref={picker} type="file" hidden multiple accept={IMAGE_TYPES.join(',')} onChange={(e) => { void attach(e.target.files ?? []); e.target.value = '' }} />
-      <button className="icon" aria-label="Attach image" title="Attach image" onClick={() => picker.current?.click()}><Icon n="image" /></button>
-      <button className={'plan-btn' + (plan ? ' on' : '')} aria-label="Plan" aria-pressed={plan} title="Plan first (Shift+Tab)" onClick={() => set({ mode: plan ? 'default' : 'plan' })}><Icon n="list" />{plan && <span>Plan</span>}</button>
-      {p.profile?.permission && <select className={'permit' + (permission === 'all' ? ' all' : '')} aria-label="Permissions" title="What this session may do without asking" value={permission} onChange={(e) => void permit(e.target.value as Permission)}><option value="ask">Ask</option><option value="edits">Allow edits</option><option value="all">Allow everything</option></select>}
-      {models.length + efforts.length > 0 && <button ref={tuner} className="tuner" aria-expanded={sheet} aria-label={`Model and effort: ${model || 'default model'}, ${effort || 'default'} effort`} title="Model and effort" onClick={() => setSheet(!sheet)}><span className="clip">{model || 'Default model'}{effort ? ` · ${cap(effort)}` : ''}</span></button>}
-      {(tall || text.split('\n').length > 5) && <button className="icon desk" aria-label={tall ? 'Shrink editor' : 'Expand editor'} title={tall ? 'Shrink editor' : 'Expand editor'} aria-pressed={tall} onClick={() => { setTall(!tall); box.current?.focus() }}><Icon n={tall ? 'fold' : 'expand'} /></button>}
-      <span className="push row" style={{ gap: 6 }}>{p.running && p.onStop && <button className="act line" aria-label="Stop" title="Stop" onClick={() => { setErr(''); p.onStop!().catch((e) => setErr(e.message)) }}><Icon n="stop" /></button>}
-        {(!p.running || text.trim() || files.length > 0) && <button className="act primary" aria-label={p.running ? 'Queue' : 'Send'} title={p.running ? 'Queue for after this turn' : 'Send'} onClick={send} disabled={!can} aria-busy={busy}><Icon n={p.running ? 'clock' : 'arrow'} /></button>}</span></div>
-    {sheet && !narrow() && <div className="pop tune-pop" ref={pop} style={{ left: Math.max(0, Math.min(tuner.current!.offsetLeft, tuner.current!.closest('.composer')!.clientWidth - 380)) }} role="dialog" aria-label="Model and effort">{tuning}</div>}
-    {drag && <div className="dropzone">Drop images to attach</div>}
-    {sheet && narrow() && <Sheet title="Model and effort" onClose={() => setSheet(false)}>{tuning}<div className="actions"><button className="primary" onClick={() => setSheet(false)}>Done</button></div></Sheet>}
+      <button className="ctl" aria-label="Attach image" title="Attach image" onClick={() => picker.current?.click()}><Icon n="image" /></button>
+      <button className={'ctl plan-btn' + (plan ? ' on' : '')} aria-label="Plan" aria-pressed={plan} title="Plan first (Shift+Tab)" onClick={() => set({ mode: plan ? 'default' : 'plan' })}><Icon n="list" /><span>Plan</span></button>
+      {p.profile?.permission && <div className="anchor"><button ref={guard} className={'ctl permit ' + permission} aria-haspopup="menu" aria-expanded={open === 'permit'} aria-label={`Permissions: ${level.label}`} title="What this session may do without asking" onClick={() => setOpen(open === 'permit' ? '' : 'permit')}><Icon n={level.icon} /><span className="clip whole">{level.label}</span><span className="clip brief">{level.short}</span></button>
+        {open === 'permit' && !narrow() && <div className="pop sheetlet" ref={pop}>{levels}</div>}</div>}
+      <span className="push" />
+      {models.length + efforts.length > 0 && <div className="anchor end"><button ref={tuner} className="ctl tuner" aria-expanded={open === 'tune'} aria-label={`Model and effort: ${model || 'default model'}, ${effort || 'default'} effort`} title="Model and effort" onClick={() => setOpen(open === 'tune' ? '' : 'tune')}><span className="clip">{model ? nice(model) : 'Default model'}{effort && <i>{cap(effort)}</i>}</span><Icon n="chevd" /></button>
+        {open === 'tune' && !narrow() && <div className="pop sheetlet" ref={pop} role="dialog" aria-label="Model and effort">{tuning}</div>}</div>}
+      {p.running && p.onStop && <button className="act stop" aria-label="Stop" title="Stop" onClick={() => { setErr(''); p.onStop!().catch((e) => setErr(e.message)) }}><Icon n="stop" /></button>}
+      {(!p.running || text.trim() || files.length > 0) && <button className="act primary" aria-label={p.running ? 'Queue' : 'Send'} title={p.running ? 'Queue for after this turn' : 'Send'} onClick={send} disabled={!can} aria-busy={busy}><Icon n={p.running ? 'clock' : 'arrow'} /></button>}</div>
+    {drag && <div className="dropzone"><span className="row"><Icon n="image" />Drop images to attach</span></div>}
+    {open === 'tune' && narrow() && <Sheet title="Model and effort" onClose={() => setOpen('')}>{tuning}<div className="actions"><button className="primary" onClick={() => setOpen('')}>Done</button></div></Sheet>}
+    {open === 'permit' && narrow() && <Sheet title="Permissions" onClose={() => setOpen('')}>{levels}</Sheet>}
   </div>
+  <div className="under">{p.target}<span className={'keys desk' + (text.trim() ? ' on' : '')} aria-hidden="true"><kbd>{tall ? mod + '↵' : '↵'}</kbd> {p.running ? 'queue' : 'send'}<kbd>{tall ? '↵' : '⇧↵'}</kbd> new line</span></div></div>
 }
 
 export function Queued({ t, onEdit }: { t: ThreadSummary; onEdit: (text: string) => void }) {
