@@ -55,7 +55,7 @@ test('the @ and / lists stay beside the composer, leave the focus in the text an
     await p.keyboard.press('Escape'); await gone(); expect(await here()).toBe(true); expect(await box.inputValue()).toBe('/')
     await box.fill(''); await box.pressSequentially('/'); await list.waitFor(); await p.locator('header.top h1').click(); await gone(); expect(await box.inputValue()).toBe('/')
     await box.fill(''); await box.pressSequentially('/'); await list.waitFor(); await list.getByRole('option', { name: /Mention a file/ }).click(); await p.getByRole('listbox', { name: 'Files' }).waitFor(); expect(await here()).toBe(true); expect(await box.inputValue()).toBe('@')
-    await box.pressSequentially('chan'); await p.getByRole('option', { name: /channel\.c/ }).click(); expect(await box.inputValue()).toBe('@src/channel.c '); expect(await here()).toBe(true); await p.getByRole('listbox').waitFor({ state: 'detached' })
+    await box.pressSequentially('chan'); await p.getByRole('option', { name: /channel\.c/ }).click(); expect(await box.inputValue()).toBe('@src/channel.c '); expect(await here()).toBe(true); await p.getByRole('listbox', { name: 'Files' }).waitFor({ state: 'detached' })
     await box.fill(''); await p.context().close()
   }
 }, 40_000)

@@ -366,6 +366,27 @@ export class Service {
   }
   async drainAll() { for (const r of await this.db.rows(`select thread_id from queued qd where paused is null and not exists (select 1 from runs r where r.thread_id=qd.thread_id and r.status in ${ACTIVE})`)) await this.drain(r.thread_id) }
 
+  /** Has the machine look for projects again. Older daemons would drop the connection over an unknown request, so they are not asked. */
+  async scanProjects(user: User, machineId: string) { if (await this.findsProjects(user, machineId)) await this.remote(this.links.call(machineId, 'projects.scan', {})) }
+  async folders(user: User, machineId: string, path: string) {
+    if (!(await this.findsProjects(user, machineId))) return fail(409, 'Folders on this machine cannot be browsed. Update its daemon, or check its projects folder.')
+    return this.remote(this.links.call(machineId, 'folders.list', { path }))
+  }
+  async createFolder(user: User, machineId: string, b: { name: string; in: string }) {
+    if (!(await this.findsProjects(user, machineId))) return fail(409, 'Folders cannot be created on this machine. Update its daemon, or check its projects folder.')
+    await this.remote(this.links.call(machineId, 'folders.create', b))
+    await this.audit(user.id, 'folder.created', machineId, b)
+  }
+  async createProject(user: User, machineId: string, b: { name: string; in: string }) {
+    if (!(await this.findsProjects(user, machineId))) return fail(409, 'Projects cannot be created on this machine. Update its daemon, or check its projects folder.')
+    const r = await this.remote(this.links.call(machineId, 'projects.create', b))
+    await this.audit(user.id, 'project.created', machineId, b)
+    return r
+  }
+  private async findsProjects(user: User, machineId: string) {
+    if (!(await this.canUse(user.id, machineId))) return fail(404, 'Not found.')
+    return !!(await this.db.one('select inventory from machines where id=$1', [machineId]))?.inventory?.folder
+  }
   async files(user: User, machineId: string, checkoutId: string, query: string) {
     if (!(await this.canUse(user.id, machineId))) return fail(404, 'Not found.')
     return this.remote(this.links.call(machineId, 'files.search', { checkoutId, query }))

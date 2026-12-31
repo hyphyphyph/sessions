@@ -103,7 +103,7 @@ export function Enroll(p: { onClose: () => void }) {
   const [code, setCode] = createSignal(''), [f, setF] = createSignal<any>(null), [err, setErr] = createSignal(''), [ok, setOk] = createSignal(false)
   const install = `curl -fsSL ${location.origin}/download/install.sh | sh`, cmd = `sessions enroll ${location.origin}`
   return <Sheet title="Add a machine" onClose={p.onClose}><Switch>
-    <Match when={ok()}><p><b>{f().name}</b> is enrolled and assigned to you. On that machine, add a login and a project, then start the daemon:</p><pre>{`sessions profile add personal --adapter claude\nsessions login personal\nsessions project add ~/your-project\nsystemctl --user enable --now sessions`}</pre><div class="actions"><button class="primary" onClick={p.onClose}>Done</button></div></Match>
+    <Match when={ok()}><p><b>{f().name}</b> is enrolled and assigned to you. On that machine, add a login, then start the daemon:</p><pre>{`sessions profile add personal --adapter claude\nsessions login personal\nsystemctl --user enable --now sessions`}</pre><div class="actions"><button class="primary" onClick={p.onClose}>Done</button></div></Match>
     <Match when={!f()}><form class="stack" onSubmit={(e) => { e.preventDefault(); setErr(''); api('POST', '/api/enrollments/lookup', { code: code() }).then(setF, (x) => setErr(x.message)) }}>
       <p>On the Linux machine, install the daemon and request access:</p><div class="codebox"><pre>{install}{'\n'}{cmd}</pre><Copy text={install + '\n' + cmd} /></div>
       <label class="f">Code shown in that terminal<input type="text" class="mono" autofocus autocomplete="off" autocapitalize="characters" placeholder="ABCD 2345" value={code()} onInput={(e) => setCode(e.target.value)} /></label><Err m={err()} />

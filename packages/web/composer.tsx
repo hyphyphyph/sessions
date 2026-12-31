@@ -10,7 +10,7 @@ import { mod } from './palette.tsx'
 import { cap, Err, Icon, Radios, type IconName } from './ui.tsx'
 
 export type Payload = { text: string; attachments: string[]; model: string | null; effort: string | null; mode: Mode; actionId: string }
-export type ComposerHandle = { insert(text: string, replace?: boolean): void }
+export type ComposerHandle = { insert(text: string, replace?: boolean): void; focus(): void }
 export type Option = { id: string; label: string; hint?: string; icon?: IconName; run?: () => void }
 type Saved = { files?: Attachment[]; model?: string; effort?: string; mode?: Mode }
 const read = (k: string): Saved => { try { return JSON.parse(local.get(k) || '{}') } catch { return {} } }
@@ -44,6 +44,18 @@ function Tuning(p: { models: string[]; efforts: string[]; model: string; effort:
       <button class="primary phone-only" onClick={() => pop().setOpen(false)}>Done</button></div></div></Portal></Show></div>
 }
 
+export type Place = { name: string; value: string; items: { value: string; label: string; note?: string }[]; onChange: (v: string) => void }
+/** Where a new session will run: the line under the composer, which opens a menu to change it. */
+export function Destination(p: { parts: string[]; dot: string; places: Place[] }) {
+  const id = createUniqueId(); let box: HTMLDivElement | undefined
+  const service = useMachine(popover.machine, () => ({ id, positioning: { placement: 'top-start' as const, gutter: 8 }, initialFocusEl: () => box?.querySelector<HTMLElement>('input:checked') ?? null })), pop = createMemo(() => popover.connect(service, normalizeProps))
+  return <><button {...pop().getTriggerProps()} class="target" aria-label={`Destination: ${p.parts.join(', ')}. Change`}><span class={'dot ' + p.dot} /><span class="clip">{p.parts[0]}<For each={p.parts.slice(1)}>{(x) => <i>{x}</i>}</For></span><Icon n="chevd" /></button>
+    <Show when={pop().open}><Portal><div {...pop().getPositionerProps()} class="over"><div {...pop().getContentProps()} ref={box} class="pop sheetlet places" onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); pop().setOpen(false) } }}>
+      <h2 {...pop().getTitleProps()} class="phone-only">Where it runs</h2>
+      <div class="tune"><For each={p.places}>{(g) => <Radios label={g.name} value={g.value} items={g.items} onChange={g.onChange}>{(x, on) => <><span class="clip" title={x.label}>{x.label}<Show when={x.note}><small> · {x.note}</small></Show></span><Show when={on()}><Icon n="check" /></Show></>}</Radios>}</For></div>
+      <button class="primary phone-only" onClick={() => pop().setOpen(false)}>Done</button></div></div></Portal></Show></>
+}
+
 export function Composer(p: {
   id: string; handle?: (h: ComposerHandle) => void; placeholder: string; profile?: Profile; initialModel?: string | null; target: JSX.Element; files: { machineId: string; checkoutId: string } | null
   ready: boolean; running?: boolean; blocked?: string; history?: string[]; commands?: Option[]; compact?: boolean; rows?: number; permission?: Permission | null; onPermission: (p: Permission) => unknown; onSend: (m: Payload) => Promise<unknown>; onStop?: () => Promise<unknown>
@@ -67,7 +79,7 @@ export function Composer(p: {
   const change = (v: string) => { setText(v); local.set(key, v); act = '' }
   const set = (n: Saved) => { act = ''; local.set(okey, JSON.stringify(setO({ ...o(), ...n }))) }
   const put = (v: string, at: number) => { change(v); box.focus(); box.setSelectionRange(at, at) }
-  p.handle?.({ insert(t, replace) { const v = replace ? t : (box.value.trim() ? box.value.trimEnd() + '\n\n' : '') + t; put(v, v.length) } })
+  p.handle?.({ insert(t, replace) { const v = replace ? t : (box.value.trim() ? box.value.trimEnd() + '\n\n' : '') + t; put(v, v.length) }, focus: () => box.focus() })
   createEffect(on(text, () => { if (CSS.supports('field-sizing', 'content')) return; box.style.height = 'auto'; box.style.height = box.scrollHeight + 'px' }))
 
   // ---- @ and / menus. Zag's popover places and closes them. What they offer follows the caret inside a longer text, which no Zag machine covers.

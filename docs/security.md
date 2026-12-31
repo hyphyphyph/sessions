@@ -2,7 +2,7 @@
 
 - **The hub is trusted with content.** It stores transcripts, diffs, commands and approvals in PostgreSQL and its operator can read them. This is not end-to-end encryption. Backups contain the same data.
 - **Provider credentials stay on the execution machine.** The hub sees only labels, CLI versions and sign-in status.
-- **Machine access is shell access** to the daemon's OS user. Logins and project roots are conveniences, not isolation.
+- **Machine access is shell access** to the daemon's OS user. Logins and projects are conveniences, not isolation: everyone with access to a machine can start sessions in every Git repository found in its projects folder, by default the home directory. Sessions start only in projects the machine reports. The hub can also list the names of subfolders of the projects folder and create new, empty folders and projects in them. The machine refuses hidden folders, links and anything outside.
 - **Threads are private to their owner.** Administrators manage machines and grants but cannot open other people's threads in the app. Losing access to any machine a thread used hides the whole thread; an outage does not.
 
 ## How long can removed access last?
@@ -19,7 +19,7 @@ Disabling a person at the provider blocks new sign-ins. Also revoke their direct
 ## Execution
 
 - Children get an allowlisted environment plus their own `CLAUDE_CONFIG_DIR` or `CODEX_HOME`. API keys in the daemon's environment are not passed on, and a subscription login that reports API-key authentication is refused.
-- Claude loads project settings and `CLAUDE.md`, so allow rules committed to a repository apply. User-level Claude settings are not loaded. Register only repositories you trust.
+- Claude loads project settings and `CLAUDE.md`, so allow rules committed to a repository apply. User-level Claude settings are not loaded. A repository only has to be in the projects folder to be offered, so start sessions only in ones you trust.
 - Claude runs in its default permission mode, Codex as `untrusted` with a `workspace-write` sandbox. `--permission` can change this per login, locally on the machine.
 - Each session can be set to Ask, Allow edits (file edits in the project) or Allow everything. Allow everything runs every command as the daemon's OS user without asking, and for Codex without a sandbox. Anyone who controls the account or the hub can choose it, and nothing on the machine prevents that. New sessions start from the login's default, normally Ask. Questions, plans and Claude deny rules still apply. Changes are audited, take effect during a running turn, and do not follow a session to another login or machine.
 - When a turn ends, processes it started are terminated, found by an inherited `SESSIONS_RUN_ID`. A process that deliberately clears its environment escapes this.

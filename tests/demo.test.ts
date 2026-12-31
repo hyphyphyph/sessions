@@ -26,7 +26,7 @@ test('the demo that defines done (simulated providers)', async () => {
   } })
   writeFileSync(join(w.machines.snotrock!.repo, 'run-tests.sh'), 'echo "channel suite in $PWD"; echo "3 passed"\n')
   // Start Claude with Personal on snotrock.
-  await choose(p, 'Machine', 'snotrock'); await choose(p, 'Login', 0); await shot(p, '03-new-session')
+  await p.getByRole('button', { name: /^Destination/ }).click(); const to = p.getByRole('dialog', { name: 'Where it runs' }); await to.getByText('brainrock').click(); await to.getByText('snotrock').click(); await to.getByText('Claude · Personal').click(); await shot(p, '03-destination'); await p.keyboard.press('Escape'); await p.getByRole('button', { name: 'Destination: Claude, Personal, snotrock. Change' }).waitFor(); await shot(p, '03-new-session')
   await p.getByLabel('Message', { exact: true }).fill('Fix the shared memory channel closing before the last reader detaches.\n!say The writer was releasing the channel while readers still held a reference. I moved cleanup to the last release.\n!write src/channel.c void channel_close(channel *ch) {\\n    if (release_ref(ch) == 0) {\\n        channel_destroy(ch);\\n    }\\n}\n!sleep 1200\n!run sh run-tests.sh')
   await p.getByRole('button', { name: 'Send', exact: true }).click(); await p.waitForURL(/\/s\//); await p.locator('.md').getByText(/moved cleanup/).waitFor(); const url = p.url(), id = url.split('/').at(-1)!
   await p.close() // the laptop is closed; the run goes on

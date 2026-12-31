@@ -44,7 +44,7 @@ test('moving to Codex on another machine carries the exact edits into a new work
 })
 test('blockers name the problem and keep the source usable', async () => {
   reset(); const id = await w.admin.start(await w.target('snotrock'), '!write a.txt hello'); await w.admin.idle(id)
-  expect((await prep(id, 'pandashark', 'personal')).blockers.join()).toMatch(/not registered on the destination/) // a different repository
+  expect((await prep(id, 'pandashark', 'personal')).blockers.join()).toMatch(/not found on the destination/) // a different repository
   git(S(), 'add', '.'); git(S(), 'commit', '-qm', 'only here'); const h = await prep(id, 'brainrock', 'work'); expect(h.blockers.join()).toMatch(/is missing on this machine/); expect((await commit(h)).status).toBe(409)
   git(S(), 'reset', '-q', '--hard', 'HEAD~1'); writeFileSync(join(B().env.SESSIONS_CONFIG_DIR!, 'profiles/work/signed-out'), ''); await w.admin.ok('POST', `/api/machines/${B().id}/check`, {})
   await until('signed out', async () => (await w.admin.state()).machines.find((m: any) => m.id === B().id).inventory.profiles.some((p: any) => p.status === 'signed_out'))

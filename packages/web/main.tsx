@@ -1,16 +1,18 @@
 import { A, Route, Router, useNavigate, useParams, type RouteSectionProps } from '@solidjs/router'
 import * as dialog from '@zag-js/dialog'
+import * as listbox from '@zag-js/listbox'
+import * as tree from '@zag-js/tree-view'
 import { normalizeProps, useMachine } from '@zag-js/solid'
-import { createEffect, createMemo, createSignal, For, Match, onCleanup, onMount, Show, Switch, type JSX } from 'solid-js'
+import { batch, createComputed, createEffect, createMemo, createSignal, createUniqueId, For, Match, on, onCleanup, onMount, Show, Switch, type JSX } from 'solid-js'
 import { render } from 'solid-js/web'
 import './style.css'
-import type { MachineView, Permission, Target, ThreadSummary } from '../protocol/index.ts'
+import type { Checkout, Folder, MachineView, Permission, Target, ThreadSummary } from '../protocol/index.ts'
 import { ago, api, auth, connectHub, hub, linked, local, log, refresh, removed, signedOut, type State } from './api.ts'
-import { Composer, Queued, type ComposerHandle, type Option } from './composer.tsx'
+import { Composer, Destination, Queued, type ComposerHandle, type Option } from './composer.tsx'
 import { canNotify, mod, notifying, Palette, setNotify, Shortcuts, watchNotices, type Action } from './palette.tsx'
 import { DiffSheet, Enroll, Machines, MoveSheet, profileText } from './sheets.tsx'
 import { RunStatus, seenKey, Transcript } from './thread.tsx'
-import { cap, Check, Err, Icon, Select, Sheet, sheetOpen, UpdateNote } from './ui.tsx'
+import { cap, Check, Err, Icon, Select, Sheet, sheetOpen, UpdateNote, type Choice } from './ui.tsx'
 
 const themes = ['system', 'light', 'dark'] as const
 const applyTheme = (t: string) => { if (t && t !== 'system') document.documentElement.dataset.theme = t; else delete document.documentElement.dataset.theme }
@@ -139,24 +141,106 @@ function ThreadComposer(p: { handle: (h: ComposerHandle) => void; t: ThreadSumma
     target={<button class="target" onClick={p.onMove} title={t.path} aria-label={`Destination: ${cap(t.label.adapter)}, ${t.label.profile}, ${t.label.machine}. Change`}><span class={'dot ' + (!linked() ? '' : p.m?.online ? 'on' : 'bad')} /><span class="clip">{cap(t.label.adapter)}<i>{t.label.profile}</i><i>{t.label.machine}</i></span><Icon n="chevd" /></button>} />
 }
 
+/** A session that has not started: choose the project above, write below as in any session. */
 function NewSession(p: { ms: MachineView[]; head: JSX.Element; onCreated: (id: string) => Promise<void> }) {
   const last = (k: string): Partial<Target> => { try { return JSON.parse(local.get('target:' + k) || '{}') } catch { return {} } }, before = last('any')
   const [mid, setMid] = createSignal(p.ms.find((m) => m.id === before.machineId && m.online)?.id ?? p.ms.find((m) => m.online)?.id ?? p.ms[0]!.id), [cid, setCid] = createSignal(before.checkoutId ?? ''), [pid, setPid] = createSignal('')
-  const m = () => p.ms.find((x) => x.id === mid()) ?? p.ms[0]!, cs = () => m().inventory?.checkouts ?? [], ps = () => m().inventory?.profiles ?? []
-  const c = () => cs().find((x) => x.id === cid()) ?? cs()[0], remembered = createMemo(() => last(c()?.projectId ?? ''))
+  const m = () => p.ms.find((x) => x.id === mid()) ?? p.ms[0]!, ps = () => m().inventory?.profiles ?? [], folder = () => m().inventory?.folder
+  const recent = createMemo(() => { const l = new Map<string, number>(); for (const t of threads()) if (t.target.machineId === m().id) l.set(t.target.checkoutId, Math.max(l.get(t.target.checkoutId) ?? 0, t.updatedAt)); return l })
+  const used = (c: Checkout) => Math.max(recent().get(c.id) ?? 0, c.activeAt ?? 0), cs = createMemo(() => [...m().inventory?.checkouts ?? []].sort((a, b) => used(b) - used(a) || a.project.localeCompare(b.project)))
+  // The choice is kept by id: the list may reorder, but the message must not end up in another project.
+  createComputed(() => { if (!cs().some((c) => c.id === cid())) setCid(cs()[0]?.id ?? '') })
+  const c = () => cs().find((x) => x.id === cid()), remembered = createMemo(() => last(c()?.projectId ?? ''))
   const x = () => ps().find((x) => x.id === pid()) ?? ps().find((x) => x.id === remembered().profileId && x.status === 'ready') ?? ps().find((x) => x.status === 'ready') ?? ps()[0]
   const ready = () => linked() && m().online && !!c() && x()?.status === 'ready'
   // Never remembered, and dropped when another machine or login is chosen.
   const at = () => m().id + ':' + x()?.id, [chosen, setChosen] = createSignal<{ at: string; permission: Permission } | null>(null), permission = () => chosen()?.at === at() ? chosen()!.permission : null
-  return <><header class="top row">{p.head}<h1 style={{ 'font-size': '14px' }}>New session</h1></header><div class="scroll"><div class="content stack" style={{ 'max-width': '760px' }}>
-    <UpdateNote m={m()} />
-    <Select label="Machine" value={m().id} onChange={(v) => { setMid(v); setPid('') }} items={p.ms.map((x) => ({ value: x.id, label: x.name + (x.online ? '' : ' · offline') }))} />
-    <Select label="Project" value={c()?.id ?? ''} onChange={setCid} items={cs().map((x) => ({ value: x.id, label: `${x.project}${x.branch ? ` · ${x.branch}` : ''}${x.worktree ? ' · worktree' : ''} · ${x.path}` }))} />
-    <Select label="Login" value={x()?.id ?? ''} onChange={setPid} items={ps().map((x) => ({ value: x.id, label: profileText(x) }))} />
-    <Show when={`${c()?.projectId} ${x()?.id}`} keyed>{(_) => <Composer id="new" rows={3} placeholder="What should be done?" profile={x()} initialModel={remembered().model} files={c() ? { machineId: m().id, checkoutId: c()!.id } : null} ready={ready()} target={null}
-      permission={permission()} onPermission={(permission) => setChosen({ at: at(), permission })} onSend={async (b) => { const target: Target = { machineId: m().id, checkoutId: c()!.id, profileId: x()!.id, model: b.model }, project = c()!.projectId, r = await api('POST', '/api/threads', { ...b, target, permission: permission() }); local.set('target:any', JSON.stringify(target)); local.set('target:' + project, JSON.stringify(target)); void p.onCreated(r.id) }} />}</Show>
-    <Err m={!m().online ? `${m().name} is offline.` : !cs().length ? `No project is registered on ${m().name}. There, run: sessions project add <path>` : !ps().length ? `No login is configured on ${m().name}. There, run: sessions profile add <id> --adapter claude` : x()?.fix ?? ''} />
-  </div></div></>
+  const problem = () => !m().online ? `${m().name} is offline.` : !ps().length ? `No login is configured on ${m().name}. There, run: sessions profile add <id> --adapter claude` : x()?.fix ?? ''
+  createEffect(on(createMemo(() => m().online && folder() ? m().id : ''), (id) => { if (id) api('POST', `/api/machines/${id}/projects/scan`, {}).catch(() => {}) }))
+  let comp: ComposerHandle | undefined
+  // Not on phones, where it would raise the keyboard over the list, and not from under an open dialog.
+  const write = () => { if (matchMedia('(pointer:fine)').matches && !sheetOpen()) comp?.focus() }
+  onMount(write)
+  // Made once, because choosing here replaces the composer and the menu has to stay open.
+  const where = <Destination parts={[...(x() ? [cap(x()!.adapter), x()!.label] : ['No login']), m().name]} dot={!linked() ? '' : m().online ? 'on' : 'bad'} places={[
+    { name: 'Machine', value: m().id, items: p.ms.map((x) => ({ value: x.id, label: x.name, note: x.online ? undefined : 'offline' })), onChange: (v) => batch(() => { setMid(v); setPid('') }) },
+    { name: 'Login', value: x()?.id ?? '', items: ps().map((x) => ({ value: x.id, label: `${cap(x.adapter)} · ${x.label}`, note: x.status === 'ready' ? x.simulated ? 'simulated' : undefined : x.status.replace('_', ' ') })), onChange: setPid }]} />
+  return <><header class="top row">{p.head}<h1 style={{ 'font-size': '14px' }}>New session</h1></header>
+    <div class="scroll"><div class="content start"><h2>What are we working on?</h2><p class="mut">Choose a project on {m().name}, or start a new one.</p>
+      <Projects list={cs()} value={cid()} used={used} machine={m()} onPick={(id) => { setCid(id); write() }} /></div></div>
+    <footer><UpdateNote m={m()} />
+      <Show when={`${c()?.projectId} ${x()?.id} ${m().id}`} keyed>{(_) => <Composer id="new" handle={(h) => { comp = h }} placeholder={c() ? `What should be done in ${c()!.project}?` : 'What should be done?'} profile={x()} initialModel={remembered().model} files={c() ? { machineId: m().id, checkoutId: c()!.id } : null} ready={ready()} blocked={problem()} target={where}
+        permission={permission()} onPermission={(permission) => setChosen({ at: at(), permission })} onSend={async (b) => { const target: Target = { machineId: m().id, checkoutId: c()!.id, profileId: x()!.id, model: b.model }, project = c()!.projectId, r = await api('POST', '/api/threads', { ...b, target, permission: permission() }); local.set('target:any', JSON.stringify(target)); local.set('target:' + project, JSON.stringify(target)); void p.onCreated(r.id) }} />}</Show></footer></>
+}
+/** The machine's projects, the last used first, and a way to start another. */
+function Projects(p: { list: Checkout[]; value: string; used: (c: Checkout) => number; machine: MachineView; onPick: (id: string) => void }) {
+  const [q, setQ] = createSignal(''), [name, setName] = createSignal<string | null>(null), [into, setInto] = createSignal(''), [busy, setBusy] = createSignal(false), [err, setErr] = createSignal('')
+  const folder = () => p.machine.inventory?.folder, rel = (c: Checkout) => folder() && c.path.startsWith(folder() + '/') ? c.path.slice(folder()!.length + 1) : c.path
+  const found = createMemo(() => { const w = q().trim().toLowerCase(); return p.list.filter((c) => `${c.project} ${rel(c)} ${c.branch ?? ''}`.toLowerCase().includes(w)) }), item = (c: Checkout): Choice => ({ value: c.id, label: c.project })
+  createEffect(on(createMemo(() => p.machine.id), () => { setQ(''); setName(null); setErr('') }, { defer: true }))
+  const id = createUniqueId(), items = createMemo(() => listbox.collection({ items: found().map(item) }))
+  const service = useMachine(listbox.machine as listbox.Machine<Choice>, () => ({ id, collection: items(), value: p.value ? [p.value] : [], onSelect: (e: { value: string }) => p.onPick(e.value) })), box = createMemo(() => listbox.connect(service, normalizeProps))
+  const create = async () => {
+    setBusy(true); setErr('')
+    try { const r = await api<{ checkoutId: string }>('POST', `/api/machines/${p.machine.id}/projects`, { name: name()!.trim(), in: into() }); await refresh(); batch(() => { setQ(''); setName(null) }); p.onPick(r.checkoutId) } catch (e: any) { setErr(e.message) } finally { setBusy(false) }
+  }
+  // The chosen project stays in sight, also when others move ahead of it.
+  let rows: HTMLDivElement | undefined
+  createEffect(on(createMemo(() => name() === null && !q() ? p.value + found().map((c) => c.id) : ''), (k) => { if (k) queueMicrotask(() => rows?.querySelector('[aria-selected=true]')?.scrollIntoView({ block: 'nearest' })) }))
+  const stop = () => { setName(null); setErr('') }, start = () => { setInto(''); setName(found().length ? '' : q().trim()) }, can = () => !!folder() && p.machine.online
+  return <div {...box().getRootProps()} class="projects"><Show when={name() === null} fallback={
+    <form onSubmit={(e) => { e.preventDefault(); if (name()!.trim() && !busy()) void create() }} onKeyDown={(e) => { if (e.key === 'Escape') stop() }}>
+      <div class="bar"><button type="button" class="icon" aria-label="Back to projects" onClick={stop}><Icon n="back" /></button><b>New project</b></div>
+      <div class="fields"><label class="named"><span class="legend">Name</span><input ref={(e) => onMount(() => e.focus())} type="text" aria-label="Project name" placeholder="my-project" maxLength={100} value={name()!} onInput={(e) => setName(e.target.value)} /></label>
+        <Folders machine={p.machine.id} root={folder()!} value={into()} onChange={setInto} /></div>
+      <div class="bar end"><small class="path" title={`${folder()}/${into() && into() + '/'}${name()!.trim()}`}><bdi>{tilde(folder()!)}/{into() && into() + '/'}<b>{name()!.trim() || '…'}</b> on {p.machine.name}</bdi></small><button class="primary" disabled={!name()!.trim() || busy()}>{busy() ? 'Creating…' : 'Create project'}</button></div>
+      <Err m={err()} /></form>}>
+    <Show when={p.list.length} fallback={<div class="empty"><Icon n="folder" /><p class="mut">{p.machine.inventory ? `No Git repositories were found${folder() ? ` in ${tilde(folder()!) === '~' ? 'the home directory' : tilde(folder()!)}` : ''} on ${p.machine.name}.` : `${p.machine.name} has not connected yet.`}</p><Show when={can()}><button class="primary" onClick={start}><Icon n="plus" />New project</button></Show></div>}>
+      <div class="bar"><label class="search"><Icon n="search" /><input {...box().getInputProps({ autoHighlight: true })} type="text" aria-label="Search projects" placeholder="Search projects" value={q()} onInput={(e) => setQ(e.target.value)} /></label>
+        <Show when={can()}><button class="line" onClick={start}><Icon n="plus" />New project</button></Show></div>
+      <div {...box().getContentProps()} ref={rows} aria-label="Projects" class="options-list"><For each={found()}>{(c) => <div {...box().getItemProps({ item: item(c) })} title={c.path}><span class="tile" aria-hidden="true">{[...c.project][0]!.toUpperCase()}</span><b class="clip">{c.project}</b><Show when={rel(c).toLowerCase() !== c.project.toLowerCase()}><small class="path"><bdi>{rel(c)}</bdi></small></Show>
+        <span class="push facts-line"><Show when={c.worktree}><small class="tag">worktree</small></Show><Show when={c.branch}><small class="on-branch"><Icon n="branch" /><span class="clip">{c.branch}</span></small></Show><small class="when">{p.used(c) ? ago(p.used(c)).replace(' ago', '').replace('just now', 'now') : ''}</small></span><span class="picked"><Show when={c.id === p.value}><Icon n="check" /></Show></span></div>}</For></div>
+      <Show when={!found().length}><p class="mut nothing" role="status">No project matches.</p></Show></Show></Show></div>
+}
+/** The home directory is written the way people know it. */
+const tilde = (path: string) => path.replace(/^(\/(home|Users)\/[^/]+|\/root)(?=\/|$)/, '~')
+
+type Dir = { value: string; name: string; /** Already a project. */ disabled?: boolean; childrenCount?: number; children?: Dir[] }
+/** Folders on the machine, read as they are opened. `value` is the path below `root`; Zag needs a name for the root itself, hence the dot. */
+function Folders(p: { machine: string; root: string; value: string; onChange: (path: string) => void }) {
+  const id = createUniqueId(), [err, setErr] = createSignal(''), [name, setName] = createSignal<string | null>(null), [busy, setBusy] = createSignal(false), top = (children?: Dir[]): Dir => ({ value: '', name: '', children: [{ value: '.', name: tilde(p.root) === '~' ? 'Home' : tilde(p.root), childrenCount: 1, children }] })
+  const collect = (rootNode: Dir) => tree.collection<Dir>({ rootNode, nodeToValue: (n) => n.value, nodeToString: (n) => n.name }), [dirs, setDirs] = createSignal(collect(top()), { equals: false })
+  const load = async (path: string) => (await api<{ folders: Folder[] }>('GET', `/api/machines/${p.machine}/folders?path=${encodeURIComponent(path === '.' ? '' : path)}`)).folders.map((f): Dir => ({ value: path === '.' ? f.name : path + '/' + f.name, name: f.name, disabled: f.repo, childrenCount: f.repo ? undefined : 1 }))
+  const service = useMachine(tree.machine as tree.Machine<Dir>, () => ({
+    id, collection: dirs(), selectedValue: [p.value || '.'], onSelectionChange: (e: { selectedValue: string[] }) => { const v = e.selectedValue[0]; if (v) { if (v !== (p.value || '.')) setName(null); p.onChange(v === '.' ? '' : v) } },
+    loadChildren: (e: { node: Dir }) => { setErr(''); return load(e.node.value) }, onLoadChildrenComplete: (e: { collection: ReturnType<typeof collect> }) => setDirs(e.collection), onLoadChildrenError: (e: { nodes: { error: Error }[] }) => setErr(e.nodes[0]!.error.message),
+  })), view = createMemo(() => tree.connect(service, normalizeProps))
+  onMount(() => view().expand(['.']))
+  const create = async () => {
+    const at = p.value || '.', n = name()!.trim(); if (!n || busy()) return
+    setBusy(true); setErr('')
+    try {
+      await api('POST', `/api/machines/${p.machine}/folders`, { name: n, in: p.value })
+      const fresh = await load(at), node = dirs().findNode(at)!, had = new Map(node.children?.map((c) => [c.value, c])), made = at === '.' ? n : at + '/' + n
+      batch(() => { setDirs(dirs().replace(dirs().getIndexPath(at)!, { ...node, children: fresh.map((c) => had.get(c.value) ?? c) })); setName(null); p.onChange(made) }) // folders opened earlier stay open
+      view().expand([at]); requestAnimationFrame(() => view().focus(made))
+    } catch (e: any) { setErr(e.message) } finally { setBusy(false) }
+  }
+  // Rows are kept by path, so opening one does not redraw the others or lose the focus.
+  const Row = (r: { value: string }) => {
+    const node = createMemo(() => dirs().findNode(r.value)!), at = () => ({ node: node(), indexPath: dirs().getIndexPath(r.value)! }), state = () => view().getNodeState(at())
+    return <Show when={!node().disabled} fallback={<div {...view().getItemProps(at())} class="dir"><Icon n="folder" /><span class="clip">{node().name}</span><small class="push">project</small></div>}>
+      <div {...view().getBranchProps(at())}><div {...view().getBranchControlProps(at())} class="dir"><span {...view().getBranchIndicatorProps(at())} class="turn-icon"><Icon n="chev" /></span><Icon n={r.value === '.' ? 'home' : 'folder'} /><span class="clip" title={node().name}>{node().name}</span><Show when={state().selected}><span class="push"><Icon n="check" /></span></Show></div>
+        <Show when={state().selected && name() !== null}><Naming depth={state().depth + 1} /></Show>
+        <div {...view().getBranchContentProps(at())}><For each={node().children?.map((c) => c.value)} fallback={<Show when={node().children && !(state().selected && name() !== null)}><small class="dir" style={{ '--depth': state().depth + 1 }}>No folders inside.</small></Show>}>{(v) => <Row value={v} />}</For></div></div></Show>
+  }
+  const stop = () => { setName(null); setErr('') }
+  // Part of the project's form, so Enter and Escape must not reach it.
+  const Naming = (n: { depth: number }) => { let box!: HTMLInputElement; onMount(() => { box.focus(); box.scrollIntoView({ block: 'nearest' }) })
+    return <div class="dir naming" style={{ '--depth': n.depth }} onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); stop() } if (e.key === 'Enter' && e.target === box) { e.preventDefault(); void create() } }}><Icon n="folder" /><input ref={box} type="text" aria-label="Folder name" placeholder="Folder name" maxLength={100} value={name() ?? ''} onInput={(e) => setName(e.target.value)} />
+      <button type="button" class="icon" aria-label="Add folder" title="Add folder" disabled={!name()?.trim() || busy()} onClick={() => void create()}><Icon n="check" /></button><button type="button" class="icon" aria-label="Cancel new folder" title="Cancel" onClick={stop}><Icon n="x" /></button></div> }
+  return <div {...view().getRootProps()} class="folders"><div class="row"><div {...view().getLabelProps()} class="legend">Location</div><button type="button" class="quiet push" onClick={() => { setErr(''); setName(name() ?? ''); view().expand([p.value || '.']) }}><Icon n="plus" />New folder</button></div>
+    <div {...view().getTreeProps()} class="dirs"><Row value="." /></div><Err m={err()} /></div>
 }
 
 function ThreadMenu(p: { t: ThreadSummary; onClose: () => void; onMove: () => void; onDeleted: () => void }) {

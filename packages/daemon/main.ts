@@ -11,6 +11,7 @@ import { baseEnv, exec, profileEnv, quiesce } from './env.ts'
 import { branch, identity, toplevel } from './git.ts'
 import { Link } from './link.ts'
 import { adapterFor, Runner, usable } from './runs.ts'
+import { idFor, projectsFolder } from './projects.ts'
 import { Updater } from './update.ts'
 
 const HELP = `sessions ${VERSION} - connect this machine to a Sessions hub
@@ -20,7 +21,8 @@ const HELP = `sessions ${VERSION} - connect this machine to a Sessions hub
                        [--permission default|acceptEdits|plan|untrusted|on-request] [--api-key]
   sessions profile list | remove <id>
   sessions login <profile-id>                   official provider sign-in, kept on this machine
-  sessions project add <path> [--label <text>]
+  sessions project folder [<path>]              where projects are found and created (default: your home directory)
+  sessions project add <path> [--label <text>]  add a project from somewhere else
   sessions project list | remove <id>
   sessions doctor [--live]                      check every login at the same time (--live sends one tiny prompt each)
   sessions run                                  run the daemon in the foreground`
@@ -73,6 +75,12 @@ async function profile() {
 }
 
 async function project() {
+  if (a1 === 'folder') {
+    if (!a2) return console.log(cfg.folder ?? projectsFolder())
+    const folder = projectsFolder(a2) ?? die(`${expand(a2)} is not a folder.`)
+    if (folder === '/') die('Choose a folder for projects, not the whole system.')
+    saveConfig({ ...cfg, folder }); return console.log(`Projects are now found and created in ${folder}.\nA running daemon picks this up within a few seconds.`)
+  }
   if (a1 === 'list') return cfg.projects.forEach((p) => console.log(`${p.id}\t${p.label}\t${p.root}`))
   if (a1 === 'remove') { saveConfig({ ...cfg, projects: cfg.projects.filter((p) => p.id !== a2) }); return }
   if (a1 !== 'add' || !a2) die(HELP)
@@ -82,7 +90,7 @@ async function project() {
   if (top && top !== root) die(`Register the repository root instead: ${top}`)
   if (['/', process.env.HOME && realpathSync(process.env.HOME)].includes(root)) die('Register a project directory, not a whole home or system directory.')
   const old = cfg.projects.find((p) => p.root === root), pid = await identity(root)
-  const p = { id: old?.id ?? randomUUID(), projectId: pid ?? 'local:' + randomUUID(), label: o.label ?? basename(root), root }
+  const p = { id: old?.id ?? idFor(root), projectId: pid ?? 'local:' + randomUUID(), label: o.label ?? basename(root), root }
   saveConfig({ ...cfg, projects: [...cfg.projects.filter((x) => x.root !== root), p] })
   console.log(`Registered ${p.label} (${root}${top ? `, ${await branch(root) ?? 'detached'}` : ''}).${pid ? '' : '\nIt has no complete Git history, so sessions here cannot move to another machine.'}\nA running daemon picks this up within a few seconds.`)
 }
@@ -123,6 +131,7 @@ async function run() {
     prepare: () => import('@anthropic-ai/claude-agent-sdk').catch(() => {}), // kept in memory: npm may replace the files under a running turn
   })
   r.self = () => ({ build: up.build, selfUpdate: up.able, update: up.state }); r.onUpdate = () => up.retry(); link.onBuild = (b) => up.offer(b)
+  await r.scan() // the hub must not see an inventory without them
   link.connect(); void r.checkProfiles()
   const t = setInterval(() => void r.checkProfiles(), 5 * 60_000)
   for (const s of ['SIGINT', 'SIGTERM'] as const) process.on(s, () => void stop())

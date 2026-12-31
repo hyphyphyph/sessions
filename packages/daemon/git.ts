@@ -37,6 +37,7 @@ export async function identity(root: string): Promise<string | null> {
   const r = await maybe(root, ['rev-list', '--max-parents=0', 'HEAD'])
   return r ? 'git:' + createHash('sha256').update(r.split('\n').sort().join('\n')).digest('hex').slice(0, 24) : null
 }
+export const init = (root: string) => git(root, ['init', '--quiet'])
 export const toplevel = async (p: string) => { const t = await maybe(p, ['rev-parse', '--show-toplevel']); return t && realpathSync(t) }
 export const branch = (p: string) => maybe(p, ['symbolic-ref', '--short', '-q', 'HEAD'])
 
@@ -165,8 +166,9 @@ export function splitDiff(patch: string): FileDiff[] {
 }
 export async function checkoutDiff(cwd: string) {
   const head = await maybe(cwd, ['rev-parse', '--verify', 'HEAD'])
-  if (!head) return { files: [], truncated: false, branch: null, head: null }
-  const files = splitDiff((await git(cwd, ['diff', 'HEAD', ...DIFF])).toString())
+  if (!head && !(await toplevel(cwd))) return { files: [], truncated: false, branch: null, head: null }
+  // Before the first commit, everything is compared with an empty tree.
+  const files = splitDiff((await git(cwd, ['diff', head ? 'HEAD' : await text(cwd, ['hash-object', '-t', 'tree', '/dev/null']), ...DIFF])).toString())
   for (const u of await untracked(cwd)) {
     if (u.blocked) { files.push({ path: u.path, diff: `Not shown: ${u.blocked}`, additions: 0, deletions: 0 }); continue }
     const b = readFileSync(join(cwd, u.path))

@@ -87,13 +87,20 @@ export const Profile = z.object({
   permission: Permission.optional(),
 })
 export type Profile = z.infer<typeof Profile>
-export const Checkout = z.object({ id: Id, projectId: Id, project: z.string().max(100), path: z.string().max(4096), branch: z.string().max(300).nullish(), worktree: z.boolean() })
+/** One folder name, nothing that could lead elsewhere. */
+export const ProjectName = z.string().trim().max(100).regex(/^[\p{L}\p{N}_][\p{L}\p{N} ._-]*$/u, 'Use letters, numbers, spaces, dots, dashes and underscores.')
+/** A folder inside the projects folder, such as `code/games`. Empty for the projects folder itself. */
+export const FolderPath = z.string().max(4096).refine((p) => !p || p.split('/').every((s) => s && !s.startsWith('.') && !s.includes('\0')), 'Not a folder inside the projects folder.')
+export type Folder = { name: string; /** Already a project, so no other goes inside. */ repo: boolean }
+export const Checkout = z.object({ id: Id, projectId: Id, project: z.string().max(100), path: z.string().max(4096), branch: z.string().max(300).nullish(), worktree: z.boolean(), /** When Git last changed something in it. */ activeAt: z.number().optional() })
 export type Checkout = z.infer<typeof Checkout>
 /** How far a daemon has come with installing the hub's version of itself. */
 export const UpdateState = z.object({ state: z.enum(['installing', 'waiting', 'restarting', 'failed']), error: z.string().max(500).optional() })
 export type UpdateState = z.infer<typeof UpdateState>
 const Build = z.string().regex(/^[0-9a-f]{64}$/)
 export const Inventory = z.object({ hostname: z.string().max(255), osUser: z.string().max(64), daemonVersion: z.string().max(40), profiles: z.array(Profile).max(50), checkouts: z.array(Checkout).max(500),
+  /** Where new projects are created. Absent when the folder is missing and on daemons that predate finding projects. */
+  folder: z.string().max(4096).optional(),
   /** SHA-256 of the running client, and whether it can update itself. Absent on daemons that predate updates. */
   build: Build.optional(), selfUpdate: z.boolean().optional(), update: UpdateState.optional() })
 export type Inventory = z.infer<typeof Inventory>
@@ -130,6 +137,11 @@ export const Rpc = {
   'handoff.export': z.object({ checkoutId: Id, digest: z.string(), untracked: z.array(z.string()).max(LIMITS.files) }),
   'handoff.prepare': z.object({ handoffId: Id, bundle: Bundle }),
   'handoff.discard': z.object({ handoffId: Id }),
+  /** Looks again in the background. The result arrives as an inventory. */
+  'projects.scan': z.object({}),
+  'folders.list': z.object({ path: FolderPath }),
+  'folders.create': z.object({ name: ProjectName, in: FolderPath }),
+  'projects.create': z.object({ name: ProjectName, in: FolderPath }),
   'profiles.check': z.object({}),
   'daemon.update': z.object({}),
 } as const
@@ -148,6 +160,10 @@ export type RpcResult = {
   'handoff.export': Bundle
   'handoff.prepare': { checkoutId: string }
   'handoff.discard': { ok: true }
+  'projects.scan': { ok: true }
+  'folders.list': { folders: Folder[] }
+  'folders.create': { ok: true }
+  'projects.create': { checkoutId: string }
   'profiles.check': { ok: true }
   'daemon.update': { ok: true }
 }

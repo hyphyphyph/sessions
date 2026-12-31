@@ -33,12 +33,13 @@ As the unprivileged user that should run the agents (Node 24+, npm, git, and the
     sessions login personal
     sessions profile add work --adapter claude
     sessions login work
-    sessions project add ~/code/outboard
     sessions doctor --live
     systemctl --user enable --now sessions
     loginctl enable-linger
 
-Enter the code from `enroll` under Machines, Add machine. An existing login directory can be reused with `--dir ~/.claude`. Codex works the same way with `--adapter codex`. Remove the daemon with `curl -fsSL https://YOUR_HOST/download/uninstall.sh | sh`. Logins and projects can be added or removed while the daemon runs; it picks up the change within a few seconds.
+Enter the code from `enroll` under Machines, Add machine. An existing login directory can be reused with `--dir ~/.claude`. Codex works the same way with `--adapter codex`. Remove the daemon with `curl -fsSL https://YOUR_HOST/download/uninstall.sh | sh`. Git repositories in the home directory, or one folder deeper such as `~/code/outboard`, show up as projects by themselves. Hidden folders and links are skipped. Use `sessions project folder ~/code` to look, and create new projects, somewhere else, and `sessions project add PATH` for a single project outside that folder. New project, on the new-session page, lets you browse that folder, add folders to it, makes the project where you choose and runs `git init`.
+
+Logins and projects can be added or removed while the daemon runs; it picks up the change within a few seconds.
 
 The menu beside the message box sets what a session may do without asking: Ask, Allow edits or Allow everything. The last one runs every command as the daemon's user without a prompt. See [the trust model](docs/security.md).
 
@@ -57,6 +58,6 @@ Access to a machine means shell access as that user. For people who do not trust
 
 ## Moving a conversation
 
-**Continue on** switches login or machine between turns. Another machine needs the same Git repository registered and the base commit present. Uncommitted changes move into a new worktree under `~/.local/share/sessions/worktrees`; existing checkouts are never touched. Remove finished worktrees with `git worktree remove`.
+**Continue on** switches login or machine between turns. Another machine needs a clone of the same Git repository among its projects and the base commit present. Uncommitted changes move into a new worktree under `~/.local/share/sessions/worktrees`; existing checkouts are never touched. Remove finished worktrees with `git worktree remove`.
 
 See [docs/security.md](docs/security.md) for the trust model and [docs/verification.md](docs/verification.md) for what has and has not been tested.

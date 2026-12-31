@@ -40,12 +40,12 @@ export { hub, auth, linked, removed }
 export const log = (id: string): Log => shown().id === id ? shown() : EMPTY
 
 const logs = new Map<string, Log>()
-let ws: WebSocket | null = null, open: string | null = null, again = false, loading = false
+let ws: WebSocket | null = null, open: string | null = null, again = false, loading: Promise<void> | null = null
 
 export const signedOut = () => batch(() => { logs.clear(); local.clear(); setHub('state', null); setShown({ ...EMPTY, id: null }); setAuth('out') })
-export async function refresh() {
-  if (loading) { again = true; return }
-  loading = true
+/** Resolves once the state is at least as new as this call, also when a refresh was already under way. */
+export function refresh() { if (loading) again = true; else loading = load(); return loading! }
+async function load() {
   try {
     do {
       again = false
@@ -56,7 +56,7 @@ export async function refresh() {
       for (const id of logs.keys()) if (!ids.has(id)) logs.delete(id)
       batch(() => { setHub('state', reconcile(s)); setAuth('in') })
     } while (again)
-  } catch (e: any) { if (e.status === 401) signedOut(); else setAuth((a) => a === 'loading' ? 'unreachable' : a) } finally { loading = false }
+  } catch (e: any) { if (e.status === 401) signedOut(); else setAuth((a) => a === 'loading' ? 'unreachable' : a) } finally { loading = null }
 }
 
 const subscribe = (id: string) => { if (ws?.readyState === 1) ws.send(JSON.stringify({ t: 'subscribe', threadId: id, after: logs.get(id)?.events.at(-1)?.seq ?? 0 })) }
