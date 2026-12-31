@@ -8,7 +8,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { extname, join, normalize } from 'node:path'
 import { randomInt } from 'node:crypto'
 import { z } from 'zod'
-import { FromBrowser, Id, LIMITS, Model, Target } from '../protocol/index.ts'
+import { Effort, FromBrowser, Id, IMAGE_TYPES, Mode, LIMITS, Model, Target } from '../protocol/index.ts'
 import type { Config } from './config.ts'
 import { Db } from './db.ts'
 import { Auth, type Env } from './auth.ts'
@@ -16,7 +16,12 @@ import { Service, type Client } from './service.ts'
 import { toMarkdown } from './context.ts'
 import { fail, limiter, sha, token } from './util.ts'
 
-const Uuid = z.string().uuid(), Text = z.string().trim().min(1).max(LIMITS.prompt)
+const Uuid = z.string().uuid(), Draft = { text: z.string().trim().max(LIMITS.prompt), actionId: Id, model: Model.nullish(), mode: Mode.default('default'), effort: Effort.nullish(), attachments: z.array(z.string().uuid()).max(LIMITS.images).default([]) }
+const Message = z.object(Draft).refine((m) => m.text || m.attachments.length, 'a message is empty')
+const MAGIC: Record<string, (b: Buffer) => boolean> = {
+  'image/png': (b) => b.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])), 'image/jpeg': (b) => b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff,
+  'image/gif': (b) => /^GIF8[79]a/.test(b.subarray(0, 6).toString('latin1')), 'image/webp': (b) => b.subarray(0, 4).toString('latin1') === 'RIFF' && b.subarray(8, 12).toString('latin1') === 'WEBP',
+}
 const MIME: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json', '.sh': 'text/plain; charset=utf-8', '.map': 'application/json' }
 const ALPHABET = 'ABCDEFGHJKMNPQRSTVWXYZ23456789'
 
@@ -48,7 +53,8 @@ export async function startHub(cfg: Config) {
     c.header('content-security-policy', `default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ${cfg.origin.replace(/^http/, 'ws')}; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`)
     if (c.req.path.startsWith('/api') || c.req.path.startsWith('/auth')) c.header('cache-control', 'no-store')
   })
-  app.use(bodyLimit({ maxSize: 1_000_000, onError: () => fail(413, 'That is too large to send.') }))
+  const small = bodyLimit({ maxSize: 1_000_000, onError: () => fail(413, 'That is too large to send.') }), image = bodyLimit({ maxSize: LIMITS.imageBytes, onError: () => fail(413, 'Images can be up to 4 MB.') })
+  app.use((c, next) => (c.req.path === '/api/attachments' ? image : small)(c, next))
 
   app.get('/healthz', async (c) => { await db.one('select 1'); return c.text('ok') })
   app.get('/auth/login', (c) => loginLimit(ip(c)) ? auth.login(c) : fail(429, 'Too many attempts.'))
@@ -83,8 +89,8 @@ export async function startHub(cfg: Config) {
     return c.json({ me: { id: u.id, name: u.name ?? u.email ?? 'You', email: u.email, isAdmin: u.isAdmin, csrf: u.csrf }, contact: cfg.ADMIN_CONTACT, threads: await svc.threads(u.id, (c.req.query('q') ?? '').slice(0, 200)), machines: await svc.machines(u) })
   })
   api.post('/threads', async (c) => {
-    const b = await body(c, z.object({ target: Target, text: Text, actionId: Id }))
-    return c.json({ id: await svc.create(c.get('user'), b.target, b.text, b.actionId) })
+    const b = await body(c, z.object({ target: Target }).and(Message))
+    return c.json({ id: await svc.create(c.get('user'), b.target, b) })
   })
   api.patch('/threads/:id', async (c) => {
     const b = await body(c, z.object({ title: z.string().trim().min(1).max(120).optional(), pinned: z.boolean().optional(), archived: z.boolean().optional() }))
@@ -98,10 +104,29 @@ export async function startHub(cfg: Config) {
     return c.json({ events: await svc.events(t.id, Number(c.req.query('after')) || 0, 1000) })
   })
   api.post('/threads/:id/messages', async (c) => {
-    const b = await body(c, z.object({ text: Text, model: Model.nullish(), actionId: Id }))
-    await svc.message(c.get('user'), uuid(c), b.text, b.model, b.actionId)
+    const b = await body(c, Message)
+    await svc.message(c.get('user'), uuid(c), b)
     return c.json({ ok: true })
   })
+  api.put('/threads/:id/queue', async (c) => { await svc.queue(c.get('user'), uuid(c), await body(c, Message)); return c.json({ ok: true }) })
+  api.delete('/threads/:id/queue', async (c) => { await svc.unqueue(c.get('user'), uuid(c)); return c.json({ ok: true }) })
+  api.post('/threads/:id/queue/send', async (c) => { await svc.sendQueued(c.get('user'), uuid(c)); return c.json({ ok: true }) })
+  api.post('/attachments', async (c) => {
+    const u = c.get('user'), mime = c.req.header('content-type') ?? '', data = Buffer.from(await c.req.arrayBuffer())
+    if (!(IMAGE_TYPES as readonly string[]).includes(mime) || !MAGIC[mime]!(data)) return fail(400, 'Attach a PNG, JPEG, WebP or GIF image.')
+    if ((await db.one('select count(*)::int as n from attachments where owner=$1 and thread_id is null', [u.id])).n >= 40) return fail(429, 'Too many unsent images. Send or remove some first.')
+    const name = (c.req.query('name') ?? 'image').replace(/[^\w. -]/g, '_').slice(0, 120) || 'image'
+    return c.json(await db.one('insert into attachments(owner,name,mime,size,data) values ($1,$2,$3,$4,$5) returning id, name, mime, size', [u.id, name, mime, data.length, data]))
+  })
+  api.get('/attachments/:id', async (c) => {
+    const u = c.get('user'), a = await db.one('select * from attachments where id=$1 and owner=$2', [uuid(c), u.id])
+    if (!a) return fail(404, 'Not found.')
+    if (a.thread_id) await svc.thread(u.id, a.thread_id)
+    c.header('content-type', a.mime)
+    return c.body(a.data)
+  })
+  api.delete('/attachments/:id', async (c) => { await db.rows('delete from attachments where id=$1 and owner=$2 and thread_id is null', [uuid(c), c.get('user').id]); return c.json({ ok: true }) })
+  api.get('/machines/:id/files', async (c) => { const ck = Id.safeParse(c.req.query('checkout')); return ck.success ? c.json(await svc.files(c.get('user'), uuid(c), ck.data, (c.req.query('q') ?? '').slice(0, 200))) : fail(400, 'Invalid checkout.') })
   api.post('/threads/:id/stop', async (c) => c.json(await svc.stop(c.get('user'), uuid(c))))
   api.get('/threads/:id/diff', async (c) => c.json(await svc.diff(c.get('user'), uuid(c))))
   api.get('/threads/:id/export', async (c) => {
@@ -110,14 +135,14 @@ export async function startHub(cfg: Config) {
     return c.body(toMarkdown(t.title, await svc.events(t.id)))
   })
   api.post('/approvals/:id', async (c) => {
-    const b = await body(c, z.object({ decision: z.enum(['allow', 'deny']) })), id = Id.safeParse(c.req.param('id'))
+    const b = await body(c, z.object({ decision: z.enum(['allow', 'deny']), message: z.string().trim().max(4000).nullish(), answers: z.record(z.string().max(2000), z.string().max(4000)).nullish() })), id = Id.safeParse(c.req.param('id'))
     if (!id.success) return fail(404, 'Not found.')
-    await svc.decide(c.get('user'), id.data, b.decision)
+    await svc.decide(c.get('user'), id.data, b.decision, { message: b.message, answers: b.answers })
     return c.json({ ok: true })
   })
   api.post('/threads/:id/handoffs', async (c) => c.json(await svc.prepareHandoff(c.get('user'), uuid(c), await body(c, z.object({ machineId: Uuid, profileId: Id, model: Model.nullish() })))))
   api.post('/handoffs/:id/commit', async (c) => {
-    const b = await body(c, z.object({ confirm: z.literal(true), context: z.string().max(LIMITS.context), untracked: z.array(z.string().max(4096)).max(LIMITS.files), text: z.string().max(LIMITS.prompt), actionId: Id }))
+    const b = await body(c, z.object({ ...Draft, confirm: z.literal(true), context: z.string().max(LIMITS.context), untracked: z.array(z.string().max(4096)).max(LIMITS.files) }))
     await svc.commitHandoff(c.get('user'), uuid(c), b)
     return c.json({ ok: true })
   })
@@ -236,7 +261,7 @@ export async function startHub(cfg: Config) {
   const sweep = setInterval(async () => {
     if (busy) return
     busy = true
-    try { await auth.reconcile(); await svc.enforce() } catch (e: any) { console.error('sweep:', e.message) } finally { busy = false }
+    try { await auth.reconcile(); await svc.enforce(); await svc.drainAll(); await db.rows(`delete from attachments where thread_id is null and created_at < now() - interval '1 day'`) } catch (e: any) { console.error('sweep:', e.message) } finally { busy = false }
   }, cfg.SWEEP_SECONDS * 1000)
   console.log(`Sessions hub on ${cfg.HOST}:${cfg.PORT} for ${cfg.origin}`)
   return {

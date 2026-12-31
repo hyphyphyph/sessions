@@ -6,10 +6,10 @@ const clip = (s: string, n: number) => s.length > n ? s.slice(0, n) + ' […]' :
 /** Deterministic hand-off package. No model is involved; everything left out is reported in `omitted`. */
 export function buildContext(events: ThreadEvent[], from: string, insp: Inspection | null): { context: string; omitted: string[] } {
   const users: string[] = [], turns: { who: string; text: string }[] = [], tools = new Map<string, string>(), changed = new Set<string>()
-  let test: { cmd: string; out: string; status: string; code?: number | null } | undefined, toolCount = 0, error = ''
+  let test: { cmd: string; out: string; status: string; code?: number | null } | undefined, toolCount = 0, images = 0, error = ''
   const texts = new Map<string, { who: string; text: string }>()
   for (const { body: b, runId } of events) {
-    if (b.type === 'user_message') { users.push(b.text); turns.push({ who: 'User', text: b.text }) }
+    if (b.type === 'user_message') { images += b.attachments?.length ?? 0; users.push(b.text); turns.push({ who: 'User', text: b.text }) }
     else if (b.type === 'text') {
       const k = runId + b.item, t = texts.get(k)
       if (t) t.text += b.delta
@@ -33,6 +33,7 @@ export function buildContext(events: ThreadEvent[], from: string, insp: Inspecti
   if (turns.length > recent.length) omitted.push(`${turns.length - recent.length} older message(s)`)
   if (recent.some((t) => t.text.length > 900)) omitted.push('The ends of long recent messages')
   if (toolCount) omitted.push(`Full output of ${toolCount} tool call(s)`)
+  if (images) omitted.push(`${images} attached image(s)`)
   omitted.push('Native session state and hidden reasoning of the previous agent')
   const s = [
     '# Continued work', `This conversation was running with ${from}. You are taking over in a new native session. Inspect the working tree before relying on anything below.`,
@@ -52,7 +53,7 @@ export function toMarkdown(title: string, events: ThreadEvent[]) {
   const put = (k: string, s: string) => { out += (k && k === open ? '' : '\n\n') + s; open = k }
   for (const e of events) {
     const b: EventBody = e.body
-    if (b.type === 'user_message') put('', `## User\n\n${b.text}`)
+    if (b.type === 'user_message') put('', `## User\n\n${b.text}${b.attachments?.map((a) => `\n\n[image: ${a.name}]`).join('') ?? ''}`)
     else if (b.type === 'text') put(e.runId + b.item, b.delta)
     else if (b.type === 'tool_started') put('', `> ${b.name}: \`${b.summary.replaceAll('\n', ' ')}\``)
     else if (b.type === 'tool_finished') put('', `> ${b.status}${b.exitCode != null ? ` (exit ${b.exitCode})` : ''}`)

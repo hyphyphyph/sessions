@@ -40,6 +40,13 @@ Enter the code from `enroll` under Machines, Add machine. An existing login dire
 
 Access to a machine means shell access as that user. For people who do not trust each other, use a separate OS account or container per person, each with its own daemon.
 
+## Writing a message
+
+- Paste, drop or attach up to 6 images (PNG, JPEG, WebP, GIF; 4 MB each). They are stored on the hub with the conversation.
+- `@` finds a file in the project. `/` opens commands. Up arrow in an empty box recalls earlier prompts.
+- **Plan** (Shift+Tab) asks for a proposal before anything changes. Model and effort apply to the message you are sending.
+- While a turn runs, a follow-up can be queued. The hub sends it when the turn completes, even with the browser closed. If the turn stops or fails, it waits for you.
+
 ## Moving a conversation
 
 **Continue on** switches login or machine between turns. Another machine needs the same Git repository registered and the base commit present. Uncommitted changes move into a new worktree under `~/.local/share/sessions/worktrees`; existing checkouts are never touched. Remove finished worktrees with `git worktree remove`.

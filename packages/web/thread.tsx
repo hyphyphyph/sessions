@@ -1,112 +1,162 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import Markdown from 'react-markdown'
 import gfm from 'remark-gfm'
-import type { EventBody, FileDiff, ThreadEvent, ThreadSummary } from '../protocol/index.ts'
-import { api, ago, type Log } from './api.ts'
-import { cap, Copy, Diff, Err, Icon, labelText } from './ui.tsx'
-
-type Tool = { k: 'tool'; id: string; name: string; summary: string; waiting?: boolean; done?: Extract<EventBody, { type: 'tool_finished' }> }
-type Block =
-  | { k: 'user'; id: string; text: string; at: number } | { k: 'text'; id: string; text: string; at: number } | Tool
-  | { k: 'ask'; id: string; b: Extract<EventBody, { type: 'approval_requested' }>; decision?: string }
-  | { k: 'notice'; id: string; b: Extract<EventBody, { type: 'notice' }> } | { k: 'boundary'; id: string; b: Extract<EventBody, { type: 'boundary' }> }
-  | { k: 'end'; id: string; b: Extract<EventBody, { type: 'run_finished' }> }
-
-export function blocks(events: ThreadEvent[]): Block[] {
-  const out: Block[] = [], by = new Map<string, any>()
-  const add = (key: string | null, b: Block) => { out.push(b); if (key) by.set(key, b) }
-  for (const e of events) {
-    const b = e.body, r = e.runId ?? ''
-    if (b.type === 'user_message') add(null, { k: 'user', id: e.id, text: b.text, at: e.at })
-    else if (b.type === 'text') { const x = by.get(r + 't' + b.item); if (x && out.at(-1) === x) x.text += b.delta; else add(r + 't' + b.item, { k: 'text', id: e.id, text: b.delta, at: e.at }) }
-    else if (b.type === 'tool_started') { if (!by.has(r + 'x' + b.item)) add(r + 'x' + b.item, { k: 'tool', id: e.id, name: b.name, summary: b.summary }) }
-    else if (b.type === 'tool_finished') { const x = by.get(r + 'x' + b.item); if (x) x.done = b }
-    else if (b.type === 'approval_requested') { add('a' + b.approvalId, { k: 'ask', id: e.id, b }); const x = by.get(r + 'x' + b.item); if (x) x.waiting = true }
-    else if (b.type === 'approval_resolved') { const x = by.get('a' + b.approvalId); if (x) { x.decision = b.decision; const y = by.get(r + 'x' + x.b.item); if (y) y.waiting = false } }
-    else if (b.type === 'notice') add(null, { k: 'notice', id: e.id, b })
-    else if (b.type === 'boundary') add(null, { k: 'boundary', id: e.id, b })
-    else if (b.type === 'run_finished') { for (const x of out) if (x.k === 'ask' && !x.decision) x.decision = 'cancelled'; if (b.status !== 'completed') add(null, { k: 'end', id: e.id, b }) }
-  }
-  return out
-}
+import highlight from 'rehype-highlight'
+import type { Attachment, FileDiff, ThreadSummary } from '../protocol/index.ts'
+import { api, ago, local, type Log } from './api.ts'
+import { answerText, changed, duration, group, kind, summarize, turns, type Ask as AskItem, type Block, type Tool, type Turn } from './turns.ts'
+import { cap, Copy, Diff, Err, Icon, labelText, Sheet } from './ui.tsx'
 
 const Md = memo(function Md({ text }: { text: string }) {
-  return <div className="md"><Markdown remarkPlugins={[gfm]} components={{
+  return <div className="md"><Markdown remarkPlugins={[gfm]} rehypePlugins={[[highlight, { detect: false }]]} components={{
     a: ({ href, children }) => <a href={href} target="_blank" rel="noreferrer noopener">{children}</a>, img: ({ alt }) => <span className="mut">[image: {alt}]</span>,
-    pre: ({ children, node }) => <div className="codebox"><pre>{children}</pre><Copy label="Copy code" text={(node as any)?.children?.[0]?.children?.map((c: any) => c.value).join('') ?? ''} /></div>,
+    table: ({ children }) => <div className="table" tabIndex={0}><table>{children}</table></div>,
+    pre: ({ children, node }) => { const c: any = node?.children[0], flat = (n: any): string => n.value ?? n.children?.map(flat).join('') ?? '', lang = c?.properties?.className?.map(String).find((x: string) => x.startsWith('language-'))?.slice(9)
+      return <div className="codebox"><div className="codehead"><span>{lang ?? 'text'}</span><Copy label="Copy code" text={c ? flat(c) : ''} /></div><pre tabIndex={0}>{children}</pre></div> },
   }}>{text}</Markdown></div>
 })
-const ToolRow = memo(function ToolRow({ t, done, waiting, live }: { t: Tool; done: Tool['done']; waiting?: boolean; live: boolean }) {
-  const files: FileDiff[] = done?.files ?? [], bad = done && done.status !== 'completed'
-  const state = !done ? (!live ? 'not finished' : waiting ? 'waiting' : 'running') : done.status === 'declined' ? 'declined' : done.exitCode != null ? `exit ${done.exitCode}` : done.status === 'failed' ? 'failed' : ''
-  return <>
-    <details className="tool"><summary><Icon n={!done ? 'cmd' : bad ? 'x' : 'check'} /><span className="clip"><b>{t.name}</b> <span className="mono">{t.summary}</span></span><span className={'amt ' + (bad ? 'err' : '')}>{state}</span></summary>
-      <div className="body"><div className="codebox"><pre tabIndex={0}>{t.summary}{done?.output ? '\n\n' + done.output : ''}</pre><Copy label="Copy output" text={done?.output || t.summary} /></div></div></details>
-    {files.map((f, i) => <Diff key={i} f={f} open={f.diff.length < 3000} />)}
-  </>
-})
 
-function Ask({ a, machine, live, online }: { a: Extract<Block, { k: 'ask' }>; machine: string; live: boolean; online: boolean }) {
-  const [busy, setBusy] = useState(''), [err, setErr] = useState(''), expired = a.b.expiresAt < Date.now()
+const ICONS = { command: 'cmd', read: 'file', edit: 'edit', search: 'search', web: 'globe', agent: 'agent', other: 'tool' } as const
+const status = (t: Tool, live: boolean) => !t.done ? (!live ? 'not finished' : t.waiting ? 'waiting' : 'running') : t.done.status === 'declined' ? 'declined' : t.done.exitCode != null ? `exit ${t.done.exitCode}` : t.done.status === 'failed' ? 'failed' : ''
+const isBad = (t: Tool) => !!t.done && t.done.status !== 'completed'
+function ToolRow({ t, live }: { t: Tool; live: boolean }) {
+  const k = kind(t.name), s = [t.approved && 'allowed once', status(t, live)].filter(Boolean).join(' · '), out = t.done?.output?.trim(), cmd = k === 'command'
+  return <><details className="tool" open={isBad(t) && t.done!.status === 'failed' && cmd}><summary><Icon n={ICONS[k]} /><span className="clip">{!cmd && <b>{t.name} </b>}<span className="mono">{t.summary}</span></span>{s && <span className={'amt ' + (isBad(t) ? 'del-t' : t.waiting ? 'warn-t' : '')}>{!t.done && live && !t.waiting && <span className="dot on pulse" />} {s}</span>}</summary>
+    <div className="term"><div className="codehead"><span>{cmd ? 'Command' : t.name}</span><Copy label="Copy output" text={out || t.summary} /></div><pre tabIndex={0}><span className="cmdline">{cmd ? '$ ' : ''}{t.summary}</span>{out ? '\n' + out : t.done ? <span className="mut">{'\n'}(no output)</span> : ''}</pre></div></details>{t.said && t.done?.status === 'declined' && <div className="said">You said “{t.said}”</div>}</>
+}
+function Tools({ tools, live, last }: { tools: Tool[]; live: boolean; last: boolean }) {
+  const bad = tools.filter(isBad).length, busy = live && tools.some((t) => !t.done), [open, setOpen] = useState<boolean | null>(null), show = open ?? (tools.length < 3 || (live && last)), files = tools.flatMap((t) => (t.done?.files ?? []).map((f, i) => [t.id + i, f] as const))
+  const rows = live && last && open === null && tools.length > 5 ? tools.slice(-5) : tools
+  return <div className="activity">{tools.length > 2 && <button className="sum" aria-expanded={show} onClick={() => setOpen(!show)}><span className={'chev' + (show ? ' down' : '')}><Icon n="chev" /></span>{busy ? <span className="dot on pulse" /> : null}<span className="clip">{summarize(tools)}</span>{bad > 0 && <span className="del-t">{bad} not successful</span>}</button>}
+    {show && <div className={tools.length > 2 ? 'rows' : ''}>{rows.length < tools.length && <small className="mut pad-s">{tools.length - rows.length} earlier</small>}{rows.map((t) => <ToolRow key={t.id} t={t} live={live} />)}</div>}
+    {files.map(([k, f]) => <Diff key={k} f={f} open={f.diff.length < 3000 && files.length < 5} />)}</div>
+}
+
+function Ask({ a, machine, live, online, agent }: { a: AskItem; machine: string; live: boolean; online: boolean; agent: string }) {
+  const [busy, setBusy] = useState(''), [err, setErr] = useState(''), [say, setSay] = useState(''), [reply, setReply] = useState(false), [pick, setPick] = useState<Record<string, string[]>>({}), [other, setOther] = useState<Record<string, string>>({})
+  const qs = a.b.questions, plan = a.b.tool === 'Plan', expired = a.b.expiresAt < Date.now()
   if (a.decision || !live) {
     const d = a.decision ?? 'cancelled'
-    return <div className="row mut" style={{ fontSize: 13, padding: '4px 6px' }}><Icon n={d === 'allow' ? 'check' : 'x'} /><span className="clip">{d === 'allow' ? 'Allowed once' : d === 'deny' ? 'Denied' : d === 'expired' ? 'Request expired' : 'Request cancelled'} · <span className="mono">{a.b.command.split('\n')[0]}</span></span></div>
+    if (plan && a.decision) return <details className="box plan-card"><summary><Icon n={d === 'allow' ? 'check' : 'x'} /><b>{d === 'allow' ? 'Plan approved' : 'Plan not approved'}</b>{a.reply && <span className="clip mut">{a.reply}</span>}</summary><div className="pad"><Md text={a.b.command} /></div></details>
+    if (qs) return <div className="answered">{qs.map((q) => <div key={q.question}>{q.question}</div>)}<b>{d === 'allow' ? a.reply : d === 'expired' ? 'Expired without an answer' : 'Skipped'}</b></div>
+    return <div className="row mut decided"><Icon n={d === 'allow' ? 'check' : 'x'} /><span className="clip">{d === 'allow' ? 'Allowed once' : d === 'deny' ? 'Denied' : d === 'expired' ? 'Request expired' : 'Request cancelled'} · <span className="mono">{a.b.command.split('\n')[0]}</span>{a.reply && ` · “${a.reply}”`}</span></div>
   }
-  const go = async (decision: 'allow' | 'deny') => { setBusy(decision); setErr(''); try { await api('POST', `/api/approvals/${a.b.approvalId}`, { decision }) } catch (e: any) { setErr(e.message); setBusy('') } }
-  return <div className="box pad approve" role="group" aria-label="Approval needed">
-    <div className="row"><span className="warn-t"><Icon n="hand" /></span><b>{a.b.tool === 'Bash' || a.b.tool === 'Command' ? 'Allow this command?' : `Allow ${a.b.tool}?`}</b></div>
-    <small className="row" style={{ marginTop: 4 }}><b>{machine}</b><span className="path" title={a.b.cwd}><bdi>{a.b.cwd}</bdi></span></small>
-    <pre tabIndex={0}>{a.b.command}</pre>{a.b.reason && <p className="mut" style={{ fontSize: 13, marginBottom: 10 }}>{a.b.reason}</p>}
-    <Err m={err || (!online ? `${machine} is offline. You can answer when it reconnects.` : '')} />
-    <div className="row go"><button className="line push" disabled={!!busy || !online || expired} onClick={() => go('deny')}>{busy === 'deny' ? 'Denying…' : 'Deny'}</button><button className="primary" disabled={!!busy || !online || expired} onClick={() => go('allow')}>{busy === 'allow' ? 'Allowing…' : 'Allow once'}</button></div>
+  const go = async (decision: 'allow' | 'deny', extra: object = {}) => { setBusy(decision); setErr(''); try { await api('POST', `/api/approvals/${a.b.approvalId}`, { decision, ...extra }) } catch (e: any) { setErr(e.message); setBusy('') } }
+  const off = !!busy || !online || expired, answers = qs && Object.fromEntries(qs.map((q) => [q.question, [...(pick[q.question] ?? []), ...(other[q.question]?.trim() ? [other[q.question]!.trim()] : [])].join(', ')]))
+  const problem = <Err m={err || (!online ? `${machine} is offline. You can answer when it reconnects.` : expired ? 'This request has expired.' : '')} />
+  if (qs) return <div className="box pad approve" role="group" aria-label="Question">
+    {qs.map((q) => <fieldset key={q.question}><legend>{q.question}</legend>{q.options.map((x) => { const on = pick[q.question]?.includes(x.label) ?? false
+      return <label key={x.label} className={'choice' + (on ? ' on' : '')}><input type={q.multiSelect ? 'checkbox' : 'radio'} name={a.id + q.question} checked={on} onChange={() => { setPick({ ...pick, [q.question]: q.multiSelect ? (on ? pick[q.question]!.filter((y) => y !== x.label) : [...(pick[q.question] ?? []), x.label]) : [x.label] }); if (!q.multiSelect) setOther({ ...other, [q.question]: '' }) }} /><span><b>{x.label}</b>{x.description && <small>{x.description}</small>}</span></label> })}
+      <input type="text" aria-label={`Other answer: ${q.question}`} placeholder="Something else" value={other[q.question] ?? ''} onChange={(e) => { setOther({ ...other, [q.question]: e.target.value }); if (!q.multiSelect && e.target.value) setPick({ ...pick, [q.question]: [] }) }} /></fieldset>)}
+    {problem}<div className="row go"><button className="line push" disabled={off} onClick={() => go('deny')}>Skip</button><button className="primary" disabled={off || Object.values(answers!).some((x) => !x)} onClick={() => go('allow', { answers })}>{busy === 'allow' ? 'Sending…' : 'Answer'}</button></div></div>
+  return <div className={'box pad approve' + (plan ? ' plan-card' : '')} role="group" aria-label="Approval needed">
+    <div className="row"><span className="warn-t"><Icon n={plan ? 'list' : 'hand'} /></span><b>{plan ? 'Approve this plan?' : kind(a.b.tool) === 'command' ? 'Allow this command?' : `Allow ${a.b.tool}?`}</b></div>
+    {!plan && <small className="row" style={{ marginTop: 4 }}><b>{machine}</b><span className="path" title={a.b.cwd}><bdi>{a.b.cwd}</bdi></span></small>}
+    {plan ? <div className="plan-body"><Md text={a.b.command} /></div> : <pre tabIndex={0}>{kind(a.b.tool) === 'edit' ? a.b.command.split('\n').map((l, i) => <span key={i} className={i && l[0] === '+' ? 'add ln' : i && l[0] === '-' ? 'del ln' : 'ln'}>{l || ' '}</span>) : a.b.command}</pre>}
+    {a.b.reason && <p className="mut" style={{ fontSize: 13, marginBottom: 10 }}>{a.b.reason}</p>}{plan && <small>Approving starts the work. Later commands and edits still ask.</small>}{problem}
+    {reply && <form className="row reply" onSubmit={(e) => { e.preventDefault(); if (say.trim()) void go('deny', { message: say.trim() }) }}><input type="text" autoFocus aria-label={`Tell ${agent} what to do instead`} placeholder={`Tell ${agent} what to do instead`} value={say} onChange={(e) => setSay(e.target.value)} /><button className="line" disabled={off || !say.trim()}>Send</button></form>}
+    <div className="row go">{a.b.canReply && !reply && <button className="push" disabled={off} onClick={() => setReply(true)}>{plan ? 'Request changes' : 'Deny with a note'}</button>}<button className={'line' + (a.b.canReply && !reply ? '' : ' push')} disabled={off} onClick={() => go('deny')}>{busy === 'deny' ? 'Denying…' : 'Deny'}</button><button className="primary" disabled={off} onClick={() => go('allow')}>{busy === 'allow' ? 'Allowing…' : plan ? 'Approve plan' : 'Allow once'}</button></div>
   </div>
 }
 
-export function Transcript({ t, log, online, onMove }: { t: ThreadSummary; log: Log; online: boolean; onMove: () => void }) {
-  const list = useMemo(() => blocks(log.events), [log.events]), box = useRef<HTMLDivElement>(null), stick = useRef(true), first = useRef(true)
-  const [away, setAway] = useState(false), [max, setMax] = useState(250)
+function UserMessage({ t, onReuse, onImage }: { t: Turn; onReuse: (s: string) => void; onImage: (a: Attachment) => void }) {
+  const u = t.user!, long = u.text.length > 1400 || u.text.split('\n').length > 18, [all, setAll] = useState(false)
+  return <div className="user"><div className="bubble">{u.attachments?.length ? <div className="thumbs">{u.attachments.map((a) => <button key={a.id} aria-label={`Open ${a.name}`} onClick={() => onImage(a)}><img src={`/api/attachments/${a.id}`} alt={a.name} loading="lazy" /></button>)}</div> : null}
+    {u.text && <div className={long && !all ? 'clamp' : ''}>{u.text}</div>}{long && <button className="more" aria-expanded={all} onClick={() => setAll(!all)}>{all ? 'Show less' : 'Show all'}</button>}</div>
+    <div className="meta-row">{u.text && <><Copy text={u.text} label="Copy message" /><button className="copy" aria-label="Edit and send again" title="Edit and send again" onClick={() => onReuse(u.text)}><Icon n="edit" /></button></>}{u.mode === 'plan' && <span className="tag">Plan</span>}{u.effort && <span className="tag">{cap(u.effort)} effort</span>}<time dateTime={new Date(t.at).toISOString()} title={new Date(t.at).toLocaleString()}>{new Date(t.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time></div></div>
+}
+function Steps({ p, live }: { p: NonNullable<Turn['plan']>; live: boolean }) {
+  const done = p.steps.filter((s) => s.status === 'done').length
+  return <details className="box steps" open={live}><summary><Icon n="list" /><b>Steps</b><span className="amt">{done} of {p.steps.length} done</span></summary><ol>{p.steps.map((s, i) => <li key={i} className={s.status}><Icon n={s.status === 'done' ? 'check' : s.status === 'active' ? 'chev' : 'circle'} /><span>{s.text}<span className="sr"> ({s.status})</span></span></li>)}</ol></details>
+}
+const tokens = (n: number) => n < 1000 ? `${n}` : n < 1e6 ? `${Math.round(n / 1000)}k` : `${(n / 1e6).toFixed(1)}M`
+
+type TurnProps = { t: Turn; rev: number; who: string; live: boolean; last: boolean; online: boolean; machine: string; onReuse: (s: string) => void; onMove: () => void; onDiff: () => void; onImage: (a: Attachment) => void }
+const TurnView = memo(function TurnView({ t, who, live, last, online, machine, onReuse, onMove, onDiff, onImage }: TurnProps) {
+  const list = group(t.items), files = changed(t.items), agent = who.split(' · ')[0]!, text = answerText(t), e = t.end
+  if (t.boundary) return <Boundary b={t.boundary} />
+  return <section className="turn" aria-label={t.user ? `Turn: ${t.user.text.slice(0, 60)}` : 'Activity'}>
+    {t.user && <UserMessage t={t} onReuse={onReuse} onImage={onImage} />}
+    {(list.length > 0 || t.plan || live) && <div className="who row"><b>{agent}</b><small className="clip">{who.split(' · ').slice(1).join(' · ')}{t.model ? ` · ${t.model}` : ''}</small></div>}
+    {t.plan && <Steps p={t.plan} live={live} />}
+    {list.map((b: Block, i) => b.k === 'text' ? <Md key={b.id} text={b.text} /> : b.k === 'tools' ? <Tools key={b.id} tools={b.tools} live={live} last={i === list.length - 1} /> : b.k === 'ask' ? <Ask key={b.id} a={b} machine={machine} live={live} online={online} agent={agent} />
+      : <div key={b.id} className={'notice ' + b.b.level} role={b.b.level === 'error' && last ? 'alert' : undefined}><Icon n={b.b.level === 'info' ? 'fold' : 'hand'} /><div><div>{b.b.message}</div>{b.b.resetsAt && <div className="mut">Resets {new Date(b.b.resetsAt).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}</div>}{b.b.recovery && <div className="mut">{b.b.recovery}</div>}{b.b.code === 'limit' && last && <button className="line" style={{ marginTop: 8 }} onClick={onMove}><Icon n="swap" />Switch login</button>}</div></div>)}
+    {live && !list.some((b) => b.k === 'ask' && !b.decision) && <div className="working" aria-hidden><span className="dot on pulse" />{list.length ? 'Working' : 'Starting'}</div>}
+    {e && e.status !== 'completed' && <div className={'notice ' + (e.status === 'cancelled' ? '' : 'error')}><Icon n={e.status === 'cancelled' ? 'stop' : 'hand'} /><div className="grow">{e.status === 'cancelled' ? 'Stopped.' : e.status === 'interrupted' ? 'Interrupted.' : 'The turn failed.'} {e.error}</div>{last && t.user?.text && <button className="line" onClick={() => onReuse(t.user!.text)}><Icon n="retry" />Edit and retry</button>}</div>}
+    {e && <div className="foot">{files.length > 0 && <button onClick={onDiff} title={files.map((f) => f.path).join('\n')}><Icon n="diff" />{files.length} file{files.length > 1 ? 's' : ''} <span className="add-t">+{files.reduce((n, f) => n + f.additions, 0)}</span> <span className="del-t">−{files.reduce((n, f) => n + f.deletions, 0)}</span></button>}
+      <small>{e.durationMs != null && duration(e.durationMs)}{e.usage?.contextTokens && e.usage.contextWindow ? ` · context ${tokens(e.usage.contextTokens)} of ${tokens(e.usage.contextWindow)}` : ''}</small>{text && <Copy text={text} label="Copy response" />}</div>}
+  </section>
+}, (a, b) => a.rev === b.rev && a.who === b.who && a.live === b.live && a.last === b.last && a.machine === b.machine && (a.online === b.online || !b.live) && a.onReuse === b.onReuse)
+
+const day = (n: number) => { const d = new Date(n), x = new Date(), y = new Date(Date.now() - 864e5); return d.toDateString() === x.toDateString() ? 'Today' : d.toDateString() === y.toDateString() ? 'Yesterday' : d.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' }) }
+export const seenKey = (id: string) => 'seen:' + id
+
+export function Transcript({ t, log, online, onMove, onReuse, onQuote, onDiff }: { t: ThreadSummary; log: Log; online: boolean; onMove: () => void; onReuse: (s: string) => void; onQuote: (s: string) => void; onDiff: () => void }) {
+  const all = useMemo(() => turns(log.events), [log.events]), box = useRef<HTMLDivElement>(null), stick = useRef(true), hold = useRef<number | null>(null)
+  const [away, setAway] = useState(false), [max, setMax] = useState(40), [img, setImg] = useState<Attachment | null>(null), [quote, setQuote] = useState<{ x: number; y: number; text: string } | null>(null), [askOff, setAskOff] = useState(false)
+  const [unread] = useState(() => Number(local.get(seenKey(t.id))) || 0), opened = useRef(0)
+  if (!opened.current && log.ready && log.events.length) opened.current = log.events.at(-1)!.seq // what existed when the thread was opened
   const bottom = () => { const e = box.current; if (e) e.scrollTop = e.scrollHeight }
-  useLayoutEffect(() => { if (stick.current) bottom(); if (list.length) first.current = false }, [list])
+  const pending = !!t.run && t.waiting
+  const scan = () => { const x = box.current; if (!x) return; const a = x.querySelector('.approve')?.getBoundingClientRect(), r = x.getBoundingClientRect(); setAskOff(!!a && (a.top > r.bottom - 60 || a.bottom < r.top + 60)) }
+  useLayoutEffect(() => { const e = box.current!; if (hold.current != null) { e.scrollTop = e.scrollHeight - hold.current; hold.current = null } else if (stick.current) bottom(); scan() }, [all, max, pending])
   useEffect(() => { const e = box.current!, o = new ResizeObserver(() => { if (stick.current) bottom() }); o.observe(e); o.observe(e.firstElementChild!); return () => o.disconnect() }, [])
-  const shown = list.slice(-max)
-  let speaker = ''
-  // Which agent wrote each run, taken from the boundaries, so old turns keep their original label.
-  const moves = list.filter((b) => b.k === 'boundary'), from = moves[0]?.k === 'boundary' ? labelText(moves[0].b.from) : labelText(t.label)
-  let who = from
-  for (const b of list.slice(0, -max)) if (b.k === 'boundary') who = labelText(b.b.to)
-  return <><div className="scroll" ref={box} onScroll={(e) => { const x = e.currentTarget, near = x.scrollHeight - x.scrollTop - x.clientHeight < 60; stick.current = near; setAway(!near) }}>
+  useEffect(() => {
+    const seen = () => { const s = log.events.at(-1)?.seq; if (s && document.visibilityState === 'visible') local.set(seenKey(t.id), String(s)) }
+    seen(); document.addEventListener('visibilitychange', seen); return () => document.removeEventListener('visibilitychange', seen)
+  }, [log.events, t.id])
+  useEffect(() => {
+    const f = () => {
+      const s = getSelection(), n = s?.anchorNode && s.focusNode, c = box.current
+      if (!n || s.isCollapsed || !c?.contains(s.anchorNode) || !c.contains(s.focusNode) || !s.toString().trim()) return setQuote(null)
+      const r = s.getRangeAt(0).getBoundingClientRect(), b = c.parentElement!.getBoundingClientRect()
+      setQuote({ x: Math.min(Math.max(r.left + r.width / 2 - b.left, 60), b.width - 60), y: Math.max(r.top - b.top - 44, 8), text: s.toString().trim() })
+    }
+    document.addEventListener('selectionchange', f); return () => document.removeEventListener('selectionchange', f)
+  }, [])
+  const jump = (dir: 1 | -1) => {
+    const x = box.current!, top = x.getBoundingClientRect().top, us = [...x.querySelectorAll<HTMLElement>('.user')], at = us.map((u) => u.getBoundingClientRect().top - top)
+    const i = dir < 0 ? at.findLastIndex((y) => y < -4) : at.findIndex((y) => y > 30)
+    if (i >= 0) { stick.current = false; x.scrollTop += at[i]! - 14 } else if (dir > 0) { stick.current = true; bottom() }
+  }
+  const shown = all.slice(-max), lastTurn = all.at(-1)
+  // Which agent wrote each turn, taken from the boundaries, so old turns keep their original label.
+  const first = all.find((x) => x.boundary)?.boundary
+  let who = labelText(first ? first.from : t.label), prevDay = '', marked = !unread || unread >= opened.current
+  for (const x of all.slice(0, -max)) if (x.boundary) who = labelText(x.boundary.to)
+  return <><div className="scroll" ref={box} onScroll={(e) => { const x = e.currentTarget, near = x.scrollHeight - x.scrollTop - x.clientHeight < 60; stick.current = near; setAway(!near); setQuote(null); scan() }}>
     <div className="content" role="log" aria-label="Conversation" aria-live="off">
-      {list.length > max && <button className="line" style={{ width: '100%' }} onClick={() => { stick.current = false; setMax(max + 500) }}>Show earlier activity</button>}
-      {!list.length && <p className="mut">{log.ready ? 'No activity yet.' : 'Loading conversation…'}</p>}
-      {shown.map((b) => {
-        if (b.k === 'user') { speaker = ''; return <div key={b.id} className="bubble">{b.text}</div> }
-        if (b.k === 'boundary') { who = labelText(b.b.to); speaker = ''; return <Boundary key={b.id} b={b.b} /> }
-        const head = speaker !== who && (speaker = who) ? <div className="who row" key={b.id + 'h'}><b>{who.split(' · ')[0]}</b><small className="clip">{who.split(' · ').slice(1).join(' · ')}{'at' in b ? ' · ' + new Date(b.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''}</small></div> : null
-        return <div key={b.id}>{head}{
-          b.k === 'text' ? <Md text={b.text} /> : b.k === 'tool' ? <ToolRow t={b} done={b.done} waiting={b.waiting} live={!!t.run} />
-            : b.k === 'ask' ? <Ask a={b} machine={t.label.machine} live={!!t.run} online={online} />
-              : b.k === 'end' ? <div className={'notice ' + (b.b.status === 'cancelled' ? '' : 'error')}><Icon n={b.b.status === 'cancelled' ? 'stop' : 'hand'} /><div>{b.b.status === 'cancelled' ? 'Stopped.' : b.b.status === 'interrupted' ? 'Interrupted.' : 'The turn failed.'} {b.b.error}</div></div>
-                : <div className={'notice ' + b.b.level} role={b.b.level === 'error' ? 'alert' : undefined}><Icon n="hand" /><div><div>{b.b.message}</div>{b.b.resetsAt && <div className="mut">Resets {new Date(b.b.resetsAt).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}</div>}{b.b.recovery && <div className="mut">{b.b.recovery}</div>}{b.b.code === 'limit' && <button className="line" style={{ marginTop: 8 }} onClick={onMove}><Icon n="swap" />Switch login</button>}</div></div>
-        }</div>
+      {all.length > max && <button className="line" style={{ width: '100%' }} onClick={() => { const e = box.current!; stick.current = false; hold.current = e.scrollHeight - e.scrollTop; setMax(max + 40) }}>Show {Math.min(40, all.length - max)} earlier turns</button>}
+      {!all.length && (log.ready ? <p className="mut">No activity yet.</p> : <div className="skeleton" role="status"><span className="sr">Loading conversation</span><i /><i /><i /></div>)}
+      {shown.map((x) => {
+        if (x.boundary) who = labelText(x.boundary.to)
+        const d = day(x.at), sep = d !== prevDay ? <div className="day"><span>{d}</span></div> : null; prevDay = d
+        const fresh = !marked && x.rev > unread && x.rev <= opened.current; if (fresh) marked = true
+        const last = x === lastTurn
+        return <div key={x.id}>{sep}{fresh && <div className="day new"><span>New since your last visit</span></div>}<TurnView t={x} rev={x.rev} who={who} live={last && !!t.run && !x.end} last={last} online={online} machine={t.label.machine} onReuse={onReuse} onMove={onMove} onDiff={onDiff} onImage={setImg} /></div>
       })}
     </div></div>
-    <div style={{ position: 'relative' }}>{away && <button className="latest" onClick={() => { stick.current = true; bottom(); setAway(false) }}><Icon n="down" />Jump to latest</button>}</div></>
+    {quote && <button className="quote line" style={{ left: quote.x, top: quote.y }} onMouseDown={(e) => { e.preventDefault(); onQuote(quote.text.split('\n').map((l) => '> ' + l).join('\n') + '\n\n'); getSelection()?.removeAllRanges() }}><Icon n="quote" />Quote</button>}
+    <div style={{ position: 'relative' }}><div className="float">{pending && askOff ? <button className="need" onClick={() => box.current!.querySelector('.approve')?.scrollIntoView({ block: 'center' })}><Icon n="hand" />{t.label.adapter === 'claude' ? 'Claude' : 'Codex'} needs your answer</button>
+      : away && <><button className="icon" aria-label="Previous message" onClick={() => jump(-1)}><Icon n="up" /></button><button className="icon" aria-label="Next message" onClick={() => jump(1)}><Icon n="chevd" /></button><button onClick={() => { stick.current = true; bottom(); setAway(false) }}><Icon n="down" />Jump to latest</button></>}</div></div>
+    {img && <Sheet title={img.name} onClose={() => setImg(null)} wide><img className="full" src={`/api/attachments/${img.id}`} alt={img.name} /></Sheet>}</>
 }
-function Boundary({ b }: { b: Extract<EventBody, { type: 'boundary' }> }) {
+function Boundary({ b }: { b: NonNullable<Turn['boundary']> }) {
   return <details className="boundary"><summary><Icon n="swap" /><span>{labelText(b.from)} → {labelText(b.to)}</span></summary>
     <p className="mut">{b.provenance}{b.files ? ` ${b.files} changed file(s) moved.` : ''}</p>{b.context && <pre tabIndex={0} style={{ marginTop: 8 }}>{b.context}</pre>}</details>
 }
 
 export function RunStatus({ t, online, linked, lastSeen, lastEvent }: { t: ThreadSummary; online: boolean; linked: boolean; lastSeen: number | null; lastEvent?: number }) {
   const [, tick] = useState(0)
-  useEffect(() => { const i = setInterval(() => tick((n) => n + 1), 1000); return () => clearInterval(i) }, [])
-  const s = t.run ? Math.max(0, Math.floor((Date.now() - t.run.startedAt) / 1000)) : 0, time = s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`
+  useEffect(() => { if (!t.run && linked && online) return; const i = setInterval(() => tick((n) => n + 1), 1000); return () => clearInterval(i) }, [!!t.run, linked, online])
+  const time = t.run ? duration(Date.now() - t.run.startedAt) : ''
   let c = '', m = ''
   if (!linked) { c = 'bad'; m = `Reconnecting to the hub.${lastEvent ? ` Last confirmed activity ${ago(lastEvent)}.` : ''}` }
   else if (!online) { c = 'bad'; m = `${t.label.machine} is offline. Last contact ${ago(lastSeen)}.${t.run ? ' The state of this turn is unknown until it returns.' : ''}` }
   else if (t.run?.status === 'unknown') { c = 'wait'; m = 'Checking what happened on the machine.' }
-  else if (t.waiting) { c = 'wait'; m = `Waiting for your approval · ${time}` }
-  else if (t.run) { c = 'on pulse'; m = `${cap(t.label.adapter)} is working · ${time}${lastEvent && Date.now() - lastEvent > 10_000 ? ` · last activity ${Math.floor((Date.now() - lastEvent) / 1000)}s ago` : ''}` }
+  else if (t.waiting) { c = 'wait'; m = `Waiting for you · ${time}` }
+  else if (t.run) { c = 'on pulse'; m = `${cap(t.label.adapter)} is working · ${time}${lastEvent && Date.now() - lastEvent > 10_000 ? ` · last activity ${duration(Date.now() - lastEvent)} ago` : ''}` }
   else if (t.contextPending) { c = 'on'; m = 'The reviewed context goes with your next message.' }
-  return <div className="status row" role="status">{m && <><span className={'dot ' + c} /><span className="clip">{m}</span></>}</div>
+  return m ? <div className="status row" role="status"><span className={'dot ' + c} /><span>{m}</span></div> : null
 }
+export type { FileDiff }

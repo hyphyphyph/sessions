@@ -15,6 +15,7 @@ adjacent *.LEGAL.txt files, and full texts are in each package.
   react-dom 19.3.1 (MIT)
   react-markdown 10.1.0 (MIT)
   remark-gfm 4.0.1 (MIT)
+  rehype-highlight 7.0.2 (MIT), highlight.js (BSD-3-Clause)
 
 Not bundled or redistributed:
   @anthropic-ai/claude-agent-sdk is proprietary to Anthropic PBC. The daemon installer

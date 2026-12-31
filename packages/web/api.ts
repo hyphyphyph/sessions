@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { MachineView, ThreadEvent, ThreadSummary, ToBrowser } from '../protocol/index.ts'
+import type { Attachment, MachineView, ThreadEvent, ThreadSummary, ToBrowser } from '../protocol/index.ts'
 
 export type State = { me: { id: string; name: string; email: string | null; isAdmin: boolean; csrf: string }; contact: string; threads: ThreadSummary[]; machines: MachineView[] }
 let csrf = ''
@@ -10,6 +10,13 @@ export async function api<T = any>(method: string, path: string, body?: unknown)
   catch { throw new ApiError(0, 'The hub cannot be reached. Your draft is safe here.') }
   const j = await r.json().catch(() => ({}))
   if (!r.ok) throw new ApiError(r.status, j.error ?? `The hub answered ${r.status}.`)
+  return j
+}
+export async function upload(f: File): Promise<Attachment> {
+  let r: Response
+  try { r = await fetch('/api/attachments?name=' + encodeURIComponent(f.name || 'image'), { method: 'POST', headers: { 'content-type': f.type, 'x-csrf-token': csrf }, body: f }) } catch { throw new ApiError(0, 'The hub cannot be reached. The image was not attached.') }
+  const j = await r.json().catch(() => ({}))
+  if (!r.ok) throw new ApiError(r.status, j.error ?? 'The image could not be attached.')
   return j
 }
 const PREFIX = 'sessions:'
@@ -65,7 +72,7 @@ export function useHub() {
         const m = JSON.parse(e.data) as ToBrowser
         if (m.t === 'state') void refresh()
         else if (m.t === 'signed_out') signedOut()
-        else if (m.t === 'removed') { logs.current.delete(m.threadId); local.set('draft:' + m.threadId, ''); if (open.current === m.threadId) { setLog({ events: [], ready: false }); setRemoved(m.threadId) } void refresh() }
+        else if (m.t === 'removed') { logs.current.delete(m.threadId); for (const k of ['draft:', 'opts:', 'seen:']) local.set(k + m.threadId, ''); if (open.current === m.threadId) { setLog({ events: [], ready: false }); setRemoved(m.threadId) } void refresh() }
         else {
           const l = logs.current.get(m.threadId) ?? { events: [], ready: false }, last = l.events.at(-1)?.seq ?? 0
           const add = m.events.filter((x) => x.seq > last) // replay after a reconnect may overlap

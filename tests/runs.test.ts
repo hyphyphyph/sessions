@@ -79,7 +79,7 @@ test('a killed daemon reports interrupted work and leaves nothing running', asyn
   const id = await w.admin.start(await w.target('snotrock'), '!run sleep 60'), a = await w.admin.ask(id); await w.admin.ok('POST', `/api/approvals/${a.approvalId}`, { decision: 'allow' })
   const run = (await w.admin.thread(id)).run.id; await until('child', () => runProcesses(run).length > 0)
   w.machines.snotrock!.proc!.kill('SIGKILL'); await until('offline', async () => !(await w.admin.state()).machines[0].online)
-  expect((await w.admin.thread(id)).run.status).toBe('unknown'); await w.run('snotrock')
+  await until('unknown', async () => (await w.admin.thread(id)).run.status === 'unknown'); await w.run('snotrock')
   expect(await w.admin.idle(id)).toBe('interrupted'); expect(runProcesses(run)).toEqual([])
 })
 test('unregistered targets are refused, and usage limits never switch logins', async () => {

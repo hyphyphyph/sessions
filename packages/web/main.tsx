@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import './style.css'
-import type { MachineView, Target, ThreadSummary } from '../protocol/index.ts'
-import { actionId, api, local, useHub, type State } from './api.ts'
+import type { MachineView, Target, ThreadEvent, ThreadSummary } from '../protocol/index.ts'
+import { api, local, useHub, type State } from './api.ts'
 import { cap, Err, Icon, Sheet } from './ui.tsx'
-import { RunStatus, Transcript } from './thread.tsx'
+import { RunStatus, seenKey, Transcript } from './thread.tsx'
+import { Composer, Queued, type ComposerHandle } from './composer.tsx'
 import { DiffSheet, Enroll, Machines, MoveSheet, profileText } from './sheets.tsx'
 
 const themes = ['system', 'light', 'dark'] as const
@@ -32,6 +33,8 @@ function App() {
     addEventListener('keydown', k); return () => removeEventListener('keydown', k)
   }, [s, id])
 
+  const comp = useRef<ComposerHandle>(null), reuse = useCallback((x: string) => comp.current?.insert(x, true), []), quote = useCallback((x: string) => comp.current?.insert(x), []), move = useCallback(() => setSheet('move'), []), diff = useCallback(() => setSheet('diff'), [])
+
   if (h.auth === 'loading') return <div className="app"><p className="center mut">Loading…</p></div>
   if (h.auth === 'unreachable') return <div className="app"><div className="center"><h2>The hub cannot be reached</h2><p className="mut">Check your connection. Work already running continues on its machine.</p><button className="primary" onClick={() => location.reload()}>Try again</button></div></div>
   if (h.auth === 'out' || !s) return <div className="app"><div className="center"><span className="mark" style={{ width: 42, height: 42 }}><Icon n="logo" /></span><h2>Sign in to Sessions</h2><p className="mut">{location.host}</p>{location.search.includes('error=signin') && <Err m="Sign-in did not complete. Try again." />}<a className="btn primary" href="/auth/login">Sign in with your organization</a></div></div>
@@ -47,12 +50,13 @@ function App() {
         : t ? <>
           <header className="top row">{menu}{unfold}<div className="grow"><h1 className="clip" style={{ fontSize: 14 }}>{t.title}</h1><small className="clip" style={{ display: 'block' }}>{t.project}{t.branch ? ` · ${t.branch}` : ''} · {t.label.machine}</small></div>
             {t.label.simulated && <span className="tag warn-t">Simulated</span>}
-            <button className="desk" onClick={() => setSheet('machines')}><span className={'dot ' + (m?.online ? 'on' : 'bad')} />{t.label.machine}</button>
-            <button aria-label="Show changes" onClick={() => setSheet('diff')}><Icon n="diff" /><span className="desk">Changes</span></button>
+            <button className="desk roomy" onClick={() => setSheet('machines')}><span className={'dot ' + (m?.online ? 'on' : 'bad')} />{t.label.machine}</button>
+            <button aria-label="Show changes" onClick={() => setSheet('diff')}><Icon n="diff" /><span className="desk roomy">Changes</span></button>
             <button className="line desk" onClick={() => setSheet('move')}><Icon n="swap" />Continue on</button>
             <button className="icon" aria-label="Session options" onClick={() => setSheet('thread')}><Icon n="more" /></button></header>
-          <Transcript key={t.id} t={t} log={h.log} online={!!m?.online && h.link === 'on'} onMove={() => setSheet('move')} />
-          <footer><RunStatus t={t} online={!!m?.online} linked={h.link === 'on'} lastSeen={m?.lastSeen ?? null} lastEvent={h.log.events.at(-1)?.at} /><Composer key={t.id + t.target.profileId + t.target.machineId} t={t} m={m} ready={h.link === 'on' && h.log.ready && !!m?.online} onMove={() => setSheet('move')} /></footer>
+          <Transcript key={t.id} t={t} log={h.log} online={!!m?.online && h.link === 'on'} onMove={move} onReuse={reuse} onQuote={quote} onDiff={diff} />
+          <footer><RunStatus t={t} online={!!m?.online} linked={h.link === 'on'} lastSeen={m?.lastSeen ?? null} lastEvent={h.log.events.at(-1)?.at} /><Queued t={t} onEdit={reuse} />
+            <ThreadComposer key={t.id + t.target.profileId + t.target.machineId} ref={comp} t={t} m={m} events={h.log.events} ready={h.link === 'on' && h.log.ready && !!m?.online} onMove={move} onDiff={diff} /></footer>
         </> : usable.length ? <NewSession s={s} ms={usable} linked={h.link === 'on'} head={<>{menu}{unfold}</>} onCreated={async (n) => { await h.refresh(); go(n) }} />
           : <><header className="top row">{menu}{unfold}<b>Sessions</b></header><div className="center"><h2>No machine assigned</h2>{s.me.isAdmin ? <><p className="mut">Connect a Linux machine to run Claude Code or Codex on it.</p><button className="primary" onClick={() => setSheet('enroll')}>Add machine</button></> : <p>Ask {s.contact} to give you access to a machine. It will appear here on its own.</p>}</div></>}
     </section>
@@ -80,8 +84,9 @@ function Sidebar({ s, id, go, open, fold, drawer }: { s: State; id: string | nul
     <button className="line" onClick={() => go(null)}><Icon n="plus" />New session</button>
     <input className="search" type="search" placeholder="Search" aria-label="Search sessions" value={q} onChange={(e) => setQ(e.target.value)} />
     <nav className="list" aria-label="Session list">{groups.map(([g, l]) => <div key={g}><div className="label"><Icon n={g === 'Pinned' ? 'pin' : 'folder'} /><span className="clip">{g}</span></div>
-      {l.map((t) => { const off = !machine.get(t.target.machineId)?.online, st = t.waiting ? 'Needs approval' : t.run ? (off ? 'Offline' : 'Running') : off ? 'Offline' : t.label.machine
-        return <button key={t.id} className="item" aria-current={t.id === id ? 'page' : undefined} onClick={() => go(t.id)} title={`${t.title} · ${t.label.machine}`}>{t.waiting ? <span className="warn-t"><Icon n="hand" /></span> : <span className={'dot ' + (t.run ? (off ? 'bad' : 'on pulse') : ['failed', 'interrupted', 'rejected', 'quarantined'].includes(t.lastStatus ?? '') ? 'bad' : '')} />}<span className="clip">{t.title}</span><span className={'meta clip' + (t.waiting ? ' warn-t' : '')}>{st}</span></button> })}</div>)}
+      {l.map((t) => { const off = !machine.get(t.target.machineId)?.online, st = t.waiting ? 'Needs you' : t.run ? (off ? 'Offline' : 'Running') : off ? 'Offline' : t.label.machine
+        const unread = t.id !== id && t.seq > (Number(local.get(seenKey(t.id))) || 0) && !!local.get(seenKey(t.id))
+        return <button key={t.id} className={'item' + (unread ? ' unread' : '')} aria-current={t.id === id ? 'page' : undefined} onClick={() => go(t.id)} title={`${t.title} · ${t.label.machine}`}>{t.waiting ? <span className="warn-t"><Icon n="hand" /></span> : <span className={'dot ' + (t.run ? (off ? 'bad' : 'on pulse') : ['failed', 'interrupted', 'rejected', 'quarantined'].includes(t.lastStatus ?? '') ? 'bad' : '')} />}<span className="clip">{t.title}{unread && <span className="sr"> (new activity)</span>}</span><span className={'meta clip' + (t.waiting ? ' warn-t' : '')}>{st}</span></button> })}</div>)}
       {!groups.length && <p className="mut pad">{hits ? 'No matches.' : 'No sessions yet.'}</p>}
       {!hits && s.threads.some((t) => t.archived) && <button className="item mut" onClick={() => setOld(!old)}>{old ? 'Hide archived' : 'Show archived'}</button>}</nav>
     <button className="item" onClick={() => open('machines')}><Icon n="host" />Machines<span className="meta">{on} online</span></button>
@@ -89,25 +94,13 @@ function Sidebar({ s, id, go, open, fold, drawer }: { s: State; id: string | nul
   </aside>
 }
 
-const enter = (e: React.KeyboardEvent, f: () => void) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && matchMedia('(pointer:fine)').matches) { e.preventDefault(); f() } }
-
-function Composer({ t, m, ready, onMove }: { t: ThreadSummary; m?: MachineView; ready: boolean; onMove: () => void }) {
-  const key = 'draft:' + t.id, [text, setText] = useState(() => local.get(key)), [model, setModel] = useState(t.target.model ?? ''), [busy, setBusy] = useState(false), [err, setErr] = useState(''), act = useRef('')
-  const p = m?.inventory?.profiles.find((x) => x.id === t.target.profileId), blocked = p && p.status !== 'ready' && p.status !== 'checking' ? `${p.label} is not ready. ${p.fix ?? ''}` : ''
-  const edit = (v: string) => { setText(v); local.set(key, v); act.current = '' }
-  const send = async () => {
-    if (!text.trim() || busy || !ready || t.run) return
-    setBusy(true); setErr('')
-    act.current ||= actionId() // the same id is reused if this exact message is retried
-    try { await api('POST', `/api/threads/${t.id}/messages`, { text, model: model || null, actionId: act.current }); edit('') } catch (e: any) { setErr(e.message) } finally { setBusy(false) }
-  }
-  const stop = async () => { setBusy(true); setErr(''); try { const r = await api('POST', `/api/threads/${t.id}/stop`, {}); if (!r.stopped) setErr('The machine is offline. The stop request will be delivered when it returns.') } catch (e: any) { setErr(e.message) } finally { setBusy(false) } }
-  return <div className="composer"><textarea rows={1} aria-label="Message" placeholder={`Message ${cap(t.label.adapter)}…`} value={text} onChange={(e) => edit(e.target.value)} onKeyDown={(e) => enter(e, send)} />
-    <Err m={err || blocked} />
-    <div className="row controls" style={{ gap: 4 }}><button className="target" onClick={onMove} aria-label={`Destination: ${cap(t.label.adapter)}, ${t.label.profile}, ${t.label.machine}. Change`} style={{ minWidth: 0 }}><span className="clip">{cap(t.label.adapter)} · {t.label.profile} · {t.label.machine}</span><span aria-hidden>⌄</span></button>
-      <select aria-label="Model" value={model} onChange={(e) => setModel(e.target.value)}><option value="">Default model</option>{p?.models.map((x) => <option key={x}>{x}</option>)}</select>
-      {t.run ? <button className="line push" onClick={stop} disabled={busy}><Icon n="stop" />Stop</button> : <button className="primary push" onClick={send} disabled={busy || !ready || !text.trim() || !!blocked}><Icon n="arrow" />Send</button>}</div>
-  </div>
+function ThreadComposer({ ref, t, m, events, ready, onMove, onDiff }: { ref: React.Ref<ComposerHandle>; t: ThreadSummary; m?: MachineView; events: ThreadEvent[]; ready: boolean; onMove: () => void; onDiff: () => void }) {
+  const p = m?.inventory?.profiles.find((x) => x.id === t.target.profileId), history = useMemo(() => events.flatMap((e) => e.body.type === 'user_message' && e.body.text ? [e.body.text] : []), [events])
+  const commands = useMemo(() => [{ id: 'changes', label: 'Show changes', icon: 'diff' as const, run: onDiff }, { id: 'continue', label: 'Continue on…', hint: 'Another login or machine', icon: 'swap' as const, run: onMove }, { id: 'export', label: 'Export as Markdown', icon: 'down' as const, run: () => { location.href = `/api/threads/${t.id}/export` } }], [t.id, onMove, onDiff])
+  return <Composer id={t.id} ref={ref} placeholder={`Message ${cap(t.label.adapter)}`} profile={p} initialModel={t.target.model} files={t.target} ready={ready} running={!!t.run} history={history} commands={commands} compact={t.label.adapter === 'claude' && !t.run && history.length > 0}
+    blocked={p && p.status !== 'ready' && p.status !== 'checking' ? `${p.label} is not ready. ${p.fix ?? ''}` : ''} onSend={(b) => t.run ? api('PUT', `/api/threads/${t.id}/queue`, b) : api('POST', `/api/threads/${t.id}/messages`, b)}
+    onStop={async () => { const r = await api('POST', `/api/threads/${t.id}/stop`, {}); if (!r.stopped) throw new Error('The machine is offline. The stop request will be delivered when it returns.') }}
+    target={<button className="target" onClick={onMove} title={t.path} aria-label={`Destination: ${cap(t.label.adapter)}, ${t.label.profile}, ${t.label.machine}. Change`}><span className={'dot ' + (m?.online ? 'on' : 'bad')} /><span className="clip">{cap(t.label.adapter)} · {t.label.profile} · {t.label.machine}</span><Icon n="chevd" /></button>} />
 }
 
 function NewSession({ s, ms, linked, head, onCreated }: { s: State; ms: MachineView[]; linked: boolean; head: React.ReactNode; onCreated: (id: string) => Promise<void> }) {
@@ -116,23 +109,14 @@ function NewSession({ s, ms, linked, head, onCreated }: { s: State; ms: MachineV
   const m = ms.find((x) => x.id === mid) ?? ms[0]!, cs = m.inventory?.checkouts ?? [], ps = m.inventory?.profiles ?? []
   const [cid, setCid] = useState(last('any').checkoutId ?? ''), c = cs.find((x) => x.id === cid) ?? cs[0]
   const [pid, setPid] = useState(''), remembered = last(c?.projectId ?? ''), p = ps.find((x) => x.id === pid) ?? ps.find((x) => x.id === remembered.profileId && x.status === 'ready') ?? ps.find((x) => x.status === 'ready') ?? ps[0]
-  const [model, setModel] = useState<string | null>(null), chosen = model ?? (p?.models.includes(remembered.model ?? '') ? remembered.model! : '')
-  const [text, setText] = useState(() => local.get('draft:new')), [busy, setBusy] = useState(false), [err, setErr] = useState(''), act = useRef('')
-  const ready = linked && m.online && !!c && p?.status === 'ready', edit = (v: string) => { setText(v); local.set('draft:new', v); act.current = '' }
-  const send = async () => {
-    if (!ready || busy || !text.trim()) return
-    setBusy(true); setErr(''); act.current ||= actionId()
-    const target: Target = { machineId: m.id, checkoutId: c!.id, profileId: p!.id, model: chosen || null }
-    try { const r = await api('POST', '/api/threads', { target, text, actionId: act.current }); local.set('target:any', JSON.stringify(target)); local.set('target:' + c!.projectId, JSON.stringify(target)); edit(''); await onCreated(r.id) } catch (e: any) { setErr(e.message); setBusy(false) }
-  }
-  return <><header className="top row">{head}<h1 style={{ fontSize: 14 }}>New session</h1></header><div className="scroll"><div className="content stack" style={{ maxWidth: 620 }}>
-    <label className="f">Machine<select value={m.id} onChange={(e) => { setMid(e.target.value); setPid(''); setModel(null) }}>{ms.map((x) => <option key={x.id} value={x.id}>{x.name}{x.online ? '' : ' · offline'}</option>)}</select></label>
-    <label className="f">Project<select value={c?.id ?? ''} onChange={(e) => { setCid(e.target.value); setModel(null) }}>{cs.map((x) => <option key={x.id} value={x.id}>{x.project}{x.branch ? ` · ${x.branch}` : ''}{x.worktree ? ' · worktree' : ''} · {x.path}</option>)}</select></label>
-    <label className="f">Login<select value={p?.id ?? ''} onChange={(e) => { setPid(e.target.value); setModel(null) }}>{ps.map((x) => <option key={x.id} value={x.id}>{profileText(x)}</option>)}</select></label>
-    <label className="f">Model<select value={chosen} onChange={(e) => setModel(e.target.value)}><option value="">Default</option>{p?.models.map((x) => <option key={x}>{x}</option>)}</select></label>
-    <div className="composer"><textarea rows={3} autoFocus={matchMedia('(pointer:fine)').matches} aria-label="Message" placeholder="What should be done?" value={text} onChange={(e) => edit(e.target.value)} onKeyDown={(e) => enter(e, send)} />
-      <div className="row"><small className="clip">{c ? `${m.name}:${c.path}` : ''}</small><button className="primary push" disabled={!ready || busy || !text.trim()} onClick={send}><Icon n="arrow" />{busy ? 'Starting…' : 'Send'}</button></div></div>
-    <Err m={err || (!m.online ? `${m.name} is offline.` : !cs.length ? `No project is registered on ${m.name}. There, run: sessions project add <path>` : !ps.length ? `No login is configured on ${m.name}. There, run: sessions profile add <id> --adapter claude` : p?.fix ?? '')} />
+  const ready = linked && m.online && !!c && p?.status === 'ready'
+  return <><header className="top row">{head}<h1 style={{ fontSize: 14 }}>New session</h1></header><div className="scroll"><div className="content stack" style={{ maxWidth: 760 }}>
+    <label className="f">Machine<select value={m.id} onChange={(e) => { setMid(e.target.value); setPid('') }}>{ms.map((x) => <option key={x.id} value={x.id}>{x.name}{x.online ? '' : ' · offline'}</option>)}</select></label>
+    <label className="f">Project<select value={c?.id ?? ''} onChange={(e) => { setCid(e.target.value) }}>{cs.map((x) => <option key={x.id} value={x.id}>{x.project}{x.branch ? ` · ${x.branch}` : ''}{x.worktree ? ' · worktree' : ''} · {x.path}</option>)}</select></label>
+    <label className="f">Login<select value={p?.id ?? ''} onChange={(e) => { setPid(e.target.value) }}>{ps.map((x) => <option key={x.id} value={x.id}>{profileText(x)}</option>)}</select></label>
+    <Composer key={(c?.projectId ?? '') + (p?.id ?? '')} id="new" rows={3} placeholder="What should be done?" profile={p} initialModel={remembered.model} files={c ? { machineId: m.id, checkoutId: c.id } : null} ready={ready} target={<small className="path" title={c?.path}><bdi>{c ? `${m.name}:${c.path}` : ''}</bdi></small>}
+      onSend={async (b) => { const target: Target = { machineId: m.id, checkoutId: c!.id, profileId: p!.id, model: b.model }; const r = await api('POST', '/api/threads', { ...b, target }); local.set('target:any', JSON.stringify(target)); local.set('target:' + c!.projectId, JSON.stringify(target)); void onCreated(r.id) }} />
+    <Err m={!m.online ? `${m.name} is offline.` : !cs.length ? `No project is registered on ${m.name}. There, run: sessions project add <path>` : !ps.length ? `No login is configured on ${m.name}. There, run: sessions profile add <id> --adapter claude` : p?.fix ?? ''} />
   </div></div></>
 }
 

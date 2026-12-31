@@ -21,7 +21,9 @@ export class TextBatch {
   flush(all: boolean) {
     for (const [k, v] of this.buf) {
       const open = v.lastIndexOf('-----BEGIN'), word = Math.max(v.lastIndexOf(' '), v.lastIndexOf('\n')) + 1
-      let cut = all || v.length > 20_000 ? v.length : open >= 0 && !/-----END [A-Z ]*-----/.test(v.slice(open)) ? open : word
+      const end = open < 0 ? null : v.slice(open).match(/-----END [A-Z ]*-----/)
+      // Never cut inside a key block, including between the words of its END marker.
+      let cut = all || v.length > 20_000 ? v.length : open < 0 ? word : end ? Math.max(word, open + end.index! + end[0].length) : open
       if (!all && /authorization\s*:\s*\S*\s*$/i.test(v.slice(0, cut))) cut = v.slice(0, cut).search(/\S*authorization\s*:\s*\S*\s*$/i)
       if (cut > 0) this.out(k, clean(v.slice(0, cut)))
       if (cut < v.length) this.buf.set(k, v.slice(cut)); else this.buf.delete(k)

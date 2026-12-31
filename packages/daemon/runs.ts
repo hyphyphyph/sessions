@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync, realpathSync } from 'node:fs'
+import { existsSync, mkdirSync, realpathSync, rmSync } from 'node:fs'
 import { hostname, userInfo } from 'node:os'
 import { join } from 'node:path'
-import { Rpc, type Checkout, type DaemonBody, type Inventory, type Profile, type RpcName, type RpcParams, type RpcResult } from '../protocol/index.ts'
+import { Rpc, type Checkout, type DaemonBody, type Inventory, type RpcName, type RpcParams, type RpcResult } from '../protocol/index.ts'
 import { DATA_DIR, SIMULATE, VERSION, type Config, type LocalProfile } from './config.ts'
 import { Store } from './store.ts'
 import { profileEnv, quiesce } from './env.ts'
@@ -11,18 +11,18 @@ import * as git from './git.ts'
 import { claude } from './adapters/claude.ts'
 import { codex } from './adapters/codex.ts'
 import { simulated } from './adapters/simulated.ts'
-import type { Adapter, Running } from './adapters/types.ts'
+import type { Adapter, Answer, Checked, Running } from './adapters/types.ts'
 
 export const adapterFor = (p: LocalProfile): Adapter => p.simulated ? simulated : p.adapter === 'claude' ? claude : codex
 export const usable = (p: LocalProfile) => !p.simulated || SIMULATE
 const APPROVAL_TTL = Number(process.env.SESSIONS_APPROVAL_TTL_MS ?? 30 * 60_000)
 
-type Active = { runId: string; thread: string; generation: number; path: string; running?: Running; asks: Map<string, (d: 'allow' | 'deny' | 'expired' | 'cancelled') => void>; cancelled: boolean; reason?: 'cancelled' | 'interrupted' }
+type Active = { runId: string; thread: string; generation: number; path: string; running?: Running; asks: Map<string, (d: 'allow' | 'deny' | 'expired' | 'cancelled', a?: Omit<Answer, 'decision'>) => void>; cancelled: boolean; reason?: 'cancelled' | 'interrupted' }
 
 export class Runner {
   store = new Store()
   active = new Map<string, Active>()
-  health = new Map<string, Pick<Profile, 'status' | 'version' | 'fix' | 'models'>>()
+  health = new Map<string, Checked>()
   onEvent = () => {}
   onInventory: (now?: Inventory) => void = () => {}
   constructor(public cfg: Config) {}
@@ -56,11 +56,11 @@ export class Runner {
     for (const c of this.checkouts()) if (existsSync(c.path)) checkouts.push({ id: c.id, projectId: c.projectId, project: c.label, path: c.path, branch: await git.branch(c.path), worktree: c.worktree })
     return {
       hostname: hostname(), osUser: userInfo().username, daemonVersion: VERSION, checkouts,
-      profiles: this.cfg.profiles.filter(usable).map((p) => ({ id: p.id, label: p.label, adapter: p.adapter, simulated: p.simulated, ...(this.health.get(p.id) ?? { status: 'checking' as const, models: [] }) })),
+      profiles: this.cfg.profiles.filter(usable).map((p) => ({ id: p.id, label: p.label, adapter: p.adapter, simulated: p.simulated, ...(this.health.get(p.id) ?? { status: 'checking' as const, models: [], efforts: [] }) })),
     }
   }
   async checkProfiles() {
-    await Promise.all(this.cfg.profiles.filter(usable).map(async (p) => { this.health.set(p.id, await adapterFor(p).check(p).catch((e) => ({ status: 'error' as const, fix: clean(e.message).slice(0, 300), models: [] }))) }))
+    await Promise.all(this.cfg.profiles.filter(usable).map(async (p) => { this.health.set(p.id, await adapterFor(p).check(p).catch((e) => ({ status: 'error' as const, fix: clean(e.message).slice(0, 300), models: [], efforts: [] }))) }))
     this.onInventory()
   }
 
@@ -87,8 +87,9 @@ export class Runner {
     'approval.resolve': (p) => {
       const a = this.active.get(p.runId), f = a?.generation === p.generation ? a.asks.get(p.approvalId) : undefined
       if (!f) throw new Error('This request is no longer waiting.')
-      f(p.decision); return { ok: true }
+      f(p.decision, { message: p.message, answers: p.answers }); return { ok: true }
     },
+    'files.search': async (p) => ({ files: await git.searchFiles(this.checkout(p.checkoutId).path, p.query) }),
     'checkout.diff': (p) => git.checkoutDiff(this.checkout(p.checkoutId).path),
     'handoff.inspect': (p) => { const c = this.checkout(p.checkoutId); return git.inspect(c.path, c.projectId) },
     'handoff.check': async (p) => { const r = this.cfg.projects.find((x) => x.projectId === p.projectId); return r ? { blockers: await git.checkBase(this.checkout(r.id).path, p.base), checkoutId: r.id } : { blockers: ['This project is not registered on the destination. Clone it there and run: sessions project add <path>'], checkoutId: null } },
@@ -114,20 +115,22 @@ export class Runner {
 
   private async execute(a: Active, p: RpcParams<'run.start'>, profile: LocalProfile) {
     const t0 = Date.now(), text = new TextBatch((item, delta) => { for (let i = 0; i < delta.length; i += 50_000) this.emit(a, { type: 'text', item, delta: delta.slice(i, i + 50_000) }) })
+    const scratch = join(DATA_DIR, 'scratch', a.runId)
     let out: Awaited<Running['done']>
     try {
+      mkdirSync(scratch, { recursive: true, mode: 0o700 })
       a.running = adapterFor(profile).start({
-        runId: a.runId, prompt: p.prompt, cwd: a.path, model: p.model, nativeId: p.nativeId, profile, env: profileEnv(profile, a.runId),
+        runId: a.runId, prompt: p.prompt, mode: p.mode, effort: p.effort, images: p.images, scratch, cwd: a.path, model: p.model, nativeId: p.nativeId, profile, env: profileEnv(profile, a.runId),
         emit: (b) => { text.flush(true); this.emit(a, b) }, text: (i, d) => text.push(i, d),
         ask: (q) => {
           text.flush(true)
-          if (a.cancelled) return Promise.resolve('deny')
+          if (a.cancelled) return Promise.resolve({ decision: 'deny' })
           return new Promise((ok) => {
             const approvalId = randomUUID(), expiresAt = Date.now() + APPROVAL_TTL
-            const settle = (d: 'allow' | 'deny' | 'expired' | 'cancelled') => { if (!a.asks.delete(approvalId)) return; clearTimeout(t); this.emit(a, { type: 'approval_resolved', approvalId, decision: d }); ok(d === 'allow' ? 'allow' : 'deny') }
+            const settle: Parameters<typeof a.asks.set>[1] = (d, x) => { if (!a.asks.delete(approvalId)) return; clearTimeout(t); this.emit(a, { type: 'approval_resolved', approvalId, decision: d, reply: clean(x?.answers ? Object.values(x.answers).join(' · ') : x?.message ?? '').slice(0, 8000) || null }); ok({ ...x, decision: d === 'allow' ? 'allow' : 'deny' }) }
             const t = setTimeout(() => settle('expired'), APPROVAL_TTL)
             a.asks.set(approvalId, settle)
-            this.emit(a, { type: 'approval_requested', approvalId, item: q.item, tool: q.tool, command: bound(q.command, 90_000), cwd: q.cwd ?? a.path, reason: q.reason?.slice(0, 4000), expiresAt })
+            this.emit(a, { type: 'approval_requested', approvalId, item: q.item, tool: q.tool, command: bound(q.command, 90_000), cwd: q.cwd ?? a.path, reason: q.reason?.slice(0, 4000), questions: q.questions, canReply: q.canReply, expiresAt })
           })
         },
       })
@@ -136,12 +139,13 @@ export class Runner {
     } catch (e: any) { out = { status: 'failed', error: clean(e.message ?? 'Unknown error').slice(0, 2000) } }
     for (const f of [...a.asks.values()]) f('cancelled')
     text.flush(true)
+    rmSync(scratch, { recursive: true, force: true })
     // The turn is over only when nothing it started is still running.
     const q = await quiesce(a.runId, out.status === 'completed' ? 4000 : 2500)
     if (q.remaining) this.emit(a, { type: 'notice', level: 'error', code: 'not_quiet', message: `${q.remaining} process(es) from this turn could not be stopped. The files may still change.` })
     const status = a.cancelled ? a.reason! : out.status
     this.active.delete(a.runId)
-    this.store.finish(a.runId, status, this.wrap(a, { type: 'run_finished', status, error: status === 'interrupted' ? 'The daemon shut down during this turn. Check the files before continuing.' : out.error, nativeId: out.nativeId, durationMs: Date.now() - t0 }))
+    this.store.finish(a.runId, status, this.wrap(a, { type: 'run_finished', status, error: status === 'interrupted' ? 'The daemon shut down during this turn. Check the files before continuing.' : out.error, nativeId: out.nativeId, durationMs: Date.now() - t0, usage: out.usage }))
     this.onEvent(); this.onInventory()
   }
   private cancel(a: Active, reason: 'cancelled' | 'interrupted') {

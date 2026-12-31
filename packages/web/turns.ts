@@ -1,0 +1,67 @@
+import type { EventBody, FileDiff, ThreadEvent } from '../protocol/index.ts'
+type Of<T extends EventBody['type']> = Extract<EventBody, { type: T }>
+export type Tool = { k: 'tool'; id: string; name: string; summary: string; waiting: boolean; approved?: boolean; said?: string | null; done?: Of<'tool_finished'> }
+export type Ask = { k: 'ask'; id: string; b: Of<'approval_requested'>; decision?: string; reply?: string | null; tool?: Tool }
+export type Item = { k: 'text'; id: string; text: string } | Tool | Ask | { k: 'notice'; id: string; b: Of<'notice'> }
+export type Turn = { id: string; rev: number; seq: number; at: number; user?: Of<'user_message'>; items: Item[]; plan?: Of<'plan'>; end?: Of<'run_finished'>; endAt?: number; boundary?: Of<'boundary'>; model?: string | null }
+
+/** Folds the event log into turns. `rev` is the last event that touched a turn, so unchanged turns never re-render. */
+export function turns(events: ThreadEvent[]): Turn[] {
+  const out: Turn[] = [], by = new Map<string, { turn: Turn; item: Item }>()
+  const open = (e: ThreadEvent) => { const t: Turn = { id: e.id, rev: e.seq, seq: e.seq, at: e.at, items: [] }; out.push(t); return t }
+  for (const e of events) {
+    const b = e.body, r = e.runId ?? ''
+    if (b.type === 'user_message') { open(e).user = b; continue }
+    if (b.type === 'boundary') { open(e).boundary = b; continue }
+    const t = out.at(-1)?.boundary || !out.length ? open(e) : out.at(-1)!
+    t.rev = e.seq
+    const add = (key: string | null, item: Item) => { t.items.push(item); if (key) by.set(key, { turn: t, item }) }
+    if (b.type === 'text') { const x = by.get(r + 't' + b.item)?.item; if (x?.k === 'text' && t.items.at(-1) === x) x.text += b.delta; else add(r + 't' + b.item, { k: 'text', id: e.id, text: b.delta }) }
+    else if (b.type === 'run_started') t.model = b.model
+    else if (b.type === 'tool_started') { if (!by.has(r + 'x' + b.item)) add(r + 'x' + b.item, { k: 'tool', id: e.id, name: b.name, summary: b.summary, waiting: false }) }
+    else if (b.type === 'tool_finished') { const x = by.get(r + 'x' + b.item)?.item; if (x?.k === 'tool') x.done = b }
+    else if (b.type === 'approval_requested') { const x = by.get(r + 'x' + b.item)?.item; if (x?.k === 'tool') x.waiting = true; add('a' + b.approvalId, { k: 'ask', id: e.id, b, tool: x?.k === 'tool' ? x : undefined }) }
+    else if (b.type === 'approval_resolved') { const x = by.get('a' + b.approvalId)?.item; if (x?.k === 'ask') { x.decision = b.decision; x.reply = b.reply; if (x.tool) { x.tool.waiting = false; x.tool.approved = b.decision === 'allow'; x.tool.said = b.decision === 'deny' ? b.reply : null } } }
+    else if (b.type === 'plan') t.plan = b
+    else if (b.type === 'notice') add(null, { k: 'notice', id: e.id, b })
+    else if (b.type === 'run_finished') { t.end = b; t.endAt = e.at; for (const x of t.items) if (x.k === 'ask' && !x.decision) x.decision = 'cancelled' }
+  }
+  return out
+}
+
+export type Kind = 'command' | 'read' | 'edit' | 'search' | 'web' | 'agent' | 'other'
+export function kind(name: string): Kind {
+  if (/^(Bash|Command)$/.test(name)) return 'command'
+  if (/^(Read|NotebookRead)$/.test(name)) return 'read'
+  if (/^(Edit|Write|NotebookEdit|File change)$/.test(name)) return 'edit'
+  if (/^(Grep|Glob|LS|ToolSearch)$/.test(name)) return 'search'
+  if (/^(WebFetch|WebSearch|Web search)$/.test(name)) return 'web'
+  return /^(Task|Agent)$/.test(name) ? 'agent' : 'other'
+}
+const WORDS: Record<Kind, [string, string, string]> = { command: ['Ran', 'command', 'commands'], read: ['read', 'file', 'files'], edit: ['edited', 'file', 'files'], search: ['ran', 'search', 'searches'], web: ['made', 'web request', 'web requests'], agent: ['used', 'subagent', 'subagents'], other: ['used', 'other tool', 'other tools'] }
+export function summarize(tools: Tool[]) {
+  const n = new Map<Kind, number>()
+  for (const t of tools) n.set(kind(t.name), (n.get(kind(t.name)) ?? 0) + 1)
+  const s = [...n].map(([k, c]) => `${WORDS[k][0].toLowerCase()} ${c} ${WORDS[k][c === 1 ? 1 : 2]}`).join(', ')
+  return s[0]!.toUpperCase() + s.slice(1)
+}
+/** Consecutive tool calls become one activity block. Questions and undecided requests stay on their own. */
+export type Block = Exclude<Item, Tool> | { k: 'tools'; id: string; tools: Tool[] }
+export function group(items: Item[]): Block[] {
+  const out: Block[] = []
+  for (const i of items) {
+    if (i.k === 'ask' && i.tool && (i.decision === 'allow' || (i.decision === 'deny' && i.tool.done?.status === 'declined'))) continue // the tool row itself says what was decided
+    const last = out.at(-1)
+    if (i.k !== 'tool') out.push(i)
+    else if (last?.k === 'tools') last.tools.push(i)
+    else out.push({ k: 'tools', id: i.id, tools: [i] })
+  }
+  return out
+}
+export function changed(items: Item[]) {
+  const m = new Map<string, Omit<FileDiff, 'diff'>>()
+  for (const i of items) if (i.k === 'tool') for (const f of i.done?.files ?? []) { const p = m.get(f.path) ?? { path: f.path, additions: 0, deletions: 0 }; m.set(f.path, { path: f.path, additions: p.additions + f.additions, deletions: p.deletions + f.deletions }) }
+  return [...m.values()]
+}
+export const answerText = (t: Turn) => t.items.flatMap((i) => i.k === 'text' ? [i.text] : []).join('\n\n').trim()
+export const duration = (ms: number) => { const s = Math.max(0, Math.round(ms / 1000)); return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${Math.floor(s / 3600)}h ${Math.floor(s / 60) % 60}m` }

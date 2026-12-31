@@ -8,8 +8,8 @@ import type { Adapter, Outcome, RunContext, Running } from './types.ts'
 /** Obeys "!" lines in the user's message: !say, !sleep, !write, !run, !limit, !env. Anything else is echoed. Commands really run after approval. */
 export const simulated: Adapter = {
   async check(p) {
-    if (existsSync(join(p.configDir, 'signed-out'))) return { status: 'signed_out', version: 'simulated', fix: `Run: sessions login ${p.id}`, models: ['sim-small', 'sim-large'] }
-    return { status: 'ready', version: 'simulated', models: ['sim-small', 'sim-large'] }
+    if (existsSync(join(p.configDir, 'signed-out'))) return { status: 'signed_out', version: 'simulated', fix: `Run: sessions login ${p.id}`, models: ['sim-small', 'sim-large'], efforts: ['low', 'high'] }
+    return { status: 'ready', version: 'simulated', models: ['sim-small', 'sim-large'], efforts: ['low', 'high'] }
   },
   start(c: RunContext): Running {
     let cancelled = false, wake = () => {}
@@ -24,7 +24,7 @@ export const simulated: Adapter = {
       const carried = c.prompt.startsWith('# Continued work'), msg = carried ? c.prompt.split('# Current instruction from the user\n\n').at(-1)! : c.prompt
       let n = 0
       const say = (s: string) => c.text(`t${n++}`, s)
-      say(`Simulated ${c.profile.adapter} (${c.profile.label}), turn ${turns}.${carried ? ' Received the portable context.' : ''}\n\n`)
+      say(`Simulated ${c.profile.adapter} (${c.profile.label}), turn ${turns}.${carried ? ' Received the portable context.' : ''}${c.mode === 'plan' ? ' Plan mode.' : ''}${c.effort ? ` Effort ${c.effort}.` : ''}${c.images.length ? ` Images: ${c.images.map((i) => `${i.name} ${Buffer.from(i.data, 'base64').length}B`).join(', ')}.` : ''}\n\n`)
       for (const line of msg.split('\n')) {
         if (cancelled) return { status: 'cancelled', nativeId }
         const [, op, arg = ''] = line.match(/^!(\w+)\s*(.*)$/) ?? []
@@ -32,6 +32,11 @@ export const simulated: Adapter = {
         if (op === 'say') for (const w of arg.split(/(?<= )/)) { c.text('say' + n, w); await sleep(15) }
         else if (op === 'sleep') { for (let t = 0; t < Number(arg) && !cancelled; t += 100) { await sleep(100); if (t % 500 === 0) c.text('sleep' + n, '. ') } }
         else if (op === 'env') { c.text('env' + n, `\`${c.profile.adapter === 'claude' ? c.env.CLAUDE_CONFIG_DIR : c.env.CODEX_HOME}\` keys:${Object.keys(c.env).filter((k) => /KEY|TOKEN/.test(k)).join(',') || 'none'}`) }
+        else if (op === 'plan') c.emit({ type: 'plan', steps: arg.split('|').map((s) => ({ text: s.replace(/^[x>] /, ''), status: s.startsWith('x ') ? 'done' : s.startsWith('> ') ? 'active' : 'pending' })) })
+        else if (op === 'propose') { const a = await c.ask({ tool: 'Plan', command: arg.replaceAll('\\n', '\n'), canReply: true }); say(a.decision === 'allow' ? 'Plan approved.' : `Plan declined: ${a.message ?? 'no reason'}`) }
+        else if (op === 'ask') { const [question, ...options] = arg.split('|'), a = await c.ask({ tool: 'Question', command: question!, questions: [{ question: question!, header: 'Choice', multiSelect: false, options: options.map((label) => ({ label, description: `Use ${label}` })) }] }); say(a.decision === 'allow' ? `You chose ${a.answers?.[question!]}.` : 'Skipped.') }
+        else if (op === 'md') c.text('md' + n++, arg.replaceAll('\\n', '\n'))
+        else if (op === 'read') { c.emit({ type: 'tool_started', item, name: 'Read', summary: arg }); c.emit({ type: 'tool_finished', item, status: 'completed', output: '1\tcontents' }) }
         else if (op === 'limit') { c.emit({ type: 'notice', level: 'error', code: 'limit', message: `${c.profile.label} has reached its usage limit.`, recovery: 'Continue on another login, or wait for the reset.', resetsAt: Date.now() + 3600_000 }); return { status: 'failed', error: 'Usage limit reached.', nativeId } }
         else if (op === 'write') {
           const [path, ...rest] = arg.split(' '), body = rest.join(' ').replaceAll('\\n', '\n') + '\n', old = existsSync(join(c.cwd, path!)) ? readFileSync(join(c.cwd, path!), 'utf8') : ''
@@ -41,7 +46,7 @@ export const simulated: Adapter = {
           c.emit({ type: 'tool_finished', item, status: 'completed', files: [{ path: path!, diff: `@@ -1,${L(old).length} +1,${L(body).length} @@\n` + [...L(old).map((x) => '-' + x), ...L(body).map((x) => '+' + x)].join('\n'), additions: L(body).length, deletions: L(old).length }] })
         } else if (op === 'run') {
           c.emit({ type: 'tool_started', item, name: 'Bash', summary: arg })
-          if (await c.ask({ tool: 'Bash', command: arg, item }) === 'deny') { c.emit({ type: 'tool_finished', item, status: 'declined' }); continue }
+          if ((await c.ask({ tool: 'Bash', command: arg, item, canReply: true })).decision === 'deny') { c.emit({ type: 'tool_finished', item, status: 'declined' }); continue }
           const r = await new Promise<{ code: number | null; out: string }>((ok) => {
             const p = spawn('/bin/sh', ['-c', arg], { cwd: c.cwd, env: c.env, stdio: ['ignore', 'pipe', 'pipe'] }); let out = ''
             p.stdout.on('data', (d) => out += d); p.stderr.on('data', (d) => out += d); p.on('exit', (code) => setTimeout(() => ok({ code, out }), 20))
@@ -49,7 +54,7 @@ export const simulated: Adapter = {
           c.emit({ type: 'tool_finished', item, status: r.code === 0 ? 'completed' : 'failed', output: r.out.slice(0, 20_000), exitCode: r.code })
         } else if (line.trim()) say(`Heard: ${line}\n\n`)
       }
-      return { status: cancelled ? 'cancelled' : 'completed', nativeId }
+      return { status: cancelled ? 'cancelled' : 'completed', nativeId, usage: { contextTokens: 24_000 * turns, contextWindow: 200_000, outputTokens: 400 } }
     })()
     return { done, cancel() { cancelled = true; wake() } }
   },

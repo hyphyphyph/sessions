@@ -26,8 +26,8 @@ test('the demo that defines done (simulated providers)', async () => {
   writeFileSync(join(w.machines.snotrock!.repo, 'run-tests.sh'), 'echo "channel suite in $PWD"; echo "3 passed"\n')
   // Start Claude with Personal on snotrock.
   await p.getByLabel('Machine').selectOption({ label: 'snotrock' }); await p.getByLabel('Login').selectOption({ index: 0 }); await shot(p, '03-new-session')
-  await p.getByLabel('Message').fill('Fix the shared memory channel closing before the last reader detaches.\n!say The writer was releasing the channel while readers still held a reference. I moved cleanup to the last release.\n!write src/channel.c void channel_close(channel *ch) {\\n    if (release_ref(ch) == 0) {\\n        channel_destroy(ch);\\n    }\\n}\n!sleep 1200\n!run sh run-tests.sh')
-  await p.getByRole('button', { name: 'Send' }).click(); await p.waitForURL(/\/s\//); await p.locator('.md').getByText(/moved cleanup/).waitFor(); const url = p.url(), id = url.split('/').at(-1)!
+  await p.getByLabel('Message', { exact: true }).fill('Fix the shared memory channel closing before the last reader detaches.\n!say The writer was releasing the channel while readers still held a reference. I moved cleanup to the last release.\n!write src/channel.c void channel_close(channel *ch) {\\n    if (release_ref(ch) == 0) {\\n        channel_destroy(ch);\\n    }\\n}\n!sleep 1200\n!run sh run-tests.sh')
+  await p.getByRole('button', { name: 'Send', exact: true }).click(); await p.waitForURL(/\/s\//); await p.locator('.md').getByText(/moved cleanup/).waitFor(); const url = p.url(), id = url.split('/').at(-1)!
   await p.close() // the laptop is closed; the run goes on
   // Same URL on a phone: one sign-in, everything is there.
   phone = await b.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true, colorScheme: 'dark', reducedMotion: 'reduce' }); const m = watch(await phone.newPage()); await signIn(m)
@@ -35,7 +35,7 @@ test('the demo that defines done (simulated providers)', async () => {
   const card = m.getByRole('group', { name: 'Approval needed' }); await card.getByText('snotrock', { exact: true }).waitFor(); await card.getByText('sh run-tests.sh').waitFor(); await shot(m, '04-phone-approval'); await fits(m); expect(await m.getByRole('button', { name: /^Destination/ }).locator('.clip').evaluate((e) => e.scrollWidth <= e.clientWidth)).toBe(true)
   const allow = (await card.getByRole('button', { name: 'Allow once' }).boundingBox())!; expect(allow.height).toBeGreaterThanOrEqual(44); expect(allow.y + allow.height).toBeLessThan(844)
   await m.getByRole('button', { name: 'Open sessions' }).tap(); await m.getByText('2 online').waitFor(); await shot(m, '05-phone-drawer'); await m.locator('.scrim').tap({ position: { x: 370, y: 400 } })
-  await card.getByRole('button', { name: 'Allow once' }).tap(); await m.getByText('exit 0').waitFor(); expect(await m.getByText('Allowed once').count()).toBe(1)
+  await card.getByRole('button', { name: 'Allow once' }).tap(); await m.getByText('allowed once · exit 0').waitFor()
   await m.getByRole('button', { name: 'Show changes' }).tap(); await m.getByText('if (release_ref(ch) == 0)').last().waitFor(); await shot(m, '06-phone-diff'); await fits(m); await m.getByRole('button', { name: 'Close' }).tap()
   // Another thread stays on Personal while this one switches login: one selection plus confirmation.
   const other = await w.admin.start(await w.target('brainrock'), 'Review audio timing\n!sleep 15000'), d = watch(await laptop.newPage()); await d.goto(url)
@@ -63,9 +63,9 @@ test('drafts survive offline, dispatch is disabled, long content never scrolls t
     await p.getByRole('button', { name: 'Show changes' }).click(); await p.getByRole('dialog').getByText('file.ts').first().waitFor(); await fits(p); await p.keyboard.press('Escape'); await until('focus restored', () => p.evaluate(() => document.activeElement?.getAttribute('aria-label') === 'Show changes'))
     if (name !== 'phone') { await p.getByRole('button', { name: /^Machines/ }).click(); await p.getByText('daemon 0.1.0').first().waitFor(); await shot(p, '12-machines'); await p.keyboard.press('Escape'); await p.close(); continue }
     await p.locator('.scroll').evaluate((e) => { e.scrollTop = 0 }); await p.getByRole('button', { name: 'Jump to latest' }).waitFor()
-    await c.setOffline(true); await w.restartHub(); await p.getByText('Reconnecting to the hub').waitFor(); await p.getByLabel('Message').fill('kept draft'); expect(await p.getByRole('button', { name: 'Send' }).isDisabled()).toBe(true); await shot(p, '13-phone-offline')
+    await c.setOffline(true); await w.restartHub(); await p.getByText('Reconnecting to the hub').waitFor(); await p.getByLabel('Message', { exact: true }).fill('kept draft'); expect(await p.getByRole('button', { name: 'Send', exact: true }).isDisabled()).toBe(true); await shot(p, '13-phone-offline')
     expect(await p.locator('.scroll').evaluate((e) => e.scrollTop)).toBeLessThan(80) // reading position is preserved
-    await p.reload(); await p.getByText('The hub cannot be reached').waitFor(); await c.setOffline(false); await p.getByRole('button', { name: 'Try again' }).click(); await p.getByText('unbroken').first().waitFor(); expect(await p.getByLabel('Message').inputValue()).toBe('kept draft'); await until('send enabled', () => p.getByRole('button', { name: 'Send' }).isEnabled())
+    await p.reload(); await p.getByText('The hub cannot be reached').waitFor(); await c.setOffline(false); await p.getByRole('button', { name: 'Try again' }).click(); await p.getByText('unbroken').first().waitFor(); expect(await p.getByLabel('Message', { exact: true }).inputValue()).toBe('kept draft'); await until('send enabled', () => p.getByRole('button', { name: 'Send', exact: true }).isEnabled())
   }
   expect(errors).toEqual([])
 }, 60_000)

@@ -178,4 +178,18 @@ export async function checkoutDiff(cwd: string) {
   for (const f of files) { if (f.diff.length > budget) { f.diff = f.diff.slice(0, budget) + '\n… truncated …'; truncated = true } budget = Math.max(0, budget - f.diff.length) }
   return { files: files.slice(0, LIMITS.files), truncated: truncated || files.length > LIMITS.files, branch: await branch(cwd), head }
 }
+const listings = new Map<string, { at: number; files: Promise<string[]> }>()
+/** Tracked and untracked files, never ignored ones. Name matches rank above path matches, then shorter paths. */
+export async function searchFiles(cwd: string, query: string): Promise<string[]> {
+  let l = listings.get(cwd)
+  if (!l || Date.now() - l.at > 5000) { l = { at: Date.now(), files: run(cwd, ['ls-files', '-co', '--exclude-standard', '--deduplicate', '-z']).then((r) => r.code ? [] : r.out.toString().split('\0').filter(Boolean), () => []) }; listings.set(cwd, l) }
+  const q = query.toLowerCase(), out: [number, string][] = []
+  for (const f of await l.files) {
+    const p = f.toLowerCase(), n = p.slice(p.lastIndexOf('/') + 1)
+    let s = n.startsWith(q) ? 0 : n.includes(q) ? 1 : p.includes(q) ? 2 : -1
+    if (s < 0) { let i = 0; for (const c of p) if (c === q[i]) i++; if (i < q.length) continue; s = 3 }
+    out.push([s * 10_000 + f.length, f])
+  }
+  return out.sort((a, b) => a[0] - b[0]).slice(0, 20).map((x) => x[1])
+}
 export const projectName = (root: string) => basename(root.replace(new RegExp(sep + '$'), ''))

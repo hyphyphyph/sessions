@@ -1,4 +1,6 @@
 import { spawn } from 'node:child_process'
+import { writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { LIMITS, type FileDiff } from '../../protocol/index.ts'
 import { exec, profileEnv } from '../env.ts'
@@ -42,19 +44,20 @@ const files = (ch: any[], cwd: string): FileDiff[] => ch.slice(0, LIMITS.files).
 export const codex: Adapter = {
   async check(p) {
     const env = profileEnv(p), v = await exec(p.command, ['--version'], env)
-    if (v.code) return { status: 'missing_cli', fix: 'Install the Codex CLI on this machine, then check again.', models: [] }
+    if (v.code) return { status: 'missing_cli', fix: 'Install the Codex CLI on this machine, then check again.', models: [], efforts: [] }
     const version = v.out.trim().split(' ').at(-1), r = new Rpc(p.command, env, '/', () => {})
     try {
       await timeout(r.init(), 15_000)
       const a = await timeout(account(r, p), 15_000)
-      if (a !== 'ok') return { status: a === 'signed_out' ? 'signed_out' : 'error', version, fix: `${a === 'signed_out' ? '' : 'This login is not a ChatGPT subscription. '}Run: sessions login ${p.id}`, models: [] }
+      if (a !== 'ok') return { status: a === 'signed_out' ? 'signed_out' : 'error', version, fix: `${a === 'signed_out' ? '' : 'This login is not a ChatGPT subscription. '}Run: sessions login ${p.id}`, models: [], efforts: [] }
       const list = await timeout(r.call('model/list', {}), 15_000).catch(() => ({ data: [] }))
-      return { status: 'ready', version, models: list.data.map((m: any) => m.model ?? m.id).filter((m: any) => typeof m === 'string' && /^[\w.:/-]{1,80}$/.test(m)).slice(0, 60) }
-    } catch (e: any) { return { status: 'error', version, fix: clean(e.message).slice(0, 300), models: [] } } finally { r.close() }
+      return { status: 'ready', version, models: list.data.map((m: any) => m.model ?? m.id).filter((m: any) => typeof m === 'string' && /^[\w.:/-]{1,80}$/.test(m)).slice(0, 60),
+        efforts: [...new Set<string>(list.data.flatMap((m: any) => (m.supportedReasoningEfforts ?? []).map((x: any) => x.reasoningEffort)))].filter((x) => /^[a-z]{1,20}$/.test(x)).slice(0, 10) }
+    } catch (e: any) { return { status: 'error', version, fix: clean(e.message).slice(0, 300), models: [], efforts: [] } } finally { r.close() }
   },
   start(c: RunContext): Running {
     let thread = c.nativeId ?? '', turn = '', cancelled = false, finish: (o: Outcome) => void = () => {}
-    const ended = new Promise<Outcome>((r) => { finish = r }), streamed = new Set<string>(), changes = new Map<string, any[]>()
+    const ended = new Promise<Outcome>((r) => { finish = r }), streamed = new Set<string>(), usage: NonNullable<Outcome['usage']> = {}, changes = new Map<string, any[]>()
     const rpc = new Rpc(c.profile.command, c.env, c.cwd, (m) => void handle(m).catch((e) => finish({ status: 'failed', error: clean(e.message), nativeId: thread })))
     const interrupt = () => { if (turn) rpc.call('turn/interrupt', { threadId: thread, turnId: turn }).catch(() => {}); setTimeout(() => finish({ status: 'cancelled', nativeId: thread }), 4000).unref() }
     async function handle({ id, method, params: p }: Msg) {
@@ -62,18 +65,20 @@ export const codex: Adapter = {
         if (method === 'item/commandExecution/requestApproval') {
           const net = p.networkApprovalContext ? `Network access: ${JSON.stringify(p.networkApprovalContext)}` : ''
           const d = await c.ask({ tool: 'Command', command: clean(p.command ?? net) || 'Command details were not provided', cwd: p.cwd ?? undefined, reason: [p.reason && clean(p.reason), p.command && net].filter(Boolean).join(' ') || undefined, item: p.itemId })
-          return rpc.send({ id, result: { decision: d === 'allow' ? 'accept' : 'decline' } })
+          return rpc.send({ id, result: { decision: d.decision === 'allow' ? 'accept' : 'decline' } })
         }
         if (method === 'item/fileChange/requestApproval') {
           const text = files(changes.get(p.itemId) ?? [], c.cwd).map((f) => `${f.path}\n${f.diff}`).join('\n\n')
           const d = await c.ask({ tool: 'File change', command: text || 'File details were not provided', reason: [p.reason && clean(p.reason), p.grantRoot && `Requests write access under ${p.grantRoot}`].filter(Boolean).join(' ') || undefined, item: p.itemId })
-          return rpc.send({ id, result: { decision: d === 'allow' ? 'accept' : 'decline' } })
+          return rpc.send({ id, result: { decision: d.decision === 'allow' ? 'accept' : 'decline' } })
         }
         c.emit({ type: 'notice', level: 'warn', code: 'unsupported', message: `Codex requested "${method}", which Sessions does not support. It was refused.` })
         return rpc.send({ id, error: { code: -32601, message: 'Not supported by this client' } as any })
       }
       if (p?.threadId && thread && p.threadId !== thread) return // sub-agent threads
       if (method === 'item/agentMessage/delta') { streamed.add(p.itemId); c.text(p.itemId, p.delta) }
+      else if (method === 'turn/plan/updated') c.emit({ type: 'plan', steps: p.plan.slice(0, 100).map((s: any) => ({ text: clean(s.step).slice(0, 1000), status: s.status === 'completed' ? 'done' : s.status === 'inProgress' ? 'active' : 'pending' })) })
+      else if (method === 'thread/tokenUsage/updated') { usage.contextTokens = p.tokenUsage.last.totalTokens; usage.contextWindow = p.tokenUsage.modelContextWindow; usage.outputTokens = (usage.outputTokens ?? 0) + p.tokenUsage.last.outputTokens }
       else if (method === 'item/started' || method === 'item/completed') {
         const i = p.item, start = method === 'item/started'
         if (i.type === 'agentMessage' && !start && !streamed.has(i.id) && i.text) c.text(i.id, i.text)
@@ -88,7 +93,7 @@ export const codex: Adapter = {
           const l = (await rpc.call('account/rateLimits/read', {}).catch(() => null))?.rateLimits, w = [l?.primary, l?.secondary].filter((x) => x?.usedPercent >= 100 && x.resetsAt).map((x) => x.resetsAt * 1000)
           c.emit({ type: 'notice', level: 'error', code: 'limit', message: `${c.profile.label} has reached its usage limit.`, recovery: 'Continue on another login, or wait for the reset.', resetsAt: w.length ? Math.max(...w) : null })
         } else if (e?.codexErrorInfo === 'unauthorized') c.emit({ type: 'notice', level: 'error', code: 'auth', message: `${c.profile.label} is signed out.`, recovery: `On the machine, run: sessions login ${c.profile.id}` })
-        finish({ status: t.status === 'completed' ? 'completed' : t.status === 'interrupted' ? 'cancelled' : 'failed', error: e ? clean(e.message).slice(0, 2000) : undefined, nativeId: thread })
+        finish({ status: t.status === 'completed' ? 'completed' : t.status === 'interrupted' ? 'cancelled' : 'failed', error: e ? clean(e.message).slice(0, 2000) : undefined, nativeId: thread, usage })
       }
     }
     const done = (async (): Promise<Outcome> => {
@@ -100,12 +105,14 @@ export const codex: Adapter = {
           c.emit({ type: 'notice', level: 'error', code: 'auth', message: a === 'signed_out' ? `${c.profile.label} is signed out.` : `${c.profile.label} is not using a ChatGPT subscription. Nothing was sent.`, recovery: `On the machine, run: sessions login ${c.profile.id}` })
           return { status: 'failed', error: 'Sign-in required.' }
         }
-        const opts = { cwd: c.cwd, model: c.model ?? null, approvalPolicy: c.profile.permission === 'on-request' ? 'on-request' : 'untrusted', approvalsReviewer: 'user', sandbox: 'workspace-write' }
+        const opts = { cwd: c.cwd, model: c.model ?? null, approvalPolicy: c.mode === 'plan' ? 'never' : c.profile.permission === 'on-request' ? 'on-request' : 'untrusted', approvalsReviewer: 'user', sandbox: c.mode === 'plan' ? 'read-only' : 'workspace-write' }
         const t = thread ? await rpc.call('thread/resume', { threadId: thread, excludeTurns: true, ...opts }) : await rpc.call('thread/start', opts)
         thread = t.thread.id
         if (cancelled) return { status: 'cancelled', nativeId: thread }
         c.emit({ type: 'run_started', nativeId: thread, model: t.model ?? c.model })
-        turn = (await rpc.call('turn/start', { threadId: thread, input: [{ type: 'text', text: c.prompt, text_elements: [] }] })).turn.id
+        turn = (await rpc.call('turn/start', { threadId: thread, effort: c.effort ?? null, input: [
+          ...c.images.map((im, n) => { const path = join(c.scratch, `${n}.${im.mime.split('/')[1]}`); writeFileSync(path, Buffer.from(im.data, 'base64'), { mode: 0o600 }); return { type: 'localImage', path } }),
+          { type: 'text', text: (c.mode === 'plan' ? 'Plan only: investigate and propose the steps. This turn is read-only, so do not try to change anything.\n\n' : '') + c.prompt, text_elements: [] }] })).turn.id
         if (cancelled) interrupt()
         return await ended
       } catch (e: any) { return { status: cancelled ? 'cancelled' : 'failed', error: clean(e.message).slice(0, 2000), nativeId: thread || undefined } } finally { rpc.close() }

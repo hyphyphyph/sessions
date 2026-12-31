@@ -10,7 +10,8 @@ import type { Adapter, Outcome, RunContext, Running } from './types.ts'
 // Aliases accepted by `claude --model`; "default" is represented by no model at all.
 const MODELS = ['fable', 'opus', 'sonnet', 'haiku']
 // Tools that start work outside this turn, or that need a richer interface than allow/deny.
-const DISALLOWED = ['AskUserQuestion', 'CronCreate', 'CronDelete', 'ScheduleWakeup', 'RemoteTrigger', 'PushNotification', 'SendMessage', 'SendToProject', 'SendToProjectContext', 'EnterWorktree', 'ExitWorktree', 'Monitor']
+const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']
+const DISALLOWED = ['CronCreate', 'CronDelete', 'ScheduleWakeup', 'RemoteTrigger', 'PushNotification', 'SendMessage', 'SendToProject', 'SendToProjectContext', 'EnterWorktree', 'ExitWorktree', 'Monitor']
 
 export function describe(name: string, i: any): string {
   if (typeof i?.command === 'string') return i.command
@@ -37,17 +38,17 @@ export function projectAuthOverride(cwd: string) {
 export const claude: Adapter = {
   async check(p) {
     const env = profileEnv(p), v = await exec(p.command, ['--version'], env)
-    if (v.code) return { status: 'missing_cli', fix: 'Install Claude Code on this machine, then check again.', models: [] }
+    if (v.code) return { status: 'missing_cli', fix: 'Install Claude Code on this machine, then check again.', models: [], efforts: [] }
     const version = v.out.trim().split(' ')[0], a = await exec(p.command, ['auth', 'status'], env)
     let s: any; try { s = JSON.parse(a.out) } catch { /* treated as signed out */ }
-    if (!s?.loggedIn) return { status: 'signed_out', version, fix: `Run: sessions login ${p.id}`, models: MODELS }
-    if (p.auth === 'subscription' && s.authMethod !== 'claude.ai') return { status: 'error', version, fix: `This login uses ${String(s.authMethod).slice(0, 40)}, not a subscription. Run: sessions login ${p.id}`, models: MODELS }
-    return { status: 'ready', version, models: MODELS }
+    if (!s?.loggedIn) return { status: 'signed_out', version, fix: `Run: sessions login ${p.id}`, models: MODELS, efforts: EFFORTS }
+    if (p.auth === 'subscription' && s.authMethod !== 'claude.ai') return { status: 'error', version, fix: `This login uses ${String(s.authMethod).slice(0, 40)}, not a subscription. Run: sessions login ${p.id}`, models: MODELS, efforts: EFFORTS }
+    return { status: 'ready', version, models: MODELS, efforts: EFFORTS }
   },
   start(c: RunContext): Running {
     let cancelled = false, end = () => {}
     const closed = new Promise<void>((r) => { end = r })
-    const input = async function* (): AsyncGenerator<SDKUserMessage> { yield { type: 'user', message: { role: 'user', content: c.prompt }, parent_tool_use_id: null }; await closed }
+    const input = async function* (): AsyncGenerator<SDKUserMessage> { yield { type: 'user', message: { role: 'user', content: c.images.length ? [...c.images.map((i) => ({ type: 'image' as const, source: { type: 'base64' as const, media_type: i.mime, data: i.data } })), ...(c.prompt ? [{ type: 'text' as const, text: c.prompt }] : [])] : c.prompt }, parent_tool_use_id: null }; await closed }
     let q: Query | undefined
     const done = (async (): Promise<Outcome> => {
       const over = c.profile.auth === 'subscription' && projectAuthOverride(c.cwd)
@@ -60,17 +61,23 @@ export const claude: Adapter = {
         prompt: input(),
         options: {
           cwd: c.cwd, env: c.env, pathToClaudeCodeExecutable: c.profile.command, model: c.model ?? undefined, resume: c.nativeId ?? undefined,
-          settingSources: ['project'], permissionMode: (c.profile.permission as 'default') ?? 'default', includePartialMessages: true, disallowedTools: DISALLOWED,
+          settingSources: ['project'], effort: (c.effort as 'low' | null) ?? undefined, permissionMode: c.mode === 'plan' ? 'plan' : (c.profile.permission as 'default') ?? 'default', includePartialMessages: true, disallowedTools: DISALLOWED,
           systemPrompt: { type: 'preset', preset: 'claude_code' },
           spawnClaudeCodeProcess: (o) => spawn(o.command, o.args, { cwd: o.cwd, env: o.env as Record<string, string>, stdio: ['pipe', 'pipe', 'ignore'], signal: o.signal }) as any,
           canUseTool: async (tool, i, o) => {
-            const d = await c.ask({ tool, command: clean(describe(tool, i)), reason: o.decisionReason && clean(o.decisionReason), item: o.toolUseID })
-            return d === 'allow' ? { behavior: 'allow', updatedInput: i } : { behavior: 'deny', message: 'The user denied this action. Do not retry it; explain or ask how to continue.' }
+            if (tool === 'AskUserQuestion') {
+              const questions = (i.questions as any[]).slice(0, 6).map((x) => ({ question: String(x.question).slice(0, 2000), header: String(x.header ?? '').slice(0, 100), multiSelect: !!x.multiSelect, options: (x.options ?? []).slice(0, 8).map((y: any) => ({ label: String(y.label).slice(0, 500), description: String(y.description ?? '').slice(0, 2000) })) }))
+              const a = await c.ask({ tool: 'Question', command: questions.map((x) => x.question).join('\n'), questions, item: o.toolUseID })
+              return a.decision === 'allow' ? { behavior: 'allow', updatedInput: { ...i, answers: a.answers ?? {} } } : { behavior: 'deny', message: a.message || 'The user skipped these questions. Use your best judgment or ask in plain text.' }
+            }
+            const plan = tool === 'ExitPlanMode' && typeof i.plan === 'string'
+            const a = await c.ask({ tool: plan ? 'Plan' : tool, command: clean(plan ? String(i.plan) : describe(tool, i)), reason: o.decisionReason && clean(o.decisionReason), item: o.toolUseID, canReply: true })
+            return a.decision === 'allow' ? { behavior: 'allow', updatedInput: i } : { behavior: 'deny', message: 'The user denied this action.' + (a.message ? ` They said: ${a.message}` : ' Do not retry it; explain or ask how to continue.') }
           },
         },
       })
       const streamed = new Set<string>()
-      let msg = '', nativeId = c.nativeId ?? undefined, result: Outcome | undefined
+      let context = 0, msg = '', nativeId = c.nativeId ?? undefined, result: Outcome | undefined
       try {
         for await (const m of q) {
           if (m.type === 'system' && m.subtype === 'init') {
@@ -82,10 +89,15 @@ export const claude: Adapter = {
             if (m.parent_tool_use_id) continue
             if (e.type === 'message_start') msg = e.message.id
             else if (e.type === 'content_block_delta' && e.delta.type === 'text_delta') { streamed.add(msg); c.text(`${msg}:${e.index}`, e.delta.text) }
+          } else if (m.type === 'system' && m.subtype === 'compact_boundary') {
+            c.emit({ type: 'notice', level: 'info', code: 'compacted', message: 'Earlier context was compacted.' }); context = 0
           } else if (m.type === 'assistant') {
+            const u = m.message.usage
+            if (u && !m.parent_tool_use_id) context = u.input_tokens + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + u.output_tokens
             if (m.error === 'authentication_failed') c.emit({ type: 'notice', level: 'error', code: 'auth', message: `${c.profile.label} is signed out.`, recovery: `On the machine, run: sessions login ${c.profile.id}` })
             for (const [n, b] of m.message.content.entries()) {
               if (b.type === 'text' && !m.parent_tool_use_id && !streamed.has(m.message.id)) c.text(`${m.message.id}:${m.uuid}:${n}`, b.text)
+              else if (b.type === 'tool_use' && b.name === 'TodoWrite' && !m.parent_tool_use_id) c.emit({ type: 'plan', steps: ((b.input as any).todos ?? []).slice(0, 100).map((t: any) => ({ text: clean(String(t.content)).slice(0, 1000), status: t.status === 'completed' ? 'done' : t.status === 'in_progress' ? 'active' : 'pending' })) })
               else if (b.type === 'tool_use') c.emit({ type: 'tool_started', item: b.id, name: b.name, summary: brief(b.name, b.input, c.cwd) })
             }
           } else if (m.type === 'user' && Array.isArray(m.message.content)) {
@@ -101,7 +113,8 @@ export const claude: Adapter = {
             else if (l.isUsingOverage) c.emit({ type: 'notice', level: 'warn', code: 'overage', message: `${c.profile.label} is now using paid extra usage, as enabled in that Claude account.` })
           } else if (m.type === 'result') {
             const bad = m.subtype !== 'success' || m.is_error
-            result = { status: cancelled ? 'cancelled' : bad ? 'failed' : 'completed', nativeId, error: cancelled || !bad ? undefined : clean(m.subtype === 'success' ? m.result : m.errors.join('\n')).slice(0, 2000) || m.subtype }
+            const window = Math.max(0, ...Object.values(m.modelUsage ?? {}).map((x) => x.contextWindow ?? 0))
+            result = { usage: { contextTokens: context || null, contextWindow: window || null, outputTokens: m.usage?.output_tokens ?? null }, status: cancelled ? 'cancelled' : bad ? 'failed' : 'completed', nativeId, error: cancelled || !bad ? undefined : clean(m.subtype === 'success' ? m.result : m.errors.join('\n')).slice(0, 2000) || m.subtype }
             end()
           }
         }
