@@ -49,7 +49,7 @@ export function Composer(p: {
   ready: boolean; running?: boolean; blocked?: string; history?: string[]; commands?: Option[]; compact?: boolean; rows?: number; permission?: Permission | null; onPermission: (p: Permission) => unknown; onSend: (m: Payload) => Promise<unknown>; onStop?: () => Promise<unknown>
 }) {
   const key = 'draft:' + p.id, okey = 'opts:' + p.id, menuId = 'menu-' + p.id, saved = read(okey)
-  let box!: HTMLTextAreaElement, act = '', hist = -1
+  let box!: HTMLTextAreaElement, frame!: HTMLDivElement, act = '', hist = -1
   const [text, setText] = createSignal(local.get(key)), [o, setO] = createSignal<Saved>({ ...saved, model: saved.model ?? p.initialModel ?? '' })
   const [err, setErr] = createSignal(''), [busy, setBusy] = createSignal(false), [up, setUp] = createSignal(0), [tall, setTall] = createSignal(false), [want, setWant] = createSignal<Permission | null>(null)
   const [list, setList] = createSignal<{ kind: '@' | '/'; from: number; q: string } | null>(null), [found, setFound] = createSignal<string[] | null>(null), [pick, setPick] = createSignal(0)
@@ -70,7 +70,7 @@ export function Composer(p: {
   p.handle?.({ insert(t, replace) { const v = replace ? t : (box.value.trim() ? box.value.trimEnd() + '\n\n' : '') + t; put(v, v.length) } })
   createEffect(on(text, () => { if (CSS.supports('field-sizing', 'content')) return; box.style.height = 'auto'; box.style.height = box.scrollHeight + 'px' }))
 
-  // ---- @ and / menus. They follow the caret inside a longer text, which no Zag machine covers.
+  // ---- @ and / menus. Zag's popover places and closes them. What they offer follows the caret inside a longer text, which no Zag machine covers.
   const locate = (v: string, at: number) => {
     const head = v.slice(0, at), f = head.match(/(?:^|\s)@([^\s@]*)$/), c = head.match(/^\/([a-z]*)$/i)
     setPick(0); setList(f && p.files ? { kind: '@', from: at - f[1]!.length - 1, q: f[1]! } : c ? { kind: '/', from: 0, q: c[1]! } : null)
@@ -89,6 +89,9 @@ export function Composer(p: {
     ...(p.compact ? [{ id: 'compact', label: 'Compact context', hint: 'Sends /compact to Claude', icon: 'fold' as const }] : []), ...(p.commands ?? []),
   ]
   const options = createMemo((): Option[] => { const l = list(); return !l ? [] : l.kind === '@' ? (found() ?? []).map((f) => ({ id: f, label: f.slice(f.lastIndexOf('/') + 1), hint: f.includes('/') ? f.slice(0, f.lastIndexOf('/')) : '', icon: 'file' })) : commands().filter((c) => (c.id + ' ' + c.label).toLowerCase().includes(l.q.toLowerCase())) })
+  const shown = createMemo(() => !!list() && (options().length > 0 || list()!.kind === '@'))
+  // Typing goes on in the text box, so the popover never takes the focus. `portalled` would only redirect Tab into it.
+  const listId = createUniqueId(), listService = useMachine(popover.machine, () => ({ id: listId, ids: { content: menuId }, open: shown(), autoFocus: false, restoreFocus: false, portalled: false, positioning: { placement: 'top' as const, gutter: 8, sameWidth: true, getAnchorElement: () => frame }, onOpenChange: (e: { open: boolean }) => { if (!e.open) setList(null) } })), pop = createMemo(() => popover.connect(listService, normalizeProps))
   const choose = (x: Option) => {
     const l = list()!, rest = text().slice(box.selectionStart), before = text().slice(0, l.from)
     setList(null)
@@ -131,7 +134,6 @@ export function Composer(p: {
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); return void setPick((pick() + (e.key === 'ArrowDown' ? 1 : n - 1)) % n) }
       if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); return choose(l[Math.min(pick(), n - 1)]!) }
     }
-    if (e.key === 'Escape' && list()) { e.preventDefault(); e.stopPropagation(); return void setList(null) }
     if (e.key === 'Tab' && e.shiftKey && !list()) { e.preventDefault(); return set({ mode: plan() ? 'default' : 'plan' }) }
     if (e.key === 'Enter' && ((!e.shiftKey && fine() && !tall()) || e.metaKey || e.ctrlKey)) { e.preventDefault(); return void send() }
     const h = p.history ?? [], at = box.selectionStart, recalled = hist >= 0 && text() === h[h.length - 1 - hist]
@@ -141,13 +143,13 @@ export function Composer(p: {
     }
   }
   const long = () => tall() || text().split('\n').length > 5
-  return <div class="compose"><div {...zone()} class={'composer' + (long() ? ' long' : '') + (drops().dragging ? ' drag' : '') + (plan() ? ' planning' : '')}>
-    <Show when={list() && (options().length > 0 || list()!.kind === '@')}><div class="pop" role="listbox" id={menuId} aria-label={list()!.kind === '@' ? 'Files' : 'Commands'}>
-      <For each={options()}>{(x, i) => <div id={menuId + i()} role="option" aria-selected={i() === pick()} ref={(e) => createEffect(() => { if (i() === pick()) e.scrollIntoView({ block: 'nearest' }) })} onMouseMove={() => setPick(i())} onMouseDown={(e) => { e.preventDefault(); choose(x) }}><Icon n={x.icon ?? 'cmd'} /><span class="opt">{x.label}</span><small class="path"><bdi>{x.hint}</bdi></small></div>}</For>
-      <Show when={!options().length}><p class="mut">{found() ? 'No matching files.' : 'Searching files…'}</p></Show></div></Show>
+  return <div class="compose"><div {...zone()} ref={frame} class={'composer' + (long() ? ' long' : '') + (drops().dragging ? ' drag' : '') + (plan() ? ' planning' : '')}>
+    <Show when={pop().open}><Portal><div {...pop().getPositionerProps()}><div {...pop().getContentProps()} class="pop suggest" role="listbox" aria-label={list()?.kind === '@' ? 'Files' : 'Commands'} onMouseDown={(e) => e.preventDefault()}>
+      <For each={options()}>{(x, i) => <div id={menuId + i()} role="option" aria-selected={i() === pick()} ref={(e) => createEffect(() => { if (i() === pick()) e.scrollIntoView({ block: 'nearest' }) })} onMouseMove={() => setPick(i())} onMouseDown={() => choose(x)}><Icon n={x.icon ?? 'cmd'} /><span class="opt">{x.label}</span><small class="path"><bdi>{x.hint}</bdi></small></div>}</For>
+      <Show when={!options().length}><p class="mut">{found() ? 'No matching files.' : 'Searching files…'}</p></Show></div></div></Portal></Show>
     <Show when={files().length || up()}><div class="thumbs"><For each={files()}>{(f) => <figure><img src={`/api/attachments/${f.id}`} alt={f.name} /><button aria-label={`Remove ${f.name}`} onClick={() => drop(f)}><Icon n="x" /></button></figure>}</For><Show when={up()}><figure class="loading" role="status">Uploading…</figure></Show></div></Show>
-    <textarea ref={box} class={tall() ? 'tall' : ''} rows={p.rows ?? 1} style={p.rows ? { 'min-height': `${p.rows * 1.55 + 0.5}em` } : undefined} aria-label="Message" placeholder={p.running ? 'Queue a follow-up' : plan() ? 'What should be planned?' : p.placeholder} value={text()} role="combobox" aria-expanded={!!list()} aria-controls={menuId} aria-autocomplete="list" aria-activedescendant={list() && options().length ? menuId + pick() : undefined}
-      onInput={(e) => { change(e.target.value); locate(e.target.value, e.target.selectionStart) }} onKeyDown={keys} onBlur={() => setList(null)} onPaste={(e) => { if ([...e.clipboardData?.files ?? []].some((x) => x.type.startsWith('image/'))) { e.preventDefault(); drops().setClipboardFiles(e.clipboardData) } }} />
+    <textarea ref={box} class={tall() ? 'tall' : ''} rows={p.rows ?? 1} style={p.rows ? { 'min-height': `${p.rows * 1.55 + 0.5}em` } : undefined} aria-label="Message" placeholder={p.running ? 'Queue a follow-up' : plan() ? 'What should be planned?' : p.placeholder} value={text()} role="combobox" aria-expanded={shown()} aria-controls={menuId} aria-autocomplete="list" aria-activedescendant={list() && options().length ? menuId + pick() : undefined}
+      onInput={(e) => { change(e.target.value); locate(e.target.value, e.target.selectionStart) }} onKeyDown={keys} onPaste={(e) => { if ([...e.clipboardData?.files ?? []].some((x) => x.type.startsWith('image/'))) { e.preventDefault(); drops().setClipboardFiles(e.clipboardData) } }} />
     <Err m={err() || p.blocked} /><Show when={text().length > LIMITS.prompt * 0.8}><small class={text().length > LIMITS.prompt ? 'err' : 'mut'}>{text().length.toLocaleString()} of {LIMITS.prompt.toLocaleString()} characters</small></Show>
     <Show when={long()}><button class="icon corner desk" aria-label={tall() ? 'Shrink editor' : 'Expand editor'} title={tall() ? 'Shrink editor' : 'Expand editor'} aria-pressed={tall()} onClick={() => { setTall(!tall()); box.focus() }}><Icon n={tall() ? 'fold' : 'expand'} /></button></Show>
     <input {...drops().getHiddenInputProps()} />

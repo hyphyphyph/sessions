@@ -44,6 +44,22 @@ test('Markdown cannot run code or load anything, and shows HTML as text', async 
   expect(await p.locator('.md input[type=checkbox]').evaluateAll((l) => l.map((x) => [(x as HTMLInputElement).checked, (x as HTMLInputElement).disabled]))).toEqual([[true, true], [false, true]]); await p.getByText('[image: far]').waitFor(); await p.context().close()
 })
 
+test('the @ and / lists stay beside the composer, leave the focus in the text and close like any popover', async () => {
+  const id = await w.admin.start(await w.target('snotrock'), '!say hello'); await w.admin.idle(id)
+  for (const [path, phone] of [['/s/' + id, false], ['/new', false], ['/s/' + id, true], ['/new', true]] as const) {
+    const p = await open(path); if (phone) await p.setViewportSize({ width: 390, height: 844 })
+    const box = p.getByRole('combobox', { name: 'Message' }), list = p.getByRole('listbox', { name: 'Commands' }), gone = () => list.waitFor({ state: 'detached' }), here = () => box.evaluate((e) => e === document.activeElement)
+    await box.click(); await box.pressSequentially('/'); await list.waitFor(); expect(await here()).toBe(true); expect(await box.getAttribute('aria-expanded')).toBe('true')
+    await until('beside the composer', async () => { const l = (await list.boundingBox())!, c = (await p.locator('.composer').boundingBox())!, v = p.viewportSize()!; return Math.abs(l.width - c.width) < 3 && (Math.abs(l.y + l.height + 8 - c.y) < 3 || Math.abs(c.y + c.height + 8 - l.y) < 3) && l.y >= 0 && l.y + l.height <= v.height })
+    await p.screenshot({ path: join(import.meta.dirname, `../test-results/70-suggest-${path === '/new' ? 'new' : 'thread'}${phone ? '-phone' : ''}.png`) })
+    await p.keyboard.press('Escape'); await gone(); expect(await here()).toBe(true); expect(await box.inputValue()).toBe('/')
+    await box.fill(''); await box.pressSequentially('/'); await list.waitFor(); await p.locator('header.top h1').click(); await gone(); expect(await box.inputValue()).toBe('/')
+    await box.fill(''); await box.pressSequentially('/'); await list.waitFor(); await list.getByRole('option', { name: /Mention a file/ }).click(); await p.getByRole('listbox', { name: 'Files' }).waitFor(); expect(await here()).toBe(true); expect(await box.inputValue()).toBe('@')
+    await box.pressSequentially('chan'); await p.getByRole('option', { name: /channel\.c/ }).click(); expect(await box.inputValue()).toBe('@src/channel.c '); expect(await here()).toBe(true); await p.getByRole('listbox').waitFor({ state: 'detached' })
+    await box.fill(''); await p.context().close()
+  }
+}, 40_000)
+
 test('menus, lists and dialogs work by keyboard and give focus back', async () => {
   const id = await w.admin.start(await w.target('snotrock'), '!say hello'); await w.admin.idle(id); const p = await open('/s/' + id), menu = p.getByRole('menu'), lit = () => p.locator('[data-highlighted]').innerText()
   const permit = p.getByRole('button', { name: /^Permissions/ }); await permit.focus(); await p.keyboard.press('Enter'); await menu.waitFor(); await until('current one marked', async () => (await lit()).startsWith('Ask'))
