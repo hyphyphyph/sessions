@@ -19,6 +19,8 @@ This starts a throwaway hub, sign-in page and two daemons with **simulated** pro
 3. `docker network create edge` if you do not have a shared proxy network yet. Attach your Caddy to it and add `deploy/Caddyfile.example`.
 4. `docker compose -f deploy/compose.yaml up -d --build`
 
+CI publishes the hub image for amd64 and arm64. To use it instead of building, set `HUB_IMAGE=ghcr.io/hyphyphyph/sessions:main` in `deploy/.env`, then run `docker compose -f deploy/compose.yaml pull hub` and step 4 without `--build`. While the package is private, `docker login ghcr.io` first with a token that has `read:packages`.
+
 Migrations run at start. Back up with `deploy/backup.sh`, restore with `deploy/restore.sh FILE --yes`. Upgrade by pulling, then repeating step 4.
 
 ## Add a machine

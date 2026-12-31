@@ -1,4 +1,5 @@
-FROM node:26-alpine AS build
+# The output is plain JavaScript, so it is built once and copied into each platform's image.
+FROM --platform=$BUILDPLATFORM node:26-alpine AS build
 WORKDIR /src
 RUN npm install -g pnpm@12.29.0
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
