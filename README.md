@@ -40,6 +40,8 @@ As the unprivileged user that should run the agents (Node 24+, npm, git, and the
 
 Enter the code from `enroll` under Machines, Add machine. An existing login directory can be reused with `--dir ~/.claude`. Codex works the same way with `--adapter codex`. Remove the daemon with `curl -fsSL https://YOUR_HOST/download/uninstall.sh | sh`. Logins and projects can be added or removed while the daemon runs; it picks up the change within a few seconds.
 
+The menu beside the message box sets what a session may do without asking: Ask, Allow edits or Allow everything. The last one runs every command as the daemon's user without a prompt. See [the trust model](docs/security.md).
+
 Access to a machine means shell access as that user. For people who do not trust each other, use a separate OS account or container per person, each with its own daemon.
 
 ## Writing a message

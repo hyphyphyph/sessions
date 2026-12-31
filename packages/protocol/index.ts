@@ -13,6 +13,9 @@ export const Effort = z.string().max(20).regex(/^[a-z]+$/)
 /** plan: the agent may read and propose, but not change anything until its plan is approved. */
 export const Mode = z.enum(['default', 'plan'])
 export type Mode = z.infer<typeof Mode>
+/** What a session may do without asking. edits: file edits in the project. all: everything. */
+export const Permission = z.enum(['ask', 'edits', 'all'])
+export type Permission = z.infer<typeof Permission>
 export const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'] as const
 export const Attachment = z.object({ id: Id, name: z.string().max(200), mime: z.enum(IMAGE_TYPES), size: z.number() })
 export type Attachment = z.infer<typeof Attachment>
@@ -70,6 +73,8 @@ export type DaemonEvent = z.infer<typeof DaemonEvent>
 export const Profile = z.object({
   id: Id, label: z.string().max(60), adapter: AdapterName, simulated: z.boolean(),
   status: z.enum(['ready', 'signed_out', 'missing_cli', 'error', 'checking']), version: z.string().max(100).nullish(), fix: z.string().max(500).nullish(), models: z.array(Model).max(60), efforts: z.array(Effort).max(10),
+  /** The login's default. Absent on daemons that predate session permissions. */
+  permission: Permission.optional(),
 })
 export type Profile = z.infer<typeof Profile>
 export const Checkout = z.object({ id: Id, projectId: Id, project: z.string().max(100), path: z.string().max(4096), branch: z.string().max(300).nullish(), worktree: z.boolean() })
@@ -95,10 +100,11 @@ export type Bundle = z.infer<typeof Bundle>
 export const Rpc = {
   'run.start': z.object({
     runId: Id, threadId: Id, generation: z.number(), checkoutId: Id, profileId: Id, model: Model.nullish(), nativeId: z.string().max(200).nullish(),
-    prompt: z.string().max(LIMITS.prompt + LIMITS.context + 5000), mode: Mode, effort: Effort.nullish(),
+    prompt: z.string().max(LIMITS.prompt + LIMITS.context + 5000), mode: Mode, effort: Effort.nullish(), permission: Permission.nullish(),
     images: z.array(z.object({ name: z.string().max(200), mime: z.enum(IMAGE_TYPES), data: z.string() })).max(LIMITS.images),
   }),
   'run.cancel': z.object({ runId: Id, generation: z.number() }),
+  'run.permission': z.object({ runId: Id, generation: z.number(), permission: Permission.nullable() }),
   'runs.status': z.object({ runIds: z.array(Id).max(1000) }),
   'approval.resolve': z.object({ runId: Id, generation: z.number(), approvalId: Id, decision: z.enum(['allow', 'deny']), message: z.string().max(4000).nullish(), answers: z.record(z.string(), z.string().max(4000)).nullish() }),
   'files.search': z.object({ checkoutId: Id, query: z.string().max(200) }),
@@ -115,6 +121,7 @@ export type RpcParams<K extends RpcName> = z.infer<(typeof Rpc)[K]>
 export type RpcResult = {
   'run.start': { accepted: true }
   'run.cancel': { ok: true }
+  'run.permission': { ok: true }
   'runs.status': Record<string, 'running' | 'missing' | RunOutcome>
   'approval.resolve': { ok: true }
   'files.search': { files: string[] }
@@ -145,7 +152,7 @@ export type ToDaemon = z.infer<typeof ToDaemon>
 export type RunStatus = 'dispatching' | 'running' | 'unknown' | 'rejected' | 'quarantined' | RunOutcome
 export type ThreadSummary = {
   id: string; title: string; project: string; projectId: string; pinned: boolean; archived: boolean; updatedAt: number
-  target: Target; label: TargetLabel; path: string; branch: string | null
+  target: Target; label: TargetLabel; path: string; branch: string | null; permission: Permission | null
   run: { id: string; status: RunStatus; startedAt: number } | null; waiting: boolean; lastStatus: RunStatus | null; contextPending: boolean; seq: number
   queued: { text: string; attachments: Attachment[]; paused: string | null } | null
 }

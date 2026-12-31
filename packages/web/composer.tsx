@@ -1,5 +1,5 @@
 import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
-import { IMAGE_TYPES, LIMITS, type Attachment, type Mode, type Profile, type ThreadSummary } from '../protocol/index.ts'
+import { IMAGE_TYPES, LIMITS, type Attachment, type Mode, type Permission, type Profile, type ThreadSummary } from '../protocol/index.ts'
 import { actionId, api, local, upload } from './api.ts'
 import { cap, Err, Icon, Sheet } from './ui.tsx'
 
@@ -13,7 +13,7 @@ const narrow = () => matchMedia('(max-width:760px)').matches
 
 export function Composer(p: {
   id: string; ref?: Ref<ComposerHandle>; placeholder: string; profile?: Profile; initialModel?: string | null; target: ReactNode; files: { machineId: string; checkoutId: string } | null
-  ready: boolean; running?: boolean; blocked?: string; history?: string[]; commands?: Option[]; compact?: boolean; rows?: number; onSend: (m: Payload) => Promise<unknown>; onStop?: () => Promise<unknown>
+  ready: boolean; running?: boolean; blocked?: string; history?: string[]; commands?: Option[]; compact?: boolean; rows?: number; permission?: Permission | null; onPermission: (p: Permission) => unknown; onSend: (m: Payload) => Promise<unknown>; onStop?: () => Promise<unknown>
 }) {
   const key = 'draft:' + p.id, okey = 'opts:' + p.id, box = useRef<HTMLTextAreaElement>(null), picker = useRef<HTMLInputElement>(null)
   const [text, setText] = useState(() => local.get(key)), [o, setO] = useState<Saved>(() => { const s = read(okey); return { ...s, model: s.model ?? p.initialModel ?? '' } })
@@ -21,6 +21,11 @@ export function Composer(p: {
   const [menu, setMenu] = useState<{ kind: '@' | '/'; from: number; q: string } | null>(null), [found, setFound] = useState<string[] | null>(null), [pick, setPick] = useState(0)
   const act = useRef(''), hist = useRef(-1), files = o.files ?? [], models = p.profile?.models ?? [], efforts = p.profile?.efforts ?? [], plan = o.mode === 'plan'
   const model = models.includes(o.model ?? '') ? o.model! : '', effort = efforts.includes(o.effort ?? '') ? o.effort! : ''
+  const permission = p.permission ?? p.profile?.permission ?? 'ask'
+  const permit = async (v: Permission) => {
+    setErr('')
+    try { await p.onPermission(v) } catch (e: any) { setErr(e.message) }
+  }
   const change = (v: string) => { setText(v); local.set(key, v); act.current = '' }
   const set = (n: Saved) => { act.current = ''; setO((x) => { const y = { ...x, ...n }; local.set(okey, JSON.stringify(y)); return y }) }
   const [caret, setCaret] = useState<{ at: number } | null>(null)
@@ -118,6 +123,7 @@ export function Composer(p: {
       <input ref={picker} type="file" hidden multiple accept={IMAGE_TYPES.join(',')} onChange={(e) => { void attach(e.target.files ?? []); e.target.value = '' }} />
       <button className="icon" aria-label="Attach image" title="Attach image" onClick={() => picker.current?.click()}><Icon n="image" /></button>
       <button className={'plan-btn' + (plan ? ' on' : '')} aria-label="Plan" aria-pressed={plan} title="Plan first (Shift+Tab)" onClick={() => set({ mode: plan ? 'default' : 'plan' })}><Icon n="list" />{plan && <span>Plan</span>}</button>
+      {p.profile?.permission && <select className={'permit' + (permission === 'all' ? ' all' : '')} aria-label="Permissions" title="What this session may do without asking" value={permission} onChange={(e) => void permit(e.target.value as Permission)}><option value="ask">Ask</option><option value="edits">Allow edits</option><option value="all">Allow everything</option></select>}
       {models.length + efforts.length > 0 && <button ref={tuner} className="tuner" aria-expanded={sheet} aria-label={`Model and effort: ${model || 'default model'}, ${effort || 'default'} effort`} title="Model and effort" onClick={() => setSheet(!sheet)}><span className="clip">{model || 'Default model'}{effort ? ` · ${cap(effort)}` : ''}</span></button>}
       {(tall || text.split('\n').length > 5) && <button className="icon desk" aria-label={tall ? 'Shrink editor' : 'Expand editor'} title={tall ? 'Shrink editor' : 'Expand editor'} aria-pressed={tall} onClick={() => { setTall(!tall); box.current?.focus() }}><Icon n={tall ? 'fold' : 'expand'} /></button>}
       <span className="push row" style={{ gap: 6 }}>{p.running && p.onStop && <button className="act line" aria-label="Stop" title="Stop" onClick={() => { setErr(''); p.onStop!().catch((e) => setErr(e.message)) }}><Icon n="stop" /></button>}

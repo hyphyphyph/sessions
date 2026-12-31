@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import './style.css'
-import type { MachineView, Target, ThreadEvent, ThreadSummary } from '../protocol/index.ts'
+import type { MachineView, Permission, Target, ThreadEvent, ThreadSummary } from '../protocol/index.ts'
 import { ago, api, local, useHub, type State } from './api.ts'
 import { canNotify, mod, notifying, Palette, setNotify, Shortcuts, useNotices, type Action } from './palette.tsx'
 import { cap, Err, Icon, Sheet } from './ui.tsx'
@@ -110,7 +110,7 @@ function ThreadComposer({ ref, t, m, events, ready, linked, onMove, onDiff }: { 
   const p = m?.inventory?.profiles.find((x) => x.id === t.target.profileId), history = useMemo(() => events.flatMap((e) => e.body.type === 'user_message' && e.body.text ? [e.body.text] : []), [events])
   const commands = useMemo(() => [{ id: 'changes', label: 'Show changes', icon: 'diff' as const, run: onDiff }, { id: 'continue', label: 'Continue on…', hint: 'Another login or machine', icon: 'swap' as const, run: onMove }, { id: 'export', label: 'Export as Markdown', icon: 'down' as const, run: () => { location.href = `/api/threads/${t.id}/export` } }], [t.id, onMove, onDiff])
   return <Composer id={t.id} ref={ref} placeholder={`Message ${cap(t.label.adapter)}`} profile={p} initialModel={t.target.model} files={t.target} ready={ready} running={!!t.run} history={history} commands={commands} compact={t.label.adapter === 'claude' && !t.run && history.length > 0}
-    blocked={p && p.status !== 'ready' && p.status !== 'checking' ? `${p.label} is not ready. ${p.fix ?? ''}` : ''} onSend={(b) => t.run ? api('PUT', `/api/threads/${t.id}/queue`, b) : api('POST', `/api/threads/${t.id}/messages`, b)}
+    blocked={p && p.status !== 'ready' && p.status !== 'checking' ? `${p.label} is not ready. ${p.fix ?? ''}` : ''} permission={t.permission} onPermission={(permission) => api('PUT', `/api/threads/${t.id}/permission`, { permission })} onSend={(b) => t.run ? api('PUT', `/api/threads/${t.id}/queue`, b) : api('POST', `/api/threads/${t.id}/messages`, b)}
     onStop={async () => { const r = await api('POST', `/api/threads/${t.id}/stop`, {}); if (!r.stopped) throw new Error('The machine is offline. The stop request will be delivered when it returns.') }}
     target={<button className="target" onClick={onMove} title={t.path} aria-label={`Destination: ${cap(t.label.adapter)}, ${t.label.profile}, ${t.label.machine}. Change`}><span className={'dot ' + (!linked ? '' : m?.online ? 'on' : 'bad')} /><span className="clip">{cap(t.label.adapter)} · {t.label.profile} · {t.label.machine}</span><Icon n="chevd" /></button>} />
 }
@@ -122,12 +122,14 @@ function NewSession({ s, ms, linked, head, onCreated }: { s: State; ms: MachineV
   const [cid, setCid] = useState(last('any').checkoutId ?? ''), c = cs.find((x) => x.id === cid) ?? cs[0]
   const [pid, setPid] = useState(''), remembered = last(c?.projectId ?? ''), p = ps.find((x) => x.id === pid) ?? ps.find((x) => x.id === remembered.profileId && x.status === 'ready') ?? ps.find((x) => x.status === 'ready') ?? ps[0]
   const ready = linked && m.online && !!c && p?.status === 'ready'
+  // Never remembered, and dropped when another machine or login is chosen.
+  const at = m.id + ':' + p?.id, [chosen, setChosen] = useState<{ at: string; permission: Permission } | null>(null), permission = chosen?.at === at ? chosen.permission : null
   return <><header className="top row">{head}<h1 style={{ fontSize: 14 }}>New session</h1></header><div className="scroll"><div className="content stack" style={{ maxWidth: 760 }}>
     <label className="f">Machine<select value={m.id} onChange={(e) => { setMid(e.target.value); setPid('') }}>{ms.map((x) => <option key={x.id} value={x.id}>{x.name}{x.online ? '' : ' · offline'}</option>)}</select></label>
     <label className="f">Project<select value={c?.id ?? ''} onChange={(e) => { setCid(e.target.value) }}>{cs.map((x) => <option key={x.id} value={x.id}>{x.project}{x.branch ? ` · ${x.branch}` : ''}{x.worktree ? ' · worktree' : ''} · {x.path}</option>)}</select></label>
     <label className="f">Login<select value={p?.id ?? ''} onChange={(e) => { setPid(e.target.value) }}>{ps.map((x) => <option key={x.id} value={x.id}>{profileText(x)}</option>)}</select></label>
     <Composer key={(c?.projectId ?? '') + (p?.id ?? '')} id="new" rows={3} placeholder="What should be done?" profile={p} initialModel={remembered.model} files={c ? { machineId: m.id, checkoutId: c.id } : null} ready={ready} target={<small className="path" title={c?.path}><bdi>{c ? `${m.name}:${c.path}` : ''}</bdi></small>}
-      onSend={async (b) => { const target: Target = { machineId: m.id, checkoutId: c!.id, profileId: p!.id, model: b.model }; const r = await api('POST', '/api/threads', { ...b, target }); local.set('target:any', JSON.stringify(target)); local.set('target:' + c!.projectId, JSON.stringify(target)); void onCreated(r.id) }} />
+      permission={permission} onPermission={(permission) => setChosen({ at, permission })} onSend={async (b) => { const target: Target = { machineId: m.id, checkoutId: c!.id, profileId: p!.id, model: b.model }; const r = await api('POST', '/api/threads', { ...b, target, permission }); local.set('target:any', JSON.stringify(target)); local.set('target:' + c!.projectId, JSON.stringify(target)); void onCreated(r.id) }} />
     <Err m={!m.online ? `${m.name} is offline.` : !cs.length ? `No project is registered on ${m.name}. There, run: sessions project add <path>` : !ps.length ? `No login is configured on ${m.name}. There, run: sessions profile add <id> --adapter claude` : p?.fix ?? ''} />
   </div></div></>
 }

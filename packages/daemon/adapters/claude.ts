@@ -46,7 +46,9 @@ export const claude: Adapter = {
     return { status: 'ready', version, models: MODELS, efforts: EFFORTS }
   },
   start(c: RunContext): Running {
-    let cancelled = false, end = () => {}
+    let cancelled = false, end = () => {}, planning = c.mode === 'plan' || (!c.permission() && c.profile.permission === 'plan')
+    // "all" stays in Claude's asking mode and is answered by the daemon, so it can be withdrawn at once and questions still arrive.
+    const claudeMode = () => { const p = c.permission(); return p === 'edits' || (!p && c.profile.permission === 'acceptEdits') ? 'acceptEdits' as const : 'default' as const }
     const closed = new Promise<void>((r) => { end = r })
     const input = async function* (): AsyncGenerator<SDKUserMessage> { yield { type: 'user', message: { role: 'user', content: c.images.length ? [...c.images.map((i) => ({ type: 'image' as const, source: { type: 'base64' as const, media_type: i.mime, data: i.data } })), ...(c.prompt ? [{ type: 'text' as const, text: c.prompt }] : [])] : c.prompt }, parent_tool_use_id: null }; await closed }
     let q: Query | undefined
@@ -61,7 +63,7 @@ export const claude: Adapter = {
         prompt: input(),
         options: {
           cwd: c.cwd, env: c.env, pathToClaudeCodeExecutable: c.profile.command, model: c.model ?? undefined, resume: c.nativeId ?? undefined,
-          settingSources: ['project'], effort: (c.effort as 'low' | null) ?? undefined, permissionMode: c.mode === 'plan' ? 'plan' : (c.profile.permission as 'default') ?? 'default', includePartialMessages: true, disallowedTools: DISALLOWED,
+          settingSources: ['project'], effort: (c.effort as 'low' | null) ?? undefined, permissionMode: planning ? 'plan' : claudeMode(), includePartialMessages: true, disallowedTools: DISALLOWED,
           systemPrompt: { type: 'preset', preset: 'claude_code' },
           spawnClaudeCodeProcess: (o) => spawn(o.command, o.args, { cwd: o.cwd, env: o.env as Record<string, string>, stdio: ['pipe', 'pipe', 'ignore'], signal: o.signal }) as any,
           canUseTool: async (tool, i, o) => {
@@ -71,7 +73,9 @@ export const claude: Adapter = {
               return a.decision === 'allow' ? { behavior: 'allow', updatedInput: { ...i, answers: a.answers ?? {} } } : { behavior: 'deny', message: a.message || 'The user skipped these questions. Use your best judgment or ask in plain text.' }
             }
             const plan = tool === 'ExitPlanMode' && typeof i.plan === 'string'
-            const a = await c.ask({ tool: plan ? 'Plan' : tool, command: clean(plan ? String(i.plan) : describe(tool, i)), reason: o.decisionReason && clean(o.decisionReason), item: o.toolUseID, canReply: true })
+            const a = await c.ask({ tool: plan ? 'Plan' : tool, command: clean(plan ? String(i.plan) : describe(tool, i)), reason: o.decisionReason && clean(o.decisionReason), item: o.toolUseID, canReply: true, auto: !plan && tool !== 'ExitPlanMode' && !planning })
+            if (a.decision === 'allow' && tool === 'EnterPlanMode') planning = true
+            if (a.decision === 'allow' && tool === 'ExitPlanMode') { planning = false; return { behavior: 'allow', updatedInput: i, updatedPermissions: [{ type: 'setMode', mode: claudeMode(), destination: 'session' }] } }
             return a.decision === 'allow' ? { behavior: 'allow', updatedInput: i } : { behavior: 'deny', message: 'The user denied this action.' + (a.message ? ` They said: ${a.message}` : ' Do not retry it; explain or ask how to continue.') }
           },
         },
@@ -121,6 +125,6 @@ export const claude: Adapter = {
       } catch (e: any) { if (!result) result = cancelled ? { status: 'cancelled', nativeId } : { status: 'failed', nativeId, error: clean(e.message).slice(0, 2000) } } finally { end() }
       return result ?? { status: cancelled ? 'cancelled' : 'failed', nativeId, error: cancelled ? undefined : 'Claude exited before finishing the turn.' }
     })()
-    return { done, cancel() { cancelled = true; if (!q) return end(); q.interrupt().catch(() => {}); setTimeout(() => { end(); q!.close() }, 4000).unref() } }
+    return { done, async permissionChanged() { if (q && !planning && !cancelled) await q.setPermissionMode(claudeMode()) }, cancel() { cancelled = true; if (!q) return end(); q.interrupt().catch(() => {}); setTimeout(() => { end(); q!.close() }, 4000).unref() } }
   },
 }

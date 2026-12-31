@@ -8,7 +8,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { extname, join, normalize } from 'node:path'
 import { randomInt } from 'node:crypto'
 import { z } from 'zod'
-import { Effort, FromBrowser, Id, IMAGE_TYPES, Mode, LIMITS, Model, Target } from '../protocol/index.ts'
+import { Effort, FromBrowser, Id, IMAGE_TYPES, Mode, LIMITS, Model, Permission, Target } from '../protocol/index.ts'
 import type { Config } from './config.ts'
 import { Db } from './db.ts'
 import { Auth, type Env } from './auth.ts'
@@ -89,8 +89,8 @@ export async function startHub(cfg: Config) {
     return c.json({ me: { id: u.id, name: u.name ?? u.email ?? 'You', email: u.email, isAdmin: u.isAdmin, csrf: u.csrf }, contact: cfg.ADMIN_CONTACT, threads: await svc.threads(u.id, (c.req.query('q') ?? '').slice(0, 200)), machines: await svc.machines(u) })
   })
   api.post('/threads', async (c) => {
-    const b = await body(c, z.object({ target: Target }).and(Message))
-    return c.json({ id: await svc.create(c.get('user'), b.target, b) })
+    const b = await body(c, z.object({ target: Target, permission: Permission.nullish() }).and(Message))
+    return c.json({ id: await svc.create(c.get('user'), b.target, b, b.permission) })
   })
   api.patch('/threads/:id', async (c) => {
     const b = await body(c, z.object({ title: z.string().trim().min(1).max(120).optional(), pinned: z.boolean().optional(), archived: z.boolean().optional() }))
@@ -109,6 +109,7 @@ export async function startHub(cfg: Config) {
     await svc.message(c.get('user'), uuid(c), b)
     return c.json({ ok: true })
   })
+  api.put('/threads/:id/permission', async (c) => { await svc.setPermission(c.get('user'), uuid(c), (await body(c, z.object({ permission: Permission }))).permission); return c.json({ ok: true }) })
   api.put('/threads/:id/queue', async (c) => { await svc.queue(c.get('user'), uuid(c), await body(c, Message)); return c.json({ ok: true }) })
   api.delete('/threads/:id/queue', async (c) => { await svc.unqueue(c.get('user'), uuid(c)); return c.json({ ok: true }) })
   api.post('/threads/:id/queue/send', async (c) => { await svc.sendQueued(c.get('user'), uuid(c)); return c.json({ ok: true }) })
