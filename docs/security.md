@@ -23,6 +23,7 @@ Disabling a person at the provider blocks new sign-ins. Also revoke their direct
 - Claude runs in its default permission mode, Codex as `untrusted` with a `workspace-write` sandbox. `--permission` can change this per login, locally on the machine.
 - Each session can be set to Ask, Allow edits (file edits in the project) or Allow everything. Allow everything runs every command as the daemon's OS user without asking, and for Codex without a sandbox. Anyone who controls the account or the hub can choose it, and nothing on the machine prevents that. New sessions start from the login's default, normally Ask. Questions, plans and Claude deny rules still apply. Changes are audited, take effect during a running turn, and do not follow a session to another login or machine.
 - When a turn ends, processes it started are terminated, found by an inherited `SESSIONS_RUN_ID`. A process that deliberately clears its environment escapes this.
+- Images an agent shows are copied to the hub without a separate approval, readable only by the session's owner. By path, the daemon reads only regular image files, checked by content, inside the project or the temporary folder, also after symlinks. Remote images are never loaded. Redaction does not apply to what a picture shows.
 - Redaction of credentials in output is pattern-based and best effort.
 
 ## Updates

@@ -1,8 +1,8 @@
-import type { EventBody, FileDiff, ThreadEvent } from '../protocol/index.ts'
+import type { Attachment, EventBody, FileDiff, ThreadEvent } from '../protocol/index.ts'
 type Of<T extends EventBody['type']> = Extract<EventBody, { type: T }>
-export type Tool = { k: 'tool'; id: string; name: string; summary: string; waiting: boolean; approved?: boolean; said?: string | null; done?: Of<'tool_finished'> }
+export type Tool = { k: 'tool'; id: string; name: string; summary: string; waiting: boolean; approved?: boolean; said?: string | null; images?: Attachment[]; done?: Of<'tool_finished'> }
 export type Ask = { k: 'ask'; id: string; b: Of<'approval_requested'>; decision?: string; reply?: string | null; tool?: Tool }
-export type Item = { k: 'text'; id: string; text: string } | Tool | Ask | { k: 'notice'; id: string; b: Of<'notice'> }
+export type Item = { k: 'text'; id: string; text: string; images?: Record<string, Attachment> } | Tool | Ask | { k: 'notice'; id: string; b: Of<'notice'> }
 export type Turn = { id: string; rev: number; seq: number; at: number; user?: Of<'user_message'>; items: Item[]; plan?: Of<'plan'>; end?: Of<'run_finished'>; endAt?: number; boundary?: Of<'boundary'>; model?: string | null }
 
 /** Folds the event log into turns. `rev` is the last event that touched a turn, so unchanged turns never re-render. */
@@ -20,6 +20,7 @@ export function turns(events: ThreadEvent[]): Turn[] {
     else if (b.type === 'run_started') t.model = b.model
     else if (b.type === 'tool_started') { if (!by.has(r + 'x' + b.item)) add(r + 'x' + b.item, { k: 'tool', id: e.id, name: b.name, summary: b.summary, waiting: false }) }
     else if (b.type === 'tool_finished') { const x = by.get(r + 'x' + b.item)?.item; if (x?.k === 'tool') x.done = b }
+    else if (b.type === 'image') { const x = by.get(r + (b.src ? 't' : 'x') + b.item)?.item; if (x?.k === 'text') (x.images ??= {})[b.src!] = b.file; else if (x?.k === 'tool') (x.images ??= []).push(b.file) }
     else if (b.type === 'approval_requested') { const x = by.get(r + 'x' + b.item)?.item; if (x?.k === 'tool') x.waiting = true; add('a' + b.approvalId, { k: 'ask', id: e.id, b, tool: x?.k === 'tool' ? x : undefined }) }
     else if (b.type === 'approval_resolved') { const x = by.get('a' + b.approvalId)?.item; if (x?.k === 'ask') { x.decision = b.decision; x.reply = b.reply; if (x.tool) { x.tool.waiting = false; x.tool.approved = b.decision === 'allow'; x.tool.said = b.decision === 'deny' ? b.reply : null } } }
     else if (b.type === 'plan') t.plan = b

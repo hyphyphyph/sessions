@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { Adapter, Outcome, RunContext, Running } from './types.ts'
 
-/** Obeys "!" lines in the user's message: !say, !sleep, !write, !run, !limit, !env. Anything else is echoed. Commands really run after approval. */
+/** Obeys "!" lines in the user's message: !say, !sleep, !write, !run, !shot, !limit, !env. Anything else is echoed. Commands really run after approval. */
 export const simulated: Adapter = {
   async check(p) {
     if (existsSync(join(p.configDir, 'signed-out'))) return { status: 'signed_out', version: 'simulated', fix: `Run: sessions login ${p.id}`, models: ['sim-small', 'sim-large'], efforts: ['low', 'high'] }
@@ -37,6 +37,7 @@ export const simulated: Adapter = {
         else if (op === 'ask') { const [question, ...options] = arg.split('|'), a = await c.ask({ tool: 'Question', command: question!, questions: [{ question: question!, header: 'Choice', multiSelect: false, options: options.map((label) => ({ label, description: `Use ${label}` })) }] }); say(a.decision === 'allow' ? `You chose ${a.answers?.[question!]}.` : 'Skipped.') }
         else if (op === 'md') c.text('md' + n++, arg.replaceAll('\\n', '\n'))
         else if (op === 'read') { c.emit({ type: 'tool_started', item, name: 'Read', summary: arg }); c.emit({ type: 'tool_finished', item, status: 'completed', output: '1\tcontents' }) }
+        else if (op === 'shot') { c.emit({ type: 'tool_started', item, name: 'Screenshot', summary: arg }); c.image(item, { data: readFileSync(join(c.cwd, arg)).toString('base64') }); c.emit({ type: 'tool_finished', item, status: 'completed', output: '[image]' }) }
         else if (op === 'limit') { c.emit({ type: 'notice', level: 'error', code: 'limit', message: `${c.profile.label} has reached its usage limit.`, recovery: 'Continue on another login, or wait for the reset.', resetsAt: Date.now() + 3600_000 }); return { status: 'failed', error: 'Usage limit reached.', nativeId } }
         else if (op === 'write') {
           const [path, ...rest] = arg.split(' '), body = rest.join(' ').replaceAll('\\n', '\n') + '\n', old = existsSync(join(c.cwd, path!)) ? readFileSync(join(c.cwd, path!), 'utf8') : ''

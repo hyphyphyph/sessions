@@ -34,7 +34,7 @@ export class Link {
       const p = ToDaemon.safeParse(JSON.parse(raw.toString()))
       if (!p.success) return ws.close(4400)
       const m = p.data
-      if (m.t === 'welcome') { console.log('connected to', this.hub); this.ready = true; this.sent = 0; this.inFlight = false; this.delay = 500; this.pump(); this.onBuild(m.build) }
+      if (m.t === 'welcome') { console.log('connected to', this.hub); this.ready = true; this.r.images = !!m.images; this.sent = 0; this.inFlight = false; this.delay = 500; this.pump(); this.onBuild(m.build) }
       else if (m.t === 'ack') { this.r.store.ack(m.upTo); this.sent = m.upTo; this.inFlight = false; this.pump() }
       else {
         const reply = (x: { ok: true; data: unknown } | { ok: false; error: string }) => {

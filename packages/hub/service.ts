@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { WebSocket } from 'ws'
-import { LIMITS, type Attachment, type Mode, type Permission, type Profile } from '../protocol/index.ts'
+import { imageType, LIMITS, type Attachment, type Mode, type Permission, type Profile } from '../protocol/index.ts'
 import type { DaemonEvent, EventBody, HandoffPreview, Inspection, Inventory, MachineView, RunOutcome, Target, TargetLabel, ThreadEvent, ThreadSummary, ToBrowser } from '../protocol/index.ts'
 import type { Config } from './config.ts'
 import type { Db, Q } from './db.ts'
@@ -123,12 +123,19 @@ export class Service {
         const r = t && await this.db.one('select * from runs where id=$1 and thread_id=$2 and machine_id=$3 and generation=$4', [e.runId, e.threadId, machineId, e.generation], q)
         // Fence: only the run that owns the current generation may write, and never after it was closed.
         if (!t || !r || t.generation !== e.generation || !['dispatching', 'running', 'unknown'].includes(r.status)) continue
-        const saved = await this.append(q, e.threadId, e.runId, e.body, e.id, e.at)
+        let body: EventBody, data: Buffer | undefined
+        if (e.body.type === 'image') {
+          const { data: raw, name, ...rest } = e.body; data = Buffer.from(raw, 'base64')
+          const mime = imageType(data); if (!mime) continue
+          body = { ...rest, file: { id: randomUUID(), name: name.replace(/[^\w. -]/g, '_').slice(0, 120) || 'image', mime, size: data.length } }
+        } else body = e.body
+        const saved = await this.append(q, e.threadId, e.runId, body, e.id, e.at)
         if (!saved) continue
+        if (body.type === 'image') await q.query('insert into attachments(id,owner,thread_id,name,mime,size,data) values ($1,$2,$3,$4,$5,$6,$7)', [body.file.id, t.owner, t.id, body.file.name, body.file.mime, body.file.size, data])
         const out: Out = byThread.get(t.id) ?? { owner: t.owner, events: [], state: false }
         byThread.set(t.id, out); out.events.push(saved)
         const b = e.body
-        if (b.type === 'text') continue
+        if (b.type === 'text' || b.type === 'image') continue
         if (b.type === 'run_started') {
           await q.query(`update runs set status='running' where id=$1`, [r.id])
           if (b.nativeId) await q.query('update segments set native_id=$2, pending_context=null where id=$1', [r.segment_id, b.nativeId])
