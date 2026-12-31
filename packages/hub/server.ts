@@ -8,7 +8,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { extname, join, normalize } from 'node:path'
 import { createHash, randomInt } from 'node:crypto'
 import { z } from 'zod'
-import { Effort, FolderPath, FromBrowser, Id, imageType, Mode, LIMITS, Model, Permission, ProjectName, Target } from '../protocol/index.ts'
+import { BranchDelete, Effort, FolderPath, FromBrowser, Id, imageType, Mode, LIMITS, Model, Permission, ProjectName, Target } from '../protocol/index.ts'
 import type { Config } from './config.ts'
 import { Db } from './db.ts'
 import { Auth, type Env } from './auth.ts'
@@ -94,6 +94,9 @@ export async function startHub(cfg: Config) {
     return c.json({ ok: true })
   })
   api.delete('/projects/:id', async (c) => { await svc.removeProject(c.get('user'), uuid(c)); return c.json({ ok: true }) })
+  // Asking the remote changes the clone, so listing is not a GET.
+  api.post('/projects/:id/branches', async (c) => c.json(await svc.branches(c.get('user'), uuid(c), (await body(c, z.object({ fetch: z.boolean() }))).fetch)))
+  api.post('/projects/:id/branches/delete', async (c) => c.json(await svc.deleteBranch(c.get('user'), uuid(c), await body(c, BranchDelete))))
   api.patch('/threads/:id', async (c) => {
     const b = await body(c, z.object({ title: z.string().trim().min(1).max(120).optional(), pinned: z.boolean().optional(), archived: z.boolean().optional() }))
     const t = await svc.thread(c.get('user').id, uuid(c))

@@ -268,6 +268,23 @@ export class Service {
     this.poke(user.id)
   }
 
+  private async repo(user: User, id: string) {
+    const p = await this.project(user.id, id), { inv } = await this.folder(user.id, p.machineId, p.checkoutId)
+    if (!this.links.online(p.machineId)) return fail(409, 'The machine is offline.')
+    if (!inv?.branches) return fail(409, 'Update the daemon on this machine to see branches.')
+    return p
+  }
+  async branches(user: User, id: string, fetch: boolean) {
+    const p = await this.repo(user, id), r = await this.remote(this.links.call(p.machineId, 'branches.list', { checkoutId: p.checkoutId, fetch }, 120_000))
+    await this.repo(user, id) // access can be removed while the machine is answering
+    return r
+  }
+  async deleteBranch(user: User, id: string, b: { name: string; local: string | null; remote: string | null; force: boolean }) {
+    const p = await this.repo(user, id), r = await this.remote(this.links.call(p.machineId, 'branches.delete', { checkoutId: p.checkoutId, ...b }, 120_000))
+    await this.audit(user.id, 'branch.deleted', id, { ...b, error: r.error })
+    return r
+  }
+
   // ---------- sending ----------
   private async resolveTarget(user: string, target: Target, needReady = true, q?: Q, effort?: string | null) {
     const m = await this.db.one('select m.* from machines m join machine_access a on a.machine_id=m.id where a.user_id=$1 and m.id=$2 and m.revoked_at is null', [user, target.machineId], q)
