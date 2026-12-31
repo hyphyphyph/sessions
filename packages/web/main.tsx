@@ -11,6 +11,7 @@ import { ago, api, auth, connectHub, hub, linked, local, log, refresh, removed, 
 import { Composer, Destination, Queued, type ComposerHandle, type Option, type Payload } from './composer.tsx'
 import { canNotify, mod, notifying, Palette, setNotify, Shortcuts, watchNotices, type Action } from './palette.tsx'
 import { Branches } from './branches.tsx'
+import { accounts, fullest, tightest, UsageSheet } from './usage.tsx'
 import { DiffSheet, Enroll, Machines, MoveSheet, ProjectSheet, tilde } from './sheets.tsx'
 import { RunStatus, seenKey, Transcript } from './thread.tsx'
 import { cap, Check, Err, Icon, Select, Sheet, sheetOpen, UpdateNote, type Choice } from './ui.tsx'
@@ -19,7 +20,7 @@ const themes = ['system', 'light', 'dark'] as const
 const applyTheme = (t: string) => { if (t && t !== 'system') document.documentElement.dataset.theme = t; else delete document.documentElement.dataset.theme }
 applyTheme(local.get('theme'))
 
-const [sheet, setSheet] = createSignal<'' | 'machines' | 'enroll' | 'move' | 'diff' | 'thread' | 'user' | 'find' | 'keys'>(''), [edited, setEdited] = createSignal(''), [drawer, setDrawer] = createSignal(false), [folded, setFolded] = createSignal(local.get('folded') === '1')
+const [sheet, setSheet] = createSignal<'' | 'machines' | 'usage' | 'enroll' | 'move' | 'diff' | 'thread' | 'user' | 'find' | 'keys'>(''), [edited, setEdited] = createSignal(''), [drawer, setDrawer] = createSignal(false), [folded, setFolded] = createSignal(local.get('folded') === '1')
 const close = () => setSheet('')
 const ID = /^[0-9a-f-]{36}$/, threads = () => hub.state?.threads ?? [], projects = () => hub.state?.projects ?? []
 /** The open thread's id, and the thread itself unless it is gone or not ours. */
@@ -58,13 +59,14 @@ function Main(p: { s: State; t?: ThreadSummary; children: JSX.Element }) {
     ...projects().map((x) => ({ id: 'in:' + x.id, label: `New session in ${x.name}`, icon: 'plus' as const, quiet: true, run: () => go('/p/' + x.id) })),
     ...projects().map((x) => ({ id: 'br:' + x.id, label: `Branches of ${x.name}`, icon: 'branch' as const, quiet: true, run: () => go(`/p/${x.id}/branches`) })),
     ...(p.t ? [{ id: 'move', label: 'Continue on another login or machine', icon: 'swap' as const, run: () => setSheet('move') }, { id: 'diff', label: 'Show changes', icon: 'diff' as const, run: () => setSheet('diff') }, { id: 'opts', label: 'Session options', icon: 'more' as const, run: () => setSheet('thread') }] : []),
-    { id: 'machines', label: 'Machines', icon: 'host', run: () => setSheet('machines') }, { id: 'user', label: 'Settings', icon: 'tune', run: () => setSheet('user') }, { id: 'keys', label: 'Keyboard shortcuts', icon: 'cmd', run: () => setSheet('keys') },
+    { id: 'usage', label: 'Usage', icon: 'gauge', run: () => setSheet('usage') }, { id: 'machines', label: 'Machines', icon: 'host', run: () => setSheet('machines') }, { id: 'user', label: 'Settings', icon: 'tune', run: () => setSheet('user') }, { id: 'keys', label: 'Keyboard shortcuts', icon: 'cmd', run: () => setSheet('keys') },
   ]
   return <div class={'app' + (drawer() ? ' drawer' : '') + (folded() ? ' folded' : '')}>
     <Sidebar s={p.s} many={usable().length > 1} />
     <section class="main">{p.children}</section>
     <Switch>
       <Match when={sheet() === 'machines'}><Machines s={p.s} onBack={close} onAdd={() => setSheet('enroll')} /></Match>
+      <Match when={sheet() === 'usage'}><UsageSheet onClose={close} /></Match>
       <Match when={sheet() === 'enroll'}><Enroll onClose={() => setSheet('machines')} /></Match>
       <Match when={sheet() === 'move' && p.t} keyed>{(t) => <MoveSheet t={t} draft={local.get('draft:' + t.id)} onClose={close} onDone={(sent) => { if (sent) local.set('draft:' + t.id, ''); close() }} />}</Match>
       <Match when={sheet() === 'diff' && p.t} keyed>{(t) => <DiffSheet t={t} onClose={close} />}</Match>
@@ -117,7 +119,7 @@ function Sidebar(p: { s: State; many: boolean }) {
   // Projects by their latest activity. One whose sessions are all archived steps aside; one without any stays, ready to be used.
   const live = createMemo(() => { const l = new Map<string, number>(); for (const t of p.s.threads) if (!t.archived) l.set(t.projectId, Math.max(l.get(t.projectId) ?? 0, t.updatedAt)); return l })
   const order = createMemo(() => { const at = (x: ProjectView) => Math.max(live().get(x.id) ?? 0, x.empty ? x.createdAt : 0); return p.s.projects.filter((x) => x.empty || live().has(x.id)).sort((a, b) => at(b) - at(a)) })
-  const open = (x: 'machines' | 'user' | 'find') => { setDrawer(false); setSheet(x) }
+  const open = (x: 'machines' | 'usage' | 'user' | 'find') => { setDrawer(false); setSheet(x) }
   const List = (g: { of: string }) => <For each={groups().get(g.of)}>{(t) => <Item t={t} s={p.s} many={p.many} />}</For>
   return <><Show when={drawer()}><div {...box().getBackdropProps()} class="scrim" /></Show><aside {...content()}>
     <div class="row brand">Sessions<button class="icon push desk" aria-label="Hide sidebar" title="Hide sidebar" onClick={() => { setFolded(true); local.set('folded', '1') }}><Icon n="panel" /></button></div>
@@ -130,6 +132,7 @@ function Sidebar(p: { s: State; many: boolean }) {
       <Show when={groups().has('Archived')}><div class="label"><span class="clip">Archived</span></div><List of="Archived" /></Show>
       <Show when={!groups().size && !order().length}><p class="mut none">No sessions yet.</p></Show>
       <Show when={p.s.threads.some((t) => t.archived)}><button class="item mut" onClick={() => setOld(!old())}>{old() ? 'Hide archived' : 'Show archived'}</button></Show></nav>
+    <Show when={accounts().length}><button class="item" onClick={() => open('usage')}><Icon n="gauge" />Usage<Show when={fullest()}>{(x) => <span class={'meta' + (x().percent >= 90 ? ' warn-t' : '')} title={`${x().name}: ${x().label}`}>{Math.floor(x().percent)}% used</span>}</Show></button></Show>
     <button class="item" onClick={() => open('machines')}><Icon n="host" />Machines<span class="meta">{p.s.machines.filter((m) => m.online).length} online</span></button>
     <button class="item" onClick={() => open('user')}><Icon n="agent" /><span class="clip">{p.s.me.name}</span></button>
   </aside></>
@@ -206,7 +209,7 @@ function NewSession(p: { project?: ProjectView }) {
   // Made once, because choosing here replaces the composer and the menu has to stay open.
   const where = <Destination parts={[...(x() ? [cap(x()!.adapter), x()!.label] : ['No login']), m().name]} dot={!linked() ? '' : m().online ? 'on' : 'bad'} places={[
     { name: 'Machine', value: m().id, items: usable().map((x) => ({ value: x.id, label: x.name, note: x.online ? undefined : 'offline' })), onChange: (v) => batch(() => { setMid(v); setPid('') }) },
-    { name: 'Login', value: x()?.id ?? '', items: ps().map((x) => ({ value: x.id, label: `${cap(x.adapter)} · ${x.label}`, note: x.status === 'ready' ? x.simulated ? 'simulated' : undefined : x.status.replace('_', ' ') })), onChange: setPid }]} />
+    { name: 'Login', value: x()?.id ?? '', items: ps().map((x) => ({ value: x.id, label: `${cap(x.adapter)} · ${x.label}`, used: x.status === 'ready' ? tightest(x.limits)?.percent : undefined, note: x.status === 'ready' ? x.simulated ? 'simulated' : undefined : x.status.replace('_', ' ') })), onChange: setPid }]} />
   const list = () => <Projects list={cs()} value={cid()} used={used} machine={m()} onPick={pick} />
   return <><Title>New session</Title>
     <div class="scroll"><div class="content start"><Show when={home} fallback={<><h2>What are we working on?</h2><p class="mut">Choose a project on {m().name}, or start a new one.</p>{list()}</>}>

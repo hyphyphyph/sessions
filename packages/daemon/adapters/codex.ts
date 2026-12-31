@@ -2,10 +2,11 @@ import { spawn } from 'node:child_process'
 import { lstatSync, realpathSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
-import { LIMITS, type FileDiff } from '../../protocol/index.ts'
+import { LIMITS, type FileDiff, type Limits } from '../../protocol/index.ts'
 import { exec, profileEnv } from '../env.ts'
 import { bound, clean } from '../redact.ts'
 import { VERSION, type LocalProfile } from '../config.ts'
+import { accountKey, limitsFromCodex } from './limits.ts'
 import { fromCodex } from './models.ts'
 import type { Adapter, Outcome, RunContext, Running } from './types.ts'
 
@@ -53,6 +54,9 @@ export function inProject(cwd: string, paths: string[]) {
   })
 }
 
+/** The last known limits of each login, for when it does not answer. */
+const lastLimits = new Map<string, Limits>()
+
 export const codex: Adapter = {
   async check(p) {
     const env = profileEnv(p), v = await exec(p.command, ['--version'], env)
@@ -65,7 +69,10 @@ export const codex: Adapter = {
       const rows: any[] = []; let cursor: string | null = null
       try { for (let n = 0; n < 5 && (!n || cursor); n++) { const page: any = await timeout(r.call('model/list', cursor ? { cursor } : {}), 15_000); rows.push(...page.data ?? []); cursor = page.nextCursor ?? null } } catch { /* what arrived so far is still right */ }
       const own: any = await timeout(r.call('config/read', {}), 5_000).catch(() => null) // unknown to older versions
-      return { status: 'ready', version, ...fromCodex(rows, own?.config?.model) }
+      const [used, who]: any[] = await Promise.all([timeout(r.call('account/rateLimits/read', {}), 10_000).catch(() => null), timeout(r.call('account/read', { refreshToken: false }), 5_000).catch(() => null)])
+      const key = accountKey(who?.account?.email, who?.account?.planType), old = lastLimits.get(p.id), limits = limitsFromCodex(used, key) ?? (old?.account === key ? old : undefined) ?? (p.auth === 'api-key' ? { at: Date.now(), windows: [], unlimited: true } : undefined)
+      if (limits) lastLimits.set(p.id, limits)
+      return { status: 'ready', version, ...fromCodex(rows, own?.config?.model), limits }
     } catch (e: any) { return { status: 'error', version, fix: clean(e.message).slice(0, 300), models: [], efforts: [] } } finally { r.close() }
   },
   start(c: RunContext): Running {
