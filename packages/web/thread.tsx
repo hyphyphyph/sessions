@@ -25,11 +25,12 @@ function ToolRow({ t, live }: { t: Tool; live: boolean }) {
     <div className="term"><div className="codehead"><span>{cmd ? 'Command' : t.name}</span><Copy label="Copy output" text={out || t.summary} /></div><pre tabIndex={0}><span className="cmdline">{cmd ? '$ ' : ''}{t.summary}</span>{out ? '\n' + out : t.done ? <span className="mut">{'\n'}(no output)</span> : ''}</pre></div></details>{t.said && t.done?.status === 'declined' && <div className="said">You said “{t.said}”</div>}</>
 }
 function Tools({ tools, live, last }: { tools: Tool[]; live: boolean; last: boolean }) {
-  const bad = tools.filter(isBad).length, busy = live && tools.some((t) => !t.done), [open, setOpen] = useState<boolean | null>(null), show = open ?? (tools.length < 3 || (live && last)), files = tools.flatMap((t) => (t.done?.files ?? []).map((f, i) => [t.id + i, f] as const))
-  const rows = live && last && open === null && tools.length > 5 ? tools.slice(-5) : tools
+  const bad = tools.filter(isBad).length, busy = live && tools.some((t) => !t.done), [open, setOpen] = useState<boolean | null>(null), show = open ?? (tools.length < 3 || (live && last)), files = tools.flatMap((t) => (t.done?.files ?? []).map((f, i) => [t.id + i, f, t.approved] as const))
+  const few = tools.length < 3, asDiff = (t: Tool) => kind(t.name) === 'edit' && t.done?.status === 'completed' && !!t.done.files?.length
+  const shown = few ? tools.filter((t) => !asDiff(t)) : tools, rows = live && last && open === null && shown.length > 5 ? shown.slice(-5) : shown // a lone edit is already described by its diff
   return <div className="activity">{tools.length > 2 && <button className="sum" aria-expanded={show} onClick={() => setOpen(!show)}><span className={'chev' + (show ? ' down' : '')}><Icon n="chev" /></span>{busy ? <span className="dot on pulse" /> : null}<span className="clip">{summarize(tools)}</span>{bad > 0 && <span className="del-t">{bad} not successful</span>}</button>}
-    {show && <div className={tools.length > 2 ? 'rows' : ''}>{rows.length < tools.length && <small className="mut pad-s">{tools.length - rows.length} earlier</small>}{rows.map((t) => <ToolRow key={t.id} t={t} live={live} />)}</div>}
-    {files.map(([k, f]) => <Diff key={k} f={f} open={f.diff.length < 3000 && files.length < 5} />)}</div>
+    {show && rows.length > 0 && <div className={tools.length > 2 ? 'rows' : ''}>{rows.length < shown.length && <small className="mut pad-s">{shown.length - rows.length} earlier</small>}{rows.map((t) => <ToolRow key={t.id} t={t} live={live} />)}</div>}
+    {files.map(([k, f, approved]) => <Diff key={k} f={f} note={few && approved ? 'allowed once' : ''} open={f.diff.length < 3000 && files.length < 5} />)}</div>
 }
 
 function Ask({ a, machine, live, online, agent }: { a: AskItem; machine: string; live: boolean; online: boolean; agent: string }) {
@@ -63,7 +64,7 @@ function UserMessage({ t, onReuse, onImage }: { t: Turn; onReuse: (s: string) =>
   const u = t.user!, long = u.text.length > 1400 || u.text.split('\n').length > 18, [all, setAll] = useState(false)
   return <div className="user"><div className="bubble">{u.attachments?.length ? <div className="thumbs">{u.attachments.map((a) => <button key={a.id} aria-label={`Open ${a.name}`} onClick={() => onImage(a)}><img src={`/api/attachments/${a.id}`} alt={a.name} loading="lazy" /></button>)}</div> : null}
     {u.text && <div className={long && !all ? 'clamp' : ''}>{u.text}</div>}{long && <button className="more" aria-expanded={all} onClick={() => setAll(!all)}>{all ? 'Show less' : 'Show all'}</button>}</div>
-    <div className="meta-row">{u.text && <><Copy text={u.text} label="Copy message" /><button className="copy" aria-label="Edit and send again" title="Edit and send again" onClick={() => onReuse(u.text)}><Icon n="edit" /></button></>}{u.mode === 'plan' && <span className="tag">Plan</span>}{u.effort && <span className="tag">{cap(u.effort)} effort</span>}<time dateTime={new Date(t.at).toISOString()} title={new Date(t.at).toLocaleString()}>{new Date(t.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time></div></div>
+    <div className="meta-row">{u.text && <><Copy text={u.text} label="Copy message" /><button className="copy" aria-label="Edit and send again" title="Edit and send again" onClick={() => onReuse(u.text)}><Icon n="edit" /></button></>}<time dateTime={new Date(t.at).toISOString()} title={new Date(t.at).toLocaleString()}>{new Date(t.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time>{u.mode === 'plan' && <span className="tag">Plan</span>}{u.effort && <span className="tag">{cap(u.effort)} effort</span>}</div></div>
 }
 function Steps({ p, live }: { p: NonNullable<Turn['plan']>; live: boolean }) {
   const done = p.steps.filter((s) => s.status === 'done').length
@@ -71,22 +72,22 @@ function Steps({ p, live }: { p: NonNullable<Turn['plan']>; live: boolean }) {
 }
 const tokens = (n: number) => n < 1000 ? `${n}` : n < 1e6 ? `${Math.round(n / 1000)}k` : `${(n / 1e6).toFixed(1)}M`
 
-type TurnProps = { t: Turn; rev: number; who: string; live: boolean; last: boolean; online: boolean; machine: string; onReuse: (s: string) => void; onMove: () => void; onDiff: () => void; onImage: (a: Attachment) => void }
-const TurnView = memo(function TurnView({ t, who, live, last, online, machine, onReuse, onMove, onDiff, onImage }: TurnProps) {
+type TurnProps = { t: Turn; rev: number; who: string; head: boolean; live: boolean; last: boolean; online: boolean; machine: string; onReuse: (s: string) => void; onMove: () => void; onDiff: () => void; onImage: (a: Attachment) => void }
+const TurnView = memo(function TurnView({ t, who, head, live, last, online, machine, onReuse, onMove, onDiff, onImage }: TurnProps) {
   const list = group(t.items), files = changed(t.items), agent = who.split(' · ')[0]!, text = answerText(t), e = t.end
   if (t.boundary) return <Boundary b={t.boundary} />
   return <section className="turn" aria-label={t.user ? `Turn: ${t.user.text.slice(0, 60)}` : 'Activity'}>
     {t.user && <UserMessage t={t} onReuse={onReuse} onImage={onImage} />}
-    {(list.length > 0 || t.plan || live) && <div className="who row"><b>{agent}</b><small className="clip">{who.split(' · ').slice(1).join(' · ')}{t.model ? ` · ${t.model}` : ''}</small></div>}
+    {head && (list.length > 0 || t.plan || live) && <div className="who row"><b>{agent}</b><small className="clip">{who.split(' · ').slice(1).join(' · ')}{t.model ? ` · ${t.model}` : ''}</small></div>}
     {t.plan && <Steps p={t.plan} live={live} />}
     {list.map((b: Block, i) => b.k === 'text' ? <Md key={b.id} text={b.text} /> : b.k === 'tools' ? <Tools key={b.id} tools={b.tools} live={live} last={i === list.length - 1} /> : b.k === 'ask' ? <Ask key={b.id} a={b} machine={machine} live={live} online={online} agent={agent} />
       : <div key={b.id} className={'notice ' + b.b.level} role={b.b.level === 'error' && last ? 'alert' : undefined}><Icon n={b.b.level === 'info' ? 'fold' : 'hand'} /><div><div>{b.b.message}</div>{b.b.resetsAt && <div className="mut">Resets {new Date(b.b.resetsAt).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}</div>}{b.b.recovery && <div className="mut">{b.b.recovery}</div>}{b.b.code === 'limit' && last && <button className="line" style={{ marginTop: 8 }} onClick={onMove}><Icon n="swap" />Switch login</button>}</div></div>)}
     {live && !list.some((b) => b.k === 'ask' && !b.decision) && <div className="working" aria-hidden><span className="dot on pulse" />{list.length ? 'Working' : 'Starting'}</div>}
     {e && e.status !== 'completed' && <div className={'notice ' + (e.status === 'cancelled' ? '' : 'error')}><Icon n={e.status === 'cancelled' ? 'stop' : 'hand'} /><div className="grow">{e.status === 'cancelled' ? 'Stopped.' : e.status === 'interrupted' ? 'Interrupted.' : 'The turn failed.'} {e.error}</div>{last && t.user?.text && <button className="line" onClick={() => onReuse(t.user!.text)}><Icon n="retry" />Edit and retry</button>}</div>}
-    {e && <div className="foot">{files.length > 0 && <button onClick={onDiff} title={files.map((f) => f.path).join('\n')}><Icon n="diff" />{files.length} file{files.length > 1 ? 's' : ''} <span className="add-t">+{files.reduce((n, f) => n + f.additions, 0)}</span> <span className="del-t">−{files.reduce((n, f) => n + f.deletions, 0)}</span></button>}
-      <small>{e.durationMs != null && duration(e.durationMs)}{e.usage?.contextTokens && e.usage.contextWindow ? ` · context ${tokens(e.usage.contextTokens)} of ${tokens(e.usage.contextWindow)}` : ''}</small>{text && <Copy text={text} label="Copy response" />}</div>}
+    {e && <div className={'foot' + (last ? ' last' : '')}>{files.length > 0 && <button onClick={onDiff} title={files.map((f) => f.path).join('\n')}><Icon n="diff" />{files.length} file{files.length > 1 ? 's' : ''} <span className="add-t">+{files.reduce((n, f) => n + f.additions, 0)}</span> <span className="del-t">−{files.reduce((n, f) => n + f.deletions, 0)}</span></button>}
+      <small>{e.durationMs != null && duration(e.durationMs)}{last && e.usage?.contextTokens && e.usage.contextWindow ? <span className={e.usage.contextTokens / e.usage.contextWindow > 0.8 ? 'warn-t' : ''}> · {tokens(e.usage.contextTokens)} of {tokens(e.usage.contextWindow)} context</span> : ''}</small>{text && <Copy text={text} label="Copy response" />}</div>}
   </section>
-}, (a, b) => a.rev === b.rev && a.who === b.who && a.live === b.live && a.last === b.last && a.machine === b.machine && (a.online === b.online || !b.live) && a.onReuse === b.onReuse)
+}, (a, b) => a.rev === b.rev && a.who === b.who && a.head === b.head && a.live === b.live && a.last === b.last && a.machine === b.machine && (a.online === b.online || !b.live) && a.onReuse === b.onReuse)
 
 const day = (n: number) => { const d = new Date(n), x = new Date(), y = new Date(Date.now() - 864e5); return d.toDateString() === x.toDateString() ? 'Today' : d.toDateString() === y.toDateString() ? 'Yesterday' : d.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' }) }
 export const seenKey = (id: string) => 'seen:' + id
@@ -122,7 +123,7 @@ export function Transcript({ t, log, online, onMove, onReuse, onQuote, onDiff }:
   const shown = all.slice(-max), lastTurn = all.at(-1)
   // Which agent wrote each turn, taken from the boundaries, so old turns keep their original label.
   const first = all.find((x) => x.boundary)?.boundary
-  let who = labelText(first ? first.from : t.label), prevDay = '', marked = !unread || unread >= opened.current
+  let who = labelText(first ? first.from : t.label), prevDay = day(Date.now()), prevWho = '', prevModel: string | null | undefined, marked = !unread || unread >= opened.current
   for (const x of all.slice(0, -max)) if (x.boundary) who = labelText(x.boundary.to)
   return <><div className="scroll" ref={box} onScroll={(e) => { const x = e.currentTarget, near = x.scrollHeight - x.scrollTop - x.clientHeight < 60; stick.current = near; setAway(!near); setQuote(null); scan() }}>
     <div className="content" role="log" aria-label="Conversation" aria-live="off">
@@ -132,8 +133,9 @@ export function Transcript({ t, log, online, onMove, onReuse, onQuote, onDiff }:
         if (x.boundary) who = labelText(x.boundary.to)
         const d = day(x.at), sep = d !== prevDay ? <div className="day"><span>{d}</span></div> : null; prevDay = d
         const fresh = !marked && x.rev > unread && x.rev <= opened.current; if (fresh) marked = true
-        const last = x === lastTurn
-        return <div key={x.id}>{sep}{fresh && <div className="day new"><span>New since your last visit</span></div>}<TurnView t={x} rev={x.rev} who={who} live={last && !!t.run && !x.end} last={last} online={online} machine={t.label.machine} onReuse={onReuse} onMove={onMove} onDiff={onDiff} onImage={setImg} /></div>
+        const last = x === lastTurn, model = x.model ?? prevModel, head = !x.boundary && (who !== prevWho || model !== prevModel) // named again only when it changes
+        if (!x.boundary && (x.items.length || x.plan)) { prevWho = who; prevModel = model }
+        return <div key={x.id}>{sep}{fresh && <div className="day new"><span>New since your last visit</span></div>}<TurnView t={x} rev={x.rev} who={who} head={head} live={last && !!t.run && !x.end} last={last} online={online} machine={t.label.machine} onReuse={onReuse} onMove={onMove} onDiff={onDiff} onImage={setImg} /></div>
       })}
     </div></div>
     {quote && <button className="quote line" style={{ left: quote.x, top: quote.y }} onMouseDown={(e) => { e.preventDefault(); onQuote(quote.text.split('\n').map((l) => '> ' + l).join('\n') + '\n\n'); getSelection()?.removeAllRanges() }}><Icon n="quote" />Quote</button>}
@@ -142,7 +144,7 @@ export function Transcript({ t, log, online, onMove, onReuse, onQuote, onDiff }:
     {img && <Sheet title={img.name} onClose={() => setImg(null)} wide><img className="full" src={`/api/attachments/${img.id}`} alt={img.name} /></Sheet>}</>
 }
 function Boundary({ b }: { b: NonNullable<Turn['boundary']> }) {
-  return <details className="boundary"><summary><Icon n="swap" /><span>{labelText(b.from)} → {labelText(b.to)}</span></summary>
+  return <details className="boundary"><summary><span className="clip">{labelText(b.from)} → {labelText(b.to)}</span><Icon n="chevd" /></summary>
     <p className="mut">{b.provenance}{b.files ? ` ${b.files} changed file(s) moved.` : ''}</p>{b.context && <pre tabIndex={0} style={{ marginTop: 8 }}>{b.context}</pre>}</details>
 }
 

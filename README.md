@@ -46,6 +46,9 @@ Access to a machine means shell access as that user. For people who do not trust
 
 - Paste, drop or attach up to 6 images (PNG, JPEG, WebP, GIF; 4 MB each). They are stored on the hub with the conversation.
 - `@` finds a file in the project. `/` opens commands. Up arrow in an empty box recalls earlier prompts.
+- Ctrl+K (⌘K) finds sessions by title or content and runs commands. `?` lists the shortcuts.
+- Settings can turn on notifications for when a session needs you or finishes. They work while Sessions is open in a background tab.
+- **Delete** in the session menu removes its messages and images from the hub. Files, worktrees and the agent's own session files on the machine stay, as do existing database backups.
 - **Plan** (Shift+Tab) asks for a proposal before anything changes. Model and effort apply to the message you are sending.
 - While a turn runs, a follow-up can be queued. The hub sends it when the turn completes, even with the browser closed. If the turn stops or fails, it waits for you.
 

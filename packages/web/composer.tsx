@@ -9,6 +9,7 @@ type Option = { id: string; label: string; hint?: string; icon?: Parameters<type
 type Saved = { files?: Attachment[]; model?: string; effort?: string; mode?: Mode }
 const read = (k: string): Saved => { try { return JSON.parse(local.get(k) || '{}') } catch { return {} } }
 export const fine = () => matchMedia('(pointer:fine)').matches
+const narrow = () => matchMedia('(max-width:760px)').matches
 
 export function Composer(p: {
   id: string; ref?: Ref<ComposerHandle>; placeholder: string; profile?: Profile; initialModel?: string | null; target: ReactNode; files: { machineId: string; checkoutId: string } | null
@@ -94,11 +95,16 @@ export function Composer(p: {
       e.preventDefault(); hist.current = n; const v = n < 0 ? '' : h[h.length - 1 - n]!; put(v, e.key === 'ArrowUp' ? 0 : v.length)
     }
   }
-  const field = (name: string, x: ReactNode, labelled: boolean) => labelled ? <label className="f">{name}{x}</label> : x
-  const settings = (l: boolean) => <>
-    {models.length > 0 && field('Model', <select aria-label="Model" value={model} onChange={(e) => set({ model: e.target.value })}><option value="">Default model</option>{models.map((x) => <option key={x}>{x}</option>)}</select>, l)}
-    {efforts.length > 0 && field('Effort', <select aria-label="Effort" value={effort} onChange={(e) => set({ effort: e.target.value })}><option value="">Default effort</option>{efforts.map((x) => <option key={x} value={x}>{cap(x)} effort</option>)}</select>, l)}
-  </>
+  const choices = (name: string, list: string[], value: string, on: (v: string) => void) => list.length > 0 && <fieldset><legend>{name}</legend>
+    {['', ...list].map((x) => <label key={x} className={x === value ? 'on' : ''}><input type="radio" className="sr" name={name + p.id} checked={x === value} onChange={() => on(x)} /><span className="clip">{!x ? 'Default' : name === 'Effort' ? cap(x) : x}</span>{x === value && <Icon n="check" />}</label>)}</fieldset>
+  const tuning = <div className="tune">{choices('Model', models, model, (v) => set({ model: v }))}{choices('Effort', efforts, effort, (v) => set({ effort: v }))}</div>
+  const pop = useRef<HTMLDivElement>(null), tuner = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    if (!sheet || narrow()) return
+    pop.current?.querySelector<HTMLInputElement>('input:checked')?.focus()
+    const out = (e: Event) => { if (!pop.current?.contains(e.target as Node) && !tuner.current?.contains(e.target as Node)) setSheet(false) }, esc = (e: KeyboardEvent) => { if (e.key === 'Escape' || e.key === 'Enter') { e.preventDefault(); setSheet(false); tuner.current?.focus() } }
+    const el = pop.current; document.addEventListener('pointerdown', out); el?.addEventListener('keydown', esc); return () => { document.removeEventListener('pointerdown', out); el?.removeEventListener('keydown', esc) }
+  }, [sheet])
   const menuId = 'menu-' + p.id
   return <div className={'composer' + (drag ? ' drag' : '') + (plan ? ' planning' : '')} onDragOver={(e) => { if ([...e.dataTransfer.items].some((i) => i.kind === 'file')) { e.preventDefault(); setDrag(true) } }} onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setDrag(false) }} onDrop={(e) => { e.preventDefault(); setDrag(false); void attach(e.dataTransfer.files) }}>
     {menu && (options.length > 0 || menu.kind === '@') && <div className="pop" role="listbox" id={menuId} aria-label={menu.kind === '@' ? 'Files' : 'Commands'}>
@@ -111,14 +117,14 @@ export function Composer(p: {
     <div className="controls"><div className="target-slot">{p.target}</div>
       <input ref={picker} type="file" hidden multiple accept={IMAGE_TYPES.join(',')} onChange={(e) => { void attach(e.target.files ?? []); e.target.value = '' }} />
       <button className="icon" aria-label="Attach image" title="Attach image" onClick={() => picker.current?.click()}><Icon n="image" /></button>
-      <button className={'plan-btn' + (plan ? ' on' : '')} aria-pressed={plan} title="Plan first (Shift+Tab)" onClick={() => set({ mode: plan ? 'default' : 'plan' })}><Icon n="list" /><span>Plan</span></button>
-      <span className="desk settings">{settings(false)}</span>
-      <button className="phone-only icon" aria-label="Model and effort" onClick={() => setSheet(true)}><Icon n="tune" /></button>
-      <button className="icon desk" aria-label={tall ? 'Shrink editor' : 'Expand editor'} title={tall ? 'Shrink editor' : 'Expand editor'} aria-pressed={tall} onClick={() => { setTall(!tall); box.current?.focus() }}><Icon n={tall ? 'fold' : 'expand'} /></button>
-      <span className="push row" style={{ gap: 6 }}>{p.running && p.onStop && <button className="line" onClick={() => { setErr(''); p.onStop!().catch((e) => setErr(e.message)) }}><Icon n="stop" />Stop</button>}
-        {(!p.running || text.trim() || files.length > 0) && <button className="primary" onClick={send} disabled={!can}><Icon n={p.running ? 'clock' : 'arrow'} />{busy ? 'Sending…' : p.running ? 'Queue' : 'Send'}</button>}</span></div>
+      <button className={'plan-btn' + (plan ? ' on' : '')} aria-label="Plan" aria-pressed={plan} title="Plan first (Shift+Tab)" onClick={() => set({ mode: plan ? 'default' : 'plan' })}><Icon n="list" />{plan && <span>Plan</span>}</button>
+      {models.length + efforts.length > 0 && <button ref={tuner} className="tuner" aria-expanded={sheet} aria-label={`Model and effort: ${model || 'default model'}, ${effort || 'default'} effort`} title="Model and effort" onClick={() => setSheet(!sheet)}><span className="clip">{model || 'Default model'}{effort ? ` · ${cap(effort)}` : ''}</span></button>}
+      {(tall || text.split('\n').length > 5) && <button className="icon desk" aria-label={tall ? 'Shrink editor' : 'Expand editor'} title={tall ? 'Shrink editor' : 'Expand editor'} aria-pressed={tall} onClick={() => { setTall(!tall); box.current?.focus() }}><Icon n={tall ? 'fold' : 'expand'} /></button>}
+      <span className="push row" style={{ gap: 6 }}>{p.running && p.onStop && <button className="act line" aria-label="Stop" title="Stop" onClick={() => { setErr(''); p.onStop!().catch((e) => setErr(e.message)) }}><Icon n="stop" /></button>}
+        {(!p.running || text.trim() || files.length > 0) && <button className="act primary" aria-label={p.running ? 'Queue' : 'Send'} title={p.running ? 'Queue for after this turn' : 'Send'} onClick={send} disabled={!can} aria-busy={busy}><Icon n={p.running ? 'clock' : 'arrow'} /></button>}</span></div>
+    {sheet && !narrow() && <div className="pop tune-pop" ref={pop} style={{ left: Math.max(0, Math.min(tuner.current!.offsetLeft, tuner.current!.closest('.composer')!.clientWidth - 380)) }} role="dialog" aria-label="Model and effort">{tuning}</div>}
     {drag && <div className="dropzone">Drop images to attach</div>}
-    {sheet && <Sheet title="Model and effort" onClose={() => setSheet(false)}><div className="stack">{settings(true)}</div><div className="actions"><button className="primary" onClick={() => setSheet(false)}>Done</button></div></Sheet>}
+    {sheet && narrow() && <Sheet title="Model and effort" onClose={() => setSheet(false)}>{tuning}<div className="actions"><button className="primary" onClick={() => setSheet(false)}>Done</button></div></Sheet>}
   </div>
 }
 
