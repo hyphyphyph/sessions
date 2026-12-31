@@ -2,7 +2,7 @@ name: sessions
 services:
   hub:
     build: { context: .., dockerfile: deploy/Dockerfile }
-    image: sessions-hub:0.1.0
+    image: ${HUB_IMAGE:-sessions-hub:0.1.0}
     restart: unless-stopped
     env_file: .env
     environment:

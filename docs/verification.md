@@ -6,6 +6,10 @@ Last run: 2026-12-30 on one Arch Linux host with Node 26.15, Claude Code 2.1.358
 
 45 tests against real PostgreSQL, a real OIDC provider library, the real hub and separate daemon processes. **Providers are simulated here**; commands, Git transfers and process handling are real. Includes the opening demo in Chromium at desktop and phone sizes; screenshots go to `test-results/`.
 
+## Automated: CI
+
+Every pull request and push to `main` runs the tests, builds the Docker image and starts the compose stack with it (`deploy/smoke.sh`): health, web app, daemon downloads, `backup.sh` and `restore.sh`. Sign-in and a connected daemon are not part of that check, and the arm64 image is built but not run.
+
 ## Live checks
 
 | Command | What was real | Not covered |
@@ -20,7 +24,6 @@ Last run: 2026-12-30 on one Arch Linux host with Node 26.15, Claude Code 2.1.358
 - Codex on a real ChatGPT login, and a live Claude to Codex handoff. On a machine with both: `sessions doctor --live`, then hand a thread over in the app and have it run the tests.
 - Images, effort, plan mode and step lists with a real Codex model, and the effort setting with real Claude through the hub.
 - Two physical hosts, TLS through Caddy, and a physical phone.
-- `docker compose up --build`, `backup.sh` and `restore.sh`. The compose file validates, and the same bundle and the same pg_dump/pg_restore options passed outside Docker.
 - Real usage-limit responses from either provider.
 
 ## Known limits in 0.1
