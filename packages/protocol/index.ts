@@ -80,13 +80,20 @@ export type ThreadEvent = { id: string; seq: number; runId: string | null; at: n
 export const DaemonEvent = z.object({ n: z.number(), id: Id, runId: Id, threadId: Id, generation: z.number(), at: z.number(), body: DaemonBody })
 export type DaemonEvent = z.infer<typeof DaemonEvent>
 
+/** `older` models are listed apart. No `efforts` means the model has no such setting. */
+export const ModelInfo = z.object({ id: Model, name: z.string().max(80), about: z.string().max(200).optional(), /** The full id an alias such as "opus" stands for. */ resolved: Model.optional(), efforts: z.array(Effort).max(10), older: z.boolean().optional() })
+export type ModelInfo = z.infer<typeof ModelInfo>
 export const Profile = z.object({
   id: Id, label: z.string().max(60), adapter: AdapterName, simulated: z.boolean(),
   status: z.enum(['ready', 'signed_out', 'missing_cli', 'error', 'checking']), version: z.string().max(100).nullish(), fix: z.string().max(500).nullish(), models: z.array(Model).max(60), efforts: z.array(Effort).max(10),
+  /** Describes `models`, and what runs when none is chosen. Absent on older daemons, and when the CLI did not say. */
+  modelInfo: z.array(ModelInfo).max(60).optional(), defaultModel: ModelInfo.optional(),
   /** The login's default. Absent on daemons that predate session permissions. */
   permission: Permission.optional(),
 })
 export type Profile = z.infer<typeof Profile>
+/** The effort levels of one model, or of the default when none is chosen. */
+export const effortsOf = (p: Profile, model?: string | null) => (model ? p.modelInfo?.find((m) => m.id === model) : p.defaultModel)?.efforts ?? p.efforts
 /** One folder name, nothing that could lead elsewhere. */
 export const ProjectName = z.string().trim().max(100).regex(/^[\p{L}\p{N}_][\p{L}\p{N} ._-]*$/u, 'Use letters, numbers, spaces, dots, dashes and underscores.')
 /** A folder inside the projects folder, such as `code/games`. Empty for the projects folder itself. */
@@ -184,6 +191,11 @@ export type ToDaemon = z.infer<typeof ToDaemon>
 
 // ---- browser API shapes ----
 export type RunStatus = 'dispatching' | 'running' | 'unknown' | 'rejected' | 'quarantined' | RunOutcome
+/** What new sessions in a project start with. A session may use something else and still belong to it. */
+export type ProjectView = {
+  id: string; name: string; /** Shared by all clones of the repository. */ key: string; createdAt: number; machineId: string; checkoutId: string; path: string
+  /** Null leaves the choice to the session. */ profileId: string | null; model: string | null; permission: Permission | null; /** Has no sessions, so it can be removed. */ empty: boolean
+}
 export type ThreadSummary = {
   id: string; title: string; project: string; projectId: string; pinned: boolean; archived: boolean; updatedAt: number
   target: Target; label: TargetLabel; path: string; branch: string | null; permission: Permission | null

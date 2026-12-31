@@ -5,11 +5,15 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { Adapter, Outcome, RunContext, Running } from './types.ts'
 
+const row = (id: string, name: string, about: string, efforts = ['low', 'high']) => ({ id, name, about, efforts })
+const LIST = [row('sim-small', 'Sim Small 2', 'Fastest for quick answers'), row('sim-large', 'Sim Large 2', 'For complex work and everyday tasks', ['low', 'high', 'xhigh']), { ...row('sim-large-1', 'Sim Large 1', 'For complex work and everyday tasks'), older: true }, { ...row('sim-small-1', 'Sim Small 1', 'Fastest for quick answers', []), older: true }]
+const OFFER = { models: LIST.map((m) => m.id), efforts: ['low', 'high', 'xhigh'], modelInfo: LIST, defaultModel: LIST[0]! }
+
 /** Obeys "!" lines in the user's message: !say, !sleep, !write, !run, !shot, !limit, !env. Anything else is echoed. Commands really run after approval. */
 export const simulated: Adapter = {
   async check(p) {
-    if (existsSync(join(p.configDir, 'signed-out'))) return { status: 'signed_out', version: 'simulated', fix: `Run: sessions login ${p.id}`, models: ['sim-small', 'sim-large'], efforts: ['low', 'high'] }
-    return { status: 'ready', version: 'simulated', models: ['sim-small', 'sim-large'], efforts: ['low', 'high'] }
+    if (existsSync(join(p.configDir, 'signed-out'))) return { status: 'signed_out', version: 'simulated', fix: `Run: sessions login ${p.id}`, ...OFFER }
+    return { status: 'ready', version: 'simulated', ...OFFER }
   },
   start(c: RunContext): Running {
     let cancelled = false, wake = () => {}, planning = c.mode === 'plan'

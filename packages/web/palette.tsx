@@ -5,7 +5,7 @@ import type { ThreadSummary } from '../protocol/index.ts'
 import { ago, api, hub, local } from './api.ts'
 import { cap, Icon, Sheet, type IconName } from './ui.tsx'
 
-export type Action = { id: string; label: string; icon: IconName; run: () => void }
+export type Action = { id: string; label: string; icon: IconName; /** Only listed once something is typed. */ quiet?: boolean; run: () => void }
 type Row = { value: string; group: string; label: string; hint: string; icon?: IconName; dot?: string; run: () => void }
 export const mod = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl+'
 
@@ -21,7 +21,7 @@ export function Palette(p: { actions: Action[]; go: (id: string) => void; onClos
     const row = (t: ThreadSummary, group: string): Row => ({ value: t.id, group, label: t.title, hint: `${t.project} · ${t.label.machine} · ${t.waiting ? 'needs you' : t.run ? 'running' : ago(t.updatedAt)}`, dot: t.waiting ? 'wait' : t.run ? 'on' : '', run: () => p.go(t.id) })
     const all = hub.state?.threads ?? [], named = all.filter((t) => w() ? `${t.title} ${t.project} ${t.label.machine} ${t.label.profile} ${t.label.adapter}`.toLowerCase().includes(w()) : !t.archived).slice(0, w() ? 20 : 8), ids = new Set(named.map((t) => t.id))
     return [...named.map((t) => row(t, 'Sessions')), ...(w().length > 1 && hits().q === w() ? hits().l.filter((t) => !ids.has(t.id)).map((t) => row(t, 'Found in the conversation')) : []),
-      ...p.actions.filter((a) => a.label.toLowerCase().includes(w())).map((a): Row => ({ value: 'do:' + a.id, group: 'Commands', label: a.label, hint: '', icon: a.icon, run: a.run }))]
+      ...p.actions.filter((a) => (w() || !a.quiet) && a.label.toLowerCase().includes(w())).map((a): Row => ({ value: 'do:' + a.id, group: 'Commands', label: a.label, hint: '', icon: a.icon, run: a.run }))]
   })
   const groups = createMemo(() => [...Map.groupBy(rows(), (r) => r.group)])
   // Something is always picked, so Enter works at once. The first row, until another is chosen.

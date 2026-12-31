@@ -7,8 +7,8 @@ import * as select from '@zag-js/select'
 import { normalizeProps, useMachine } from '@zag-js/solid'
 import { createEffect, createMemo, createSignal, createUniqueId, For, Match, on, Show, Switch, type JSX } from 'solid-js'
 import { Portal } from 'solid-js/web'
-import type { FileDiff, MachineView, TargetLabel } from '../protocol/index.ts'
-import { api } from './api.ts'
+import type { FileDiff, MachineView, Profile, TargetLabel } from '../protocol/index.ts'
+import { api, hub } from './api.ts'
 const PATHS = {
   plus: 'M12 5v14M5 12h14', arrow: 'M12 19V5m-6 6 6-6 6 6', swap: 'M4 8h15l-4-4M20 16H5l4 4', host: 'M3 4h18v13H3zM8 21h8m-4-4v4', check: 'M4 12l5 5L20 6', folder: 'M3 6h7l2 3h9v11H3z', x: 'M6 6l12 12M6 18L18 6',
   menu: 'M4 6h16M4 12h16M4 18h16', logo: 'M4 6h16M4 12h12M4 18h7', cmd: 'M4 6l6 6-6 6m9 0h7', stop: 'M7 7h10v10H7z', down: 'M12 5v14m-6-6 6 6 6-6', more: 'M5 12h.01M12 12h.01M19 12h.01', pin: 'M9 4h6l-1 6 3 3H7l3-3zM12 13v7', diff: 'M12 4v10M7 9h10M7 20h10',
@@ -62,6 +62,15 @@ export function Select(p: { label: string; value: string; items: Choice[]; onCha
     <Show when={sel().open}><div {...sel().getPositionerProps()}><div {...sel().getContentProps()} class="options">
       <For each={p.items}>{(x) => <div {...sel().getItemProps({ item: x })}><span class="clip" title={x.label}>{x.label}</span><Show when={x.value === p.value}><Icon n="check" /></Show></div>}</For></div></div></Show></div>
 }
+
+const alias = (id: string) => /^[a-z]+$/.test(id) ? cap(id) : id
+/** The models of a login by name, the default first. An older daemon only knows their ids. */
+export const modelChoices = (p?: Profile) => {
+  const usual = p?.defaultModel?.name
+  return [{ value: '', label: usual ? `Default · ${usual}` : 'Default', usual, about: usual && 'Used unless you choose another', older: false }, ...(p?.models ?? []).map((id) => { const m = p!.modelInfo?.find((m) => m.id === id); return { value: id, label: m?.name ?? alias(id), usual: undefined, about: m?.about, older: !!m?.older } })]
+}
+/** The name of a model that ran, from what the machines report. */
+export const modelName = (id: string) => { for (const m of hub.state?.machines ?? []) for (const p of m.inventory?.profiles ?? []) { const x = p.modelInfo?.find((x) => x.resolved === id || x.id === id); if (x) return x.name } return id }
 
 /** One choice out of several. The children of an item draw it; `mark` adds the usual circle. */
 export function Radios<T extends { value: string }>(p: { label: JSX.Element; value: string | null; items: readonly T[]; onChange: (v: string) => void; class?: string; item?: string; mark?: boolean; disabled?: boolean; children: (x: T, on: () => boolean) => JSX.Element }) {

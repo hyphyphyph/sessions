@@ -4,10 +4,10 @@ import * as popover from '@zag-js/popover'
 import { normalizeProps, useMachine } from '@zag-js/solid'
 import { createEffect, createMemo, createSignal, createUniqueId, For, on, onCleanup, Show, type JSX } from 'solid-js'
 import { Portal } from 'solid-js/web'
-import { IMAGE_TYPES, LIMITS, type Attachment, type Mode, type Permission, type Profile, type ThreadSummary } from '../protocol/index.ts'
+import { effortsOf, IMAGE_TYPES, LIMITS, type Attachment, type Mode, type Permission, type Profile, type ThreadSummary } from '../protocol/index.ts'
 import { actionId, api, local, upload } from './api.ts'
 import { mod } from './palette.tsx'
-import { cap, Err, Icon, Radios, type IconName } from './ui.tsx'
+import { cap, Err, Icon, modelChoices, Radios, type IconName } from './ui.tsx'
 
 export type Payload = { text: string; attachments: string[]; model: string | null; effort: string | null; mode: Mode; actionId: string }
 export type ComposerHandle = { insert(text: string, replace?: boolean): void; focus(): void }
@@ -15,12 +15,11 @@ export type Option = { id: string; label: string; hint?: string; icon?: IconName
 type Saved = { files?: Attachment[]; model?: string; effort?: string; mode?: Mode }
 const read = (k: string): Saved => { try { return JSON.parse(local.get(k) || '{}') } catch { return {} } }
 const fine = () => matchMedia('(pointer:fine)').matches
-const LEVELS = [
+export const LEVELS = [
   { id: 'ask', label: 'Ask', short: 'Ask', icon: 'shield', about: 'Checks before commands and edits' },
   { id: 'edits', label: 'Allow edits', short: 'Edits', icon: 'pen', about: 'Edits files freely, asks for most commands' },
   { id: 'all', label: 'Allow everything', short: 'All', icon: 'bolt', about: 'Runs any command without asking' },
 ] as const
-const nice = (model: string) => /^[a-z]+$/.test(model) ? cap(model) : model
 const hasFiles = (e: DragEvent) => [...e.dataTransfer?.items ?? []].some((i) => i.kind === 'file')
 
 /** What the session may do without asking. A menu above the button, or a bottom sheet on phones (see style.css). */
@@ -33,14 +32,19 @@ function Permissions(p: { value: Permission; onChange: (v: Permission) => void }
       <For each={LEVELS}>{(x) => <div {...m().getOptionItemProps({ type: 'radio', value: x.id, checked: x.id === p.value })} class={'level ' + x.id}><Icon n={x.icon} /><span class="grow"><b>{x.label}</b><small>{x.about}</small></span><Show when={x.id === p.value}><Icon n="check" /></Show></div>}</For></div></div></Portal></Show></div>
 }
 
-function Tuning(p: { models: string[]; efforts: string[]; model: string; effort: string; onModel: (v: string) => void; onEffort: (v: string) => void }) {
-  const id = createUniqueId(); let box: HTMLDivElement | undefined
-  const service = useMachine(popover.machine, () => ({ id, positioning: { placement: 'top-end' as const, gutter: 8 }, initialFocusEl: () => box?.querySelector<HTMLElement>('input:checked') ?? null })), pop = createMemo(() => popover.connect(service, normalizeProps))
-  const choices = (name: string, list: () => string[], value: () => string, on: (v: string) => void) => <Show when={list().length}><Radios label={name} value={value()} items={['', ...list()].map((value) => ({ value }))} onChange={on}>{(x, on) => <><span class="clip">{!x.value ? 'Default' : name === 'Effort' ? cap(x.value) : nice(x.value)}</span><Show when={on()}><Icon n="check" /></Show></>}</Radios></Show>
-  return <div class="anchor end"><button {...pop().getTriggerProps()} class="ctl tuner" aria-label={`Model and effort: ${p.model || 'default model'}, ${p.effort || 'default'} effort`} title="Model and effort"><span class="clip">{p.model ? nice(p.model) : 'Default model'}<Show when={p.effort}><i>{cap(p.effort)}</i></Show></span><Icon n="chevd" /></button>
-    <Show when={pop().open}><Portal><div {...pop().getPositionerProps()} class="over"><div {...pop().getContentProps()} ref={box} class="pop sheetlet wider" onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); pop().setOpen(false) } }}>
+const level = (e: string) => e === 'xhigh' ? 'Extra high' : cap(e)
+/** The models of a login, the default first, and the effort levels of the chosen one. */
+function Tuning(p: { profile: Profile; model: string; effort: string; onModel: (v: string) => void; onEffort: (v: string) => void }) {
+  const id = createUniqueId(), [more, setMore] = createSignal(false); let box: HTMLDivElement | undefined
+  const service = useMachine(popover.machine, () => ({ id, positioning: { placement: 'top-end' as const, gutter: 8 }, initialFocusEl: () => box?.querySelector<HTMLElement>('input:checked') ?? null, onOpenChange: (e: { open: boolean }) => { if (e.open) setMore(false) } })), pop = createMemo(() => popover.connect(service, normalizeProps))
+  const all = createMemo(() => modelChoices(p.profile)), older = () => all().filter((m) => m.older), shown = createMemo(() => all().filter((m) => !m.older || more() || m.value === p.model)), efforts = createMemo(() => effortsOf(p.profile, p.model))
+  const name = () => { const x = all().find((m) => m.value === p.model); return x?.value ? x.label : x?.usual ?? 'Default model' }
+  return <div class="anchor end"><button {...pop().getTriggerProps()} class="ctl tuner" aria-label={`Model and effort: ${name()}${p.model ? '' : ' (default)'}, ${p.effort ? level(p.effort).toLowerCase() : 'default'} effort`} title="Model and effort"><span class="clip">{name()}<Show when={p.effort}><i>{level(p.effort)}</i></Show></span><Icon n="chevd" /></button>
+    <Show when={pop().open}><Portal><div {...pop().getPositionerProps()} class="over"><div {...pop().getContentProps()} ref={box} class="pop sheetlet wider" onKeyDown={(e) => { if (e.key === 'Enter' && (e.target as HTMLElement).tagName === 'INPUT') { e.preventDefault(); pop().setOpen(false) } }}>
       <h2 {...pop().getTitleProps()} class="phone-only">Model and effort</h2>
-      <div class="tune">{choices('Model', () => p.models, () => p.model, p.onModel)}{choices('Effort', () => p.efforts, () => p.effort, p.onEffort)}</div>
+      <div class="tune models"><Show when={p.profile.models.length}><Radios label="Model" value={p.model} items={shown()} onChange={p.onModel}>{(x, on) => <><span class="what"><b class="clip">{x.label}</b><Show when={!x.older && x.about}><small class="clip">{x.about}</small></Show></span><Show when={on()}><Icon n="check" /></Show></>}</Radios></Show>
+        <Show when={older().some((m) => m.value !== p.model)}><button class="quiet" aria-expanded={more()} onClick={() => setMore(!more())}><Icon n={more() ? 'chevd' : 'chev'} />{more() ? 'Hide older models' : 'Older models'}</button></Show></div>
+      <Show when={efforts().length} fallback={<Show when={p.profile.efforts.length}><p class="mut none">This model has no effort setting.</p></Show>}><Radios class="tune chips" label="Effort" value={p.effort} items={['', ...efforts()].map((value) => ({ value }))} onChange={p.onEffort}>{(x) => <>{x.value ? level(x.value) : 'Default'}</>}</Radios></Show>
       <button class="primary phone-only" onClick={() => pop().setOpen(false)}>Done</button></div></div></Portal></Show></div>
 }
 
@@ -58,15 +62,15 @@ export function Destination(p: { parts: string[]; dot: string; places: Place[] }
 
 export function Composer(p: {
   id: string; handle?: (h: ComposerHandle) => void; placeholder: string; profile?: Profile; initialModel?: string | null; target: JSX.Element; files: { machineId: string; checkoutId: string } | null
-  ready: boolean; running?: boolean; blocked?: string; history?: string[]; commands?: Option[]; compact?: boolean; rows?: number; permission?: Permission | null; onPermission: (p: Permission) => unknown; onSend: (m: Payload) => Promise<unknown>; onStop?: () => Promise<unknown>
+  ready: boolean; running?: boolean; blocked?: string; history?: string[]; commands?: Option[]; compact?: boolean; /** Used for one message, so its choices are not kept for the next. */ once?: boolean; rows?: number; permission?: Permission | null; onPermission: (p: Permission) => unknown; onSend: (m: Payload) => Promise<unknown>; onStop?: () => Promise<unknown>
 }) {
   const key = 'draft:' + p.id, okey = 'opts:' + p.id, menuId = 'menu-' + p.id, saved = read(okey)
   let box!: HTMLTextAreaElement, frame!: HTMLDivElement, act = '', hist = -1
-  const [text, setText] = createSignal(local.get(key)), [o, setO] = createSignal<Saved>({ ...saved, model: saved.model ?? p.initialModel ?? '' })
+  const [text, setText] = createSignal(local.get(key)), [o, setO] = createSignal<Saved>(saved)
   const [err, setErr] = createSignal(''), [busy, setBusy] = createSignal(false), [up, setUp] = createSignal(0), [tall, setTall] = createSignal(false), [want, setWant] = createSignal<Permission | null>(null)
   const [list, setList] = createSignal<{ kind: '@' | '/'; from: number; q: string } | null>(null), [found, setFound] = createSignal<string[] | null>(null), [pick, setPick] = createSignal(0)
-  const files = () => o().files ?? [], models = () => p.profile?.models ?? [], efforts = () => p.profile?.efforts ?? [], plan = () => o().mode === 'plan'
-  const model = () => models().includes(o().model ?? '') ? o().model! : '', effort = () => efforts().includes(o().effort ?? '') ? o().effort! : ''
+  const files = () => o().files ?? [], models = () => p.profile?.models ?? [], efforts = () => p.profile ? effortsOf(p.profile, model()) : [], plan = () => o().mode === 'plan'
+  const wanted = () => o().model ?? p.initialModel ?? '', model = () => models().includes(wanted()) ? wanted() : '', effort = () => efforts().includes(o().effort ?? '') ? o().effort! : ''
   // Shown at once; the saved value takes over when it arrives.
   const permission = () => want() ?? p.permission ?? p.profile?.permission ?? 'ask'
   createEffect(on(createMemo(() => p.permission), () => setWant(null)))
@@ -137,7 +141,7 @@ export function Composer(p: {
     if (!can()) return
     setBusy(true); setErr(''); setList(null)
     act ||= actionId() // the same id is reused if this exact message is retried
-    try { await p.onSend({ text: text(), attachments: files().map((f) => f.id), model: model() || null, effort: effort() || null, mode: o().mode ?? 'default', actionId: act }); change(''); set({ files: [], mode: 'default' }); setTall(false); hist = -1 } catch (e: any) { setErr(e.message) } finally { setBusy(false) }
+    try { await p.onSend({ text: text(), attachments: files().map((f) => f.id), model: model() || null, effort: effort() || null, mode: o().mode ?? 'default', actionId: act }); change(''); if (p.once) local.set(okey, ''); else set({ files: [], mode: 'default' }); setTall(false); hist = -1 } catch (e: any) { setErr(e.message) } finally { setBusy(false) }
   }
   const keys = (e: KeyboardEvent) => {
     if (e.isComposing) return
@@ -170,7 +174,7 @@ export function Composer(p: {
       <button class={'ctl plan-btn' + (plan() ? ' on' : '')} aria-label="Plan" aria-pressed={plan()} title="Plan first (Shift+Tab)" onClick={() => set({ mode: plan() ? 'default' : 'plan' })}><Icon n="list" /><span>Plan</span></button>
       <Show when={p.profile?.permission}><Permissions value={permission()} onChange={(v) => void permit(v)} /></Show>
       <span class="push" />
-      <Show when={models().length + efforts().length}><Tuning models={models()} efforts={efforts()} model={model()} effort={effort()} onModel={(model) => set({ model })} onEffort={(effort) => set({ effort })} /></Show>
+      <Show when={models().length + efforts().length ? p.profile : undefined}>{(x) => <Tuning profile={x()} model={model()} effort={effort()} onModel={(model) => set({ model })} onEffort={(effort) => set({ effort })} />}</Show>
       <Show when={p.running && p.onStop}><button class="act stop" aria-label="Stop" title="Stop" onClick={() => { setErr(''); p.onStop!().catch((e) => setErr(e.message)) }}><Icon n="stop" /></button></Show>
       <Show when={!p.running || filled()}><button class="act primary" aria-label={p.running ? 'Queue' : 'Send'} title={p.running ? 'Queue for after this turn' : 'Send'} onClick={send} disabled={!can()} aria-busy={busy()}><Icon n={p.running ? 'clock' : 'arrow'} /></button></Show></div>
     <Show when={drops().dragging}><div class="dropzone"><span class="row"><Icon n="image" />Drop images to attach</span></div></Show>

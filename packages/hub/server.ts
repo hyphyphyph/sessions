@@ -82,12 +82,18 @@ export async function startHub(cfg: Config) {
   const admin = (c: Context<Env>) => c.get('user').isAdmin ? c.get('user') : fail(404, 'Not found.')
   api.get('/state', async (c) => {
     const u = c.get('user')
-    return c.json({ me: { id: u.id, name: u.name ?? u.email ?? 'You', email: u.email, isAdmin: u.isAdmin, csrf: u.csrf }, contact: cfg.ADMIN_CONTACT, threads: await svc.threads(u.id, (c.req.query('q') ?? '').slice(0, 200)), machines: await svc.machines(u) })
+    return c.json({ me: { id: u.id, name: u.name ?? u.email ?? 'You', email: u.email, isAdmin: u.isAdmin, csrf: u.csrf }, contact: cfg.ADMIN_CONTACT, threads: await svc.threads(u.id, (c.req.query('q') ?? '').slice(0, 200)), projects: await svc.projects(u.id), machines: await svc.machines(u) })
   })
   api.post('/threads', async (c) => {
-    const b = await body(c, z.object({ target: Target, permission: Permission.nullish() }).and(Message))
-    return c.json({ id: await svc.create(c.get('user'), b.target, b, b.permission) })
+    const b = await body(c, z.object({ target: Target, permission: Permission.nullish(), projectId: Uuid.nullish() }).and(Message))
+    return c.json({ id: await svc.create(c.get('user'), b.target, b, b.permission, b.projectId) })
   })
+  api.post('/projects', async (c) => { const b = await body(c, z.object({ machineId: Uuid, checkoutId: Id })); return c.json({ id: await svc.addProject(c.get('user'), b.machineId, b.checkoutId) }) })
+  api.put('/projects/:id', async (c) => {
+    await svc.editProject(c.get('user'), uuid(c), await body(c, z.object({ name: z.string().trim().min(1).max(100), machineId: Uuid, checkoutId: Id, profileId: Id.nullable(), model: Model.nullable(), permission: Permission.nullable() })))
+    return c.json({ ok: true })
+  })
+  api.delete('/projects/:id', async (c) => { await svc.removeProject(c.get('user'), uuid(c)); return c.json({ ok: true }) })
   api.patch('/threads/:id', async (c) => {
     const b = await body(c, z.object({ title: z.string().trim().min(1).max(120).optional(), pinned: z.boolean().optional(), archived: z.boolean().optional() }))
     const t = await svc.thread(c.get('user').id, uuid(c))

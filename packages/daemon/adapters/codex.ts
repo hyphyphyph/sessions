@@ -6,6 +6,7 @@ import { LIMITS, type FileDiff } from '../../protocol/index.ts'
 import { exec, profileEnv } from '../env.ts'
 import { bound, clean } from '../redact.ts'
 import { VERSION, type LocalProfile } from '../config.ts'
+import { fromCodex } from './models.ts'
 import type { Adapter, Outcome, RunContext, Running } from './types.ts'
 
 type Msg = { id?: number | string; method?: string; params?: any; result?: any; error?: { message: string } }
@@ -61,9 +62,10 @@ export const codex: Adapter = {
       await timeout(r.init(), 15_000)
       const a = await timeout(account(r, p), 15_000)
       if (a !== 'ok') return { status: a === 'signed_out' ? 'signed_out' : 'error', version, fix: `${a === 'signed_out' ? '' : 'This login is not a ChatGPT subscription. '}Run: sessions login ${p.id}`, models: [], efforts: [] }
-      const list = await timeout(r.call('model/list', {}), 15_000).catch(() => ({ data: [] }))
-      return { status: 'ready', version, models: list.data.map((m: any) => m.model ?? m.id).filter((m: any) => typeof m === 'string' && /^[\w.:/-]{1,80}$/.test(m)).slice(0, 60),
-        efforts: [...new Set<string>(list.data.flatMap((m: any) => (m.supportedReasoningEfforts ?? []).map((x: any) => x.reasoningEffort)))].filter((x) => /^[a-z]{1,20}$/.test(x)).slice(0, 10) }
+      const rows: any[] = []; let cursor: string | null = null
+      try { for (let n = 0; n < 5 && (!n || cursor); n++) { const page: any = await timeout(r.call('model/list', cursor ? { cursor } : {}), 15_000); rows.push(...page.data ?? []); cursor = page.nextCursor ?? null } } catch { /* what arrived so far is still right */ }
+      const own: any = await timeout(r.call('config/read', {}), 5_000).catch(() => null) // unknown to older versions
+      return { status: 'ready', version, ...fromCodex(rows, own?.config?.model) }
     } catch (e: any) { return { status: 'error', version, fix: clean(e.message).slice(0, 300), models: [], efforts: [] } } finally { r.close() }
   },
   start(c: RunContext): Running {

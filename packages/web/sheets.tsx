@@ -1,7 +1,8 @@
 import { batch, createEffect, createMemo, createSignal, For, Index, Match, on, onCleanup, Show, Switch } from 'solid-js'
-import type { FileDiff, HandoffPreview, MachineView, ThreadSummary } from '../protocol/index.ts'
+import type { FileDiff, HandoffPreview, MachineView, ProjectView, ThreadSummary } from '../protocol/index.ts'
 import { actionId, ago, api, hub, type State } from './api.ts'
-import { cap, Check, Copy, Diff, Err, Fold, Icon, Select, Sheet, UpdateNote } from './ui.tsx'
+import { LEVELS } from './composer.tsx'
+import { cap, Check, Copy, Diff, Err, Fold, Icon, modelChoices, Select, Sheet, UpdateNote } from './ui.tsx'
 
 const size = (n: number) => n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`
 export const profileText = (p: { adapter: string; label: string; simulated: boolean; status: string }) => `${cap(p.adapter)} · ${p.label}${p.simulated ? ' (simulated)' : ''}${p.status === 'ready' ? '' : ' · ' + ({ signed_out: 'signed out', missing_cli: 'CLI missing', checking: 'checking', error: 'problem' } as any)[p.status]}`
@@ -39,7 +40,7 @@ export function MoveSheet(p: { t: ThreadSummary; draft: string; onClose: () => v
     <div class="stack">
       <Select label="Machine" value={sel().m} disabled={busy()} items={usable().map((x) => ({ value: x.id, label: `${x.name}${x.id === t.target.machineId ? ' (current)' : ''}${x.online ? '' : ' · offline'}` }))} onChange={(v) => { const l = usable().find((x) => x.id === v)?.inventory?.profiles; batch(() => { setModel(''); setSel({ m: v, p: l?.find((x) => x.status === 'ready' && x.adapter === t.label.adapter)?.id ?? l?.[0]?.id ?? '' }) }) }} />
       <Select label="Login" value={sel().p} disabled={busy()} items={profiles().map((x) => ({ value: x.id, label: profileText(x) + (sel().m === t.target.machineId && x.id === t.target.profileId ? ' · current' : '') }))} onChange={(v) => batch(() => { setModel(''); setSel({ ...sel(), p: v }) })} />
-      <Select label="Model" value={model()} disabled={busy()} items={[{ value: '', label: 'Default' }, ...(login()?.models ?? []).map((x) => ({ value: x, label: x }))]} onChange={setModel} />
+      <Select label="Model" value={model()} disabled={busy()} items={modelChoices(login())} onChange={setModel} />
     </div>
     <Show when={same()}><p class="mut">This is the current destination. Choose another login or machine.</p></Show>
     <Show when={!same() && !pv() && !err()}><p class="mut" role="status">Checking files and destination…</p></Show>
@@ -66,6 +67,27 @@ export function DiffSheet(p: { t: ThreadSummary; onClose: () => void }) {
   return <Sheet title="Changes" onClose={p.onClose} side><small class="path" title={p.t.path}><bdi>{p.t.label.machine}:{p.t.path}</bdi></small><Err m={err()} />
     <Show when={d()} fallback={<Show when={!err()}><p class="mut">Reading the checkout…</p></Show>}><Show when={!d().files.length}><p class="mut">{d().head ? 'No uncommitted changes.' : 'No Git history to compare with.'}</p></Show>
       <div><For each={d().files}>{(f: FileDiff) => <Diff f={f} open={d().files.length < 6} />}</For></div><Show when={d().truncated}><p class="mut">Some of this diff is too large to show here.</p></Show></Show></Sheet>
+}
+
+/** The home directory is written the way people know it. */
+export const tilde = (path: string) => path.replace(/^(\/(home|Users)\/[^/]+|\/root)(?=\/|$)/, '~')
+/** What new sessions in a project start with. */
+export function ProjectSheet(p: { p: ProjectView; ms: MachineView[]; onClose: () => void; onRemoved: () => void }) {
+  const x = p.p, [name, setName] = createSignal(x.name), [mid, setMid] = createSignal(x.machineId), [cid, setCid] = createSignal(x.checkoutId), [pid, setPid] = createSignal(x.profileId ?? ''), [model, setModel] = createSignal(x.model ?? ''), [level, setLevel] = createSignal<string>(x.permission ?? ''), [err, setErr] = createSignal(''), [busy, setBusy] = createSignal(false)
+  const m = () => p.ms.find((m) => m.id === mid()), folders = () => m()?.inventory?.checkouts ?? [], login = () => m()?.inventory?.profiles.find((l) => l.id === pid())
+  const here = () => mid() === x.machineId, gone = () => here() && !folders().some((c) => c.id === x.checkoutId) // still the default until another is chosen
+  const machine = (v: string) => batch(() => { setMid(v); setPid(''); setModel(''); setCid(here() ? x.checkoutId : folders().find((c) => c.projectId === x.key && !c.worktree)?.id ?? '') })
+  const act = async (f: () => Promise<unknown>, then: () => void) => { setBusy(true); setErr(''); try { await f(); then() } catch (e: any) { setErr(e.message) } finally { setBusy(false) } }
+  return <Sheet title="Project settings" onClose={p.onClose}><form class="stack" onSubmit={(e) => { e.preventDefault(); void act(() => api('PUT', `/api/projects/${x.id}`, { name: name().trim(), machineId: mid(), checkoutId: cid(), profileId: pid() || null, model: model() || null, permission: level() || null }), p.onClose) }}>
+    <label class="f">Name<input type="text" aria-label="Project name" maxLength={100} value={name()} onInput={(e) => setName(e.target.value)} /></label>
+    <p class="mut">New sessions start with these. Each can use something else, and existing sessions keep what they have.</p>
+    <Select label="Machine" value={mid()} onChange={machine} items={[...(m() ? [] : [{ value: mid(), label: 'Not available to you' }]), ...p.ms.map((m) => ({ value: m.id, label: m.name + (m.online ? '' : ' · offline') }))]} />
+    <Select label="Folder" value={cid()} onChange={setCid} items={[...(gone() ? [{ value: x.checkoutId, label: `${tilde(x.path)} · not found` }] : []), ...folders().map((c) => ({ value: c.id, label: tilde(c.path) }))]} />
+    <Select label="Login" value={pid()} onChange={(v) => batch(() => { setPid(v); setModel('') })} items={[{ value: '', label: 'Any that is ready' }, ...(x.profileId && here() && !m()?.inventory?.profiles.some((l) => l.id === x.profileId) ? [{ value: x.profileId, label: `${x.profileId} · not found` }] : []), ...(m()?.inventory?.profiles ?? []).map((l) => ({ value: l.id, label: profileText(l) }))]} />
+    <Show when={login()?.models.length}><Select label="Model" value={model()} onChange={setModel} items={modelChoices(login())} /></Show>
+    <Select label="Permissions" value={level()} onChange={setLevel} items={[{ value: '', label: 'The login’s default' }, ...LEVELS.map((l) => ({ value: l.id, label: `${l.label} · ${l.about}` }))]} />
+    <Show when={level() === 'all'}><small class="warn-t">Every new session here will run commands without asking.</small></Show><Err m={err()} />
+    <div class="actions"><Show when={x.empty}><button type="button" class="danger" disabled={busy()} title="The folder on the machine stays" onClick={() => void act(() => api('DELETE', `/api/projects/${x.id}`), p.onRemoved)}>Remove project</button></Show><button class="primary push" disabled={busy() || !name().trim() || !cid()}>Save</button></div></form></Sheet>
 }
 
 export function Machines(p: { s: State; onBack: () => void; onAdd: () => void }) {

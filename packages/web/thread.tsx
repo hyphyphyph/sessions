@@ -5,7 +5,7 @@ import { api, ago, local, log, now } from './api.ts'
 import { Md } from './markdown.tsx'
 import { Shot, type OnImage } from './shot.tsx'
 import { answerText, changed, duration, group, kind, summarize, turns, type Ask as AskItem, type Block, type Tool, type Turn } from './turns.ts'
-import { cap, Check, Copy, Diff, Err, Fold, Icon, labelText, Radios, Sheet } from './ui.tsx'
+import { cap, Check, Copy, Diff, Err, Fold, Icon, labelText, modelName, Radios, Sheet } from './ui.tsx'
 
 const ICONS = { command: 'cmd', read: 'file', edit: 'edit', search: 'search', web: 'globe', agent: 'agent', other: 'tool' } as const
 const status = (t: Tool, live: boolean) => !t.done ? (!live ? 'not finished' : t.waiting ? 'waiting' : 'running') : t.done.status === 'declined' ? 'declined' : t.done.exitCode != null ? `exit ${t.done.exitCode}` : t.done.status === 'failed' ? 'failed' : ''
@@ -78,7 +78,7 @@ function TurnView(p: TurnProps) {
   const t = p.t, agent = () => t.who.split(' · ')[0]!, live = () => t.live, end = () => t.end!, count = (k: 'additions' | 'deletions') => t.files.reduce((n, f) => n + f[k], 0)
   return <section class="turn" aria-label={t.user ? `Turn: ${t.user.text.slice(0, 60)}` : 'Activity'}>
     <Show when={t.user}><UserMessage t={t} onReuse={p.onReuse} onImage={p.onImage} /></Show>
-    <Show when={t.head && (t.blocks.length > 0 || t.plan || live())}><div class="who row"><b>{agent()}</b><small class="clip">{t.who.split(' · ').slice(1).join(' · ')}{t.model ? ` · ${t.model}` : ''}</small></div></Show>
+    <Show when={t.head && (t.blocks.length > 0 || t.plan || live())}><div class="who row"><b>{agent()}</b><small class="clip">{t.who.split(' · ').slice(1).join(' · ')}{t.model ? ` · ${modelName(t.model)}` : ''}</small></div></Show>
     <Show when={t.plan}><Steps p={t.plan!} live={live()} /></Show>
     <For each={t.blocks}>{(b, i) => b.k === 'text' ? <Md text={b.text} images={b.images} onImage={p.onImage} /> : b.k === 'tools' ? <Tools tools={b.tools} live={live()} last={i() === t.blocks.length - 1} onImage={p.onImage} /> : b.k === 'ask' ? <Ask a={b} machine={p.machine} live={live()} online={p.online} agent={agent()} />
       : <div class={'notice ' + b.b.level} role={b.b.level === 'error' && t.last ? 'alert' : undefined}><Icon n={b.b.level === 'info' ? 'fold' : 'hand'} /><div><div>{b.b.message}</div><Show when={b.b.resetsAt}><div class="mut">Resets {new Date(b.b.resetsAt!).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}</div></Show><Show when={b.b.recovery}><div class="mut">{b.b.recovery}</div></Show><Show when={b.b.code === 'limit' && t.last}><button class="line" style={{ 'margin-top': '8px' }} onClick={p.onMove}><Icon n="swap" />Switch login</button></Show></div></div>}</For>

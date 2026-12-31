@@ -49,11 +49,12 @@ Access to a machine means shell access as that user. For people who do not trust
 
 - Paste, drop or attach up to 6 images (PNG, JPEG, WebP, GIF; 4 MB each). They are stored on the hub with the conversation.
 - Images the agent shows appear in the conversation; click one to enlarge it. This covers images returned by tools, such as screenshots, and `![description](path)` for files in the project or the temporary folder (8 MB each, 30 per turn). A copy is kept on the hub, so it stays when the file changes. Images from other websites are not loaded.
+- A project holds what its sessions start with: machine, folder, login, model and permissions. The **+** next to a project in the sidebar starts a session with these; **…** changes them. A session can use another folder, machine or login and still belongs to its project. Changing the defaults does not affect existing sessions. **New project** creates a folder or uses a repository that is already there. A session started without a project goes to the one for its folder, which is added if needed.
 - `@` finds a file in the project. `/` opens commands. Up arrow in an empty box recalls earlier prompts.
 - Ctrl+K (⌘K) finds sessions by title or content and runs commands. `?` lists the shortcuts.
 - Settings can turn on notifications for when a session needs you or finishes. They work while Sessions is open in a background tab.
 - **Delete** in the session menu removes its messages and images from the hub. Files, worktrees and the agent's own session files on the machine stay, as do existing database backups.
-- **Plan** (Shift+Tab) asks for a proposal before anything changes. Model and effort apply to the message you are sending.
+- **Plan** (Shift+Tab) asks for a proposal before anything changes. Model and effort apply to the message you are sending. The models are the ones Claude Code or Codex reports for that login, with the effort levels each supports. The list is refreshed every few minutes.
 - While a turn runs, a follow-up can be queued. The hub sends it when the turn completes, even with the browser closed. If the turn stops or fails, it waits for you.
 
 ## Moving a conversation

@@ -1,4 +1,4 @@
-import { A, Route, Router, useNavigate, useParams, type RouteSectionProps } from '@solidjs/router'
+import { A, Route, Router, useLocation, useNavigate, useParams, type RouteSectionProps } from '@solidjs/router'
 import * as dialog from '@zag-js/dialog'
 import * as listbox from '@zag-js/listbox'
 import * as tree from '@zag-js/tree-view'
@@ -6,11 +6,11 @@ import { normalizeProps, useMachine } from '@zag-js/solid'
 import { batch, createComputed, createEffect, createMemo, createSignal, createUniqueId, For, Match, on, onCleanup, onMount, Show, Switch, type JSX } from 'solid-js'
 import { render } from 'solid-js/web'
 import './style.css'
-import type { Checkout, Folder, MachineView, Permission, Target, ThreadSummary } from '../protocol/index.ts'
+import type { Checkout, Folder, MachineView, Permission, ProjectView, Target, ThreadSummary } from '../protocol/index.ts'
 import { ago, api, auth, connectHub, hub, linked, local, log, refresh, removed, signedOut, type State } from './api.ts'
-import { Composer, Destination, Queued, type ComposerHandle, type Option } from './composer.tsx'
+import { Composer, Destination, Queued, type ComposerHandle, type Option, type Payload } from './composer.tsx'
 import { canNotify, mod, notifying, Palette, setNotify, Shortcuts, watchNotices, type Action } from './palette.tsx'
-import { DiffSheet, Enroll, Machines, MoveSheet, profileText } from './sheets.tsx'
+import { DiffSheet, Enroll, Machines, MoveSheet, ProjectSheet, tilde } from './sheets.tsx'
 import { RunStatus, seenKey, Transcript } from './thread.tsx'
 import { cap, Check, Err, Icon, Select, Sheet, sheetOpen, UpdateNote, type Choice } from './ui.tsx'
 
@@ -18,11 +18,11 @@ const themes = ['system', 'light', 'dark'] as const
 const applyTheme = (t: string) => { if (t && t !== 'system') document.documentElement.dataset.theme = t; else delete document.documentElement.dataset.theme }
 applyTheme(local.get('theme'))
 
-const [sheet, setSheet] = createSignal<'' | 'machines' | 'enroll' | 'move' | 'diff' | 'thread' | 'user' | 'find' | 'keys'>(''), [drawer, setDrawer] = createSignal(false), [folded, setFolded] = createSignal(local.get('folded') === '1')
+const [sheet, setSheet] = createSignal<'' | 'machines' | 'enroll' | 'move' | 'diff' | 'thread' | 'user' | 'find' | 'keys'>(''), [edited, setEdited] = createSignal(''), [drawer, setDrawer] = createSignal(false), [folded, setFolded] = createSignal(local.get('folded') === '1')
 const close = () => setSheet('')
-const ID = /^[0-9a-f-]{36}$/, threads = () => hub.state?.threads ?? []
+const ID = /^[0-9a-f-]{36}$/, threads = () => hub.state?.threads ?? [], projects = () => hub.state?.projects ?? []
 /** The open thread's id, and the thread itself unless it is gone or not ours. */
-function useThread() { const params = useParams(), id = () => params.id ?? null; return { id, t: createMemo(() => threads().find((x) => x.id === id())) } }
+function useThread() { const params = useParams(), at = useLocation(), id = () => at.pathname.startsWith('/s/') ? params.id ?? null : null; return { id, t: createMemo(() => threads().find((x) => x.id === id())) } }
 function useGo() { const navigate = useNavigate(); return (to: string, replace = false) => { setDrawer(false); navigate(to, { replace }) } }
 
 /** What every page shares: the connection, the sidebar, shortcuts and dialogs. */
@@ -53,7 +53,8 @@ const usable = () => hub.state?.machines.filter((m) => m.granted && !m.revoked) 
 function Main(p: { s: State; t?: ThreadSummary; children: JSX.Element }) {
   const go = useGo()
   const actions = (): Action[] => [
-    { id: 'new', label: 'New session', icon: 'plus', run: () => go('/new') },
+    { id: 'new', label: 'New session', icon: 'plus', run: () => go('/new') }, { id: 'project', label: 'New project', icon: 'folder', run: () => go('/new-project') },
+    ...projects().map((x) => ({ id: 'in:' + x.id, label: `New session in ${x.name}`, icon: 'plus' as const, quiet: true, run: () => go('/p/' + x.id) })),
     ...(p.t ? [{ id: 'move', label: 'Continue on another login or machine', icon: 'swap' as const, run: () => setSheet('move') }, { id: 'diff', label: 'Show changes', icon: 'diff' as const, run: () => setSheet('diff') }, { id: 'opts', label: 'Session options', icon: 'more' as const, run: () => setSheet('thread') }] : []),
     { id: 'machines', label: 'Machines', icon: 'host', run: () => setSheet('machines') }, { id: 'user', label: 'Settings', icon: 'tune', run: () => setSheet('user') }, { id: 'keys', label: 'Keyboard shortcuts', icon: 'cmd', run: () => setSheet('keys') },
   ]
@@ -66,6 +67,7 @@ function Main(p: { s: State; t?: ThreadSummary; children: JSX.Element }) {
       <Match when={sheet() === 'move' && p.t} keyed>{(t) => <MoveSheet t={t} draft={local.get('draft:' + t.id)} onClose={close} onDone={(sent) => { if (sent) local.set('draft:' + t.id, ''); close() }} />}</Match>
       <Match when={sheet() === 'diff' && p.t} keyed>{(t) => <DiffSheet t={t} onClose={close} />}</Match>
       <Match when={sheet() === 'thread' && p.t} keyed>{(t) => <ThreadMenu t={t} onClose={close} onMove={() => setSheet('move')} onDeleted={() => { close(); go('/new', true) }} />}</Match>
+      <Match when={projects().find((x) => x.id === edited())} keyed>{(x) => <ProjectSheet p={x} ms={usable()} onClose={() => setEdited('')} onRemoved={() => { setEdited(''); if (location.pathname === '/p/' + x.id) go('/new', true) }} />}</Match>
       <Match when={sheet() === 'user'}><UserMenu s={p.s} onClose={close} onKeys={() => setSheet('keys')} /></Match>
       <Match when={sheet() === 'find'}><Palette actions={actions()} go={(id) => go('/s/' + id)} onClose={close} /></Match>
       <Match when={sheet() === 'keys'}><Shortcuts onClose={close} /></Match>
@@ -81,10 +83,17 @@ function Home() {
   createEffect(() => { const l = threads(); if (l.length) { const last = local.get('last'); go('/s/' + (l.find((t) => t.id === last) ?? l.find((t) => !t.archived) ?? l[0]!).id, true) } })
   return <Show when={!threads().length}><New /></Show>
 }
-function New() {
-  const go = useGo(), s = () => hub.state!
-  return <Show when={usable().length} fallback={<><header class="top row"><Nav /><b>Sessions</b></header><div class="center"><h2>No machine assigned</h2><Show when={s().me.isAdmin} fallback={<p>Ask {s().contact} to give you access to a machine. It will appear here on its own.</p>}><p class="mut">Connect a Linux machine to run Claude Code or Codex on it.</p><button class="primary" onClick={() => setSheet('enroll')}>Add machine</button></Show></div></>}>
-    <NewSession ms={usable()} head={<Nav />} onCreated={async (n) => { await refresh(); go('/s/' + n) }} /></Show>
+/** What starting something needs: a machine. */
+function Usable(p: { children: JSX.Element }) {
+  const s = () => hub.state!
+  return <Show when={usable().length} fallback={<><header class="top row"><Nav /><b>Sessions</b></header><div class="center"><h2>No machine assigned</h2><Show when={s().me.isAdmin} fallback={<p>Ask {s().contact} to give you access to a machine. It will appear here on its own.</p>}><p class="mut">Connect a Linux machine to run Claude Code or Codex on it.</p><button class="primary" onClick={() => setSheet('enroll')}>Add machine</button></Show></div></>}>{p.children}</Show>
+}
+const New = () => <Usable><NewSession /></Usable>
+const NewProject = () => <Usable><StartProject /></Usable>
+/** One click from the sidebar: a new session with everything the project already knows. */
+function InProject() {
+  const params = useParams(), x = createMemo(() => projects().find((x) => x.id === params.id))
+  return <Show when={x()} keyed fallback={<><header class="top row"><Nav /></header><div class="center"><h2>This project is not available</h2><p class="mut">It was removed, or you no longer have access to its machine.</p><A class="btn primary" href="/new">New session</A></div></>}>{(x) => <Usable><NewSession project={x} /></Usable>}</Show>
 }
 function Open() {
   const { id, t } = useThread()
@@ -97,14 +106,22 @@ function Sidebar(p: { s: State; many: boolean }) {
   const [old, setOld] = createSignal(false)
   const service = useMachine(dialog.machine, () => ({ id: 'sidebar', open: drawer(), 'aria-label': 'Sessions', preventScroll: false, onOpenChange: (e: { open: boolean }) => setDrawer(e.open) })), box = createMemo(() => dialog.connect(service, normalizeProps))
   const content = createMemo(() => { const x = box().getContentProps(); return box().open ? x : { id: x.id, 'aria-label': 'Sessions' } })
-  const groups = createMemo(() => { const m = Map.groupBy(p.s.threads.filter((t) => !t.archived), (t) => t.pinned ? 'Pinned' : t.project), gone = p.s.threads.filter((t) => t.archived); if (old() && gone.length) m.set('Archived', gone); return m })
-  const names = () => [...groups().keys()].sort((a, b) => a === 'Pinned' ? -1 : b === 'Pinned' ? 1 : 0), open = (x: 'machines' | 'user' | 'find') => { setDrawer(false); setSheet(x) }
+  const groups = createMemo(() => { const m = Map.groupBy(p.s.threads.filter((t) => !t.archived), (t) => t.pinned ? 'Pinned' : t.projectId), gone = p.s.threads.filter((t) => t.archived); if (old() && gone.length) m.set('Archived', gone); return m })
+  // Projects by their latest activity. One whose sessions are all archived steps aside; one without any stays, ready to be used.
+  const live = createMemo(() => { const l = new Map<string, number>(); for (const t of p.s.threads) if (!t.archived) l.set(t.projectId, Math.max(l.get(t.projectId) ?? 0, t.updatedAt)); return l })
+  const order = createMemo(() => { const at = (x: ProjectView) => Math.max(live().get(x.id) ?? 0, x.empty ? x.createdAt : 0); return p.s.projects.filter((x) => x.empty || live().has(x.id)).sort((a, b) => at(b) - at(a)) })
+  const open = (x: 'machines' | 'user' | 'find') => { setDrawer(false); setSheet(x) }
+  const List = (g: { of: string }) => <For each={groups().get(g.of)}>{(t) => <Item t={t} s={p.s} many={p.many} />}</For>
   return <><Show when={drawer()}><div {...box().getBackdropProps()} class="scrim" /></Show><aside {...content()}>
     <div class="row brand">Sessions<button class="icon push desk" aria-label="Hide sidebar" title="Hide sidebar" onClick={() => { setFolded(true); local.set('folded', '1') }}><Icon n="panel" /></button></div>
     <A class="btn item" href="/new" onClick={() => setDrawer(false)}><Icon n="plus" />New session</A>
+    <A class="btn item" href="/new-project" onClick={() => setDrawer(false)}><Icon n="folder" />New project</A>
     <button class="item" onClick={() => open('find')}><Icon n="search" />Search<kbd class="meta desk">{mod}K</kbd></button>
-    <nav class="list" aria-label="Session list"><For each={names()}>{(g) => <div><div class="label"><span class="clip">{g}</span></div><For each={groups().get(g)}>{(t) => <Item t={t} s={p.s} many={p.many} />}</For></div>}</For>
-      <Show when={!groups().size}><p class="mut none">No sessions yet.</p></Show>
+    <nav class="list" aria-label="Session list"><Show when={groups().has('Pinned')}><div class="label"><span class="clip">Pinned</span></div><List of="Pinned" /></Show>
+      <For each={order()}>{(x) => <div role="group" aria-label={x.name}><div class="label project"><span class="clip" title={x.path || x.name}>{x.name}</span><button class="icon more" aria-label={`Settings of ${x.name}`} title="Project settings" onClick={() => { setDrawer(false); setEdited(x.id) }}><Icon n="more" /></button><A class="btn icon" href={'/p/' + x.id} aria-label={`Start a session in ${x.name}`} title={`New session in ${x.name}`} onClick={() => setDrawer(false)}><Icon n="plus" /></A></div>
+        <Show when={x.empty}><p class="mut none">No sessions yet.</p></Show><List of={x.id} /></div>}</For>
+      <Show when={groups().has('Archived')}><div class="label"><span class="clip">Archived</span></div><List of="Archived" /></Show>
+      <Show when={!groups().size && !order().length}><p class="mut none">No sessions yet.</p></Show>
       <Show when={p.s.threads.some((t) => t.archived)}><button class="item mut" onClick={() => setOld(!old())}>{old() ? 'Hide archived' : 'Show archived'}</button></Show></nav>
     <button class="item" onClick={() => open('machines')}><Icon n="host" />Machines<span class="meta">{p.s.machines.filter((m) => m.online).length} online</span></button>
     <button class="item" onClick={() => open('user')}><Icon n="agent" /><span class="clip">{p.s.me.name}</span></button>
@@ -141,40 +158,69 @@ function ThreadComposer(p: { handle: (h: ComposerHandle) => void; t: ThreadSumma
     target={<button class="target" onClick={p.onMove} title={t.path} aria-label={`Destination: ${cap(t.label.adapter)}, ${t.label.profile}, ${t.label.machine}. Change`}><span class={'dot ' + (!linked() ? '' : p.m?.online ? 'on' : 'bad')} /><span class="clip">{cap(t.label.adapter)}<i>{t.label.profile}</i><i>{t.label.machine}</i></span><Icon n="chevd" /></button>} />
 }
 
-/** A session that has not started: choose the project above, write below as in any session. */
-function NewSession(p: { ms: MachineView[]; head: JSX.Element; onCreated: (id: string) => Promise<void> }) {
-  const last = (k: string): Partial<Target> => { try { return JSON.parse(local.get('target:' + k) || '{}') } catch { return {} } }, before = last('any')
-  const [mid, setMid] = createSignal(p.ms.find((m) => m.id === before.machineId && m.online)?.id ?? p.ms.find((m) => m.online)?.id ?? p.ms[0]!.id), [cid, setCid] = createSignal(before.checkoutId ?? ''), [pid, setPid] = createSignal('')
-  const m = () => p.ms.find((x) => x.id === mid()) ?? p.ms[0]!, ps = () => m().inventory?.profiles ?? [], folder = () => m().inventory?.folder
+const before = (): Partial<Target> => { try { return JSON.parse(local.get('target:any') || '{}') } catch { return {} } }
+/** The machine used last, unless it is offline and another is not. */
+const likely = (id?: string | null) => (usable().find((m) => m.id === id && m.online) ?? usable().find((m) => m.online) ?? usable()[0]!).id
+/** Folders on a machine that hold a project, the last used first. The machine is asked to look again. */
+function useFolders(m: () => MachineView) {
   const recent = createMemo(() => { const l = new Map<string, number>(); for (const t of threads()) if (t.target.machineId === m().id) l.set(t.target.checkoutId, Math.max(l.get(t.target.checkoutId) ?? 0, t.updatedAt)); return l })
   const used = (c: Checkout) => Math.max(recent().get(c.id) ?? 0, c.activeAt ?? 0), cs = createMemo(() => [...m().inventory?.checkouts ?? []].sort((a, b) => used(b) - used(a) || a.project.localeCompare(b.project)))
-  // The choice is kept by id: the list may reorder, but the message must not end up in another project.
-  createComputed(() => { if (!cs().some((c) => c.id === cid())) setCid(cs()[0]?.id ?? '') })
-  const c = () => cs().find((x) => x.id === cid()), remembered = createMemo(() => last(c()?.projectId ?? ''))
-  const x = () => ps().find((x) => x.id === pid()) ?? ps().find((x) => x.id === remembered().profileId && x.status === 'ready') ?? ps().find((x) => x.status === 'ready') ?? ps()[0]
+  createEffect(on(createMemo(() => m().online && m().inventory?.folder ? m().id : ''), (id) => { if (id) api('POST', `/api/machines/${id}/projects/scan`, {}).catch(() => {}) }))
+  return { used, cs }
+}
+const Title = (p: { children: JSX.Element }) => <header class="top row"><Nav /><h1 style={{ 'font-size': '14px' }}>{p.children}</h1></header>
+
+/** A session that has not started: where it works above, write below as in any session. In a project its defaults are filled in, and changes count for this session only. */
+function NewSession(p: { project?: ProjectView }) {
+  const go = useGo(), home = p.project, last = before(), own = home && usable().find((m) => m.id === home.machineId)
+  const [mid, setMid] = createSignal(own?.id ?? likely(last.machineId)), [cid, setCid] = createSignal((home ?? last).checkoutId ?? ''), [pid, setPid] = createSignal(''), [browse, setBrowse] = createSignal(false)
+  const m = () => usable().find((x) => x.id === mid()) ?? usable()[0]!, ps = () => m().inventory?.profiles ?? [], { cs, used } = useFolders(m)
+  // The choice is kept by id: the list may reorder, but the message must not end up in another project. For the same reason a project without a folder here does not get just any.
+  createComputed(() => { if (!cs().some((c) => c.id === cid())) setCid((home ? cs().find((c) => c.id === home.checkoutId && m().id === home.machineId) ?? cs().find((c) => c.projectId === home.key && !c.worktree) : cs()[0])?.id ?? '') })
+  const c = () => cs().find((x) => x.id === cid()), defaults = () => home ?? projects().find((x) => x.machineId === m().id && x.checkoutId === cid()), there = () => defaults()?.machineId === m().id ? defaults() : undefined
+  // A project's own login is used even when it is not ready: that is shown, never worked around.
+  const x = () => ps().find((x) => x.id === (pid() || there()?.profileId)) ?? ps().find((x) => x.status === 'ready') ?? ps()[0], usual = () => there()?.profileId === x()?.id || !there()?.profileId ? there() : undefined
   const ready = () => linked() && m().online && !!c() && x()?.status === 'ready'
   // Never remembered, and dropped when another machine or login is chosen.
-  const at = () => m().id + ':' + x()?.id, [chosen, setChosen] = createSignal<{ at: string; permission: Permission } | null>(null), permission = () => chosen()?.at === at() ? chosen()!.permission : null
-  const problem = () => !m().online ? `${m().name} is offline.` : !ps().length ? `No login is configured on ${m().name}. There, run: sessions profile add <id> --adapter claude` : x()?.fix ?? ''
-  createEffect(on(createMemo(() => m().online && folder() ? m().id : ''), (id) => { if (id) api('POST', `/api/machines/${id}/projects/scan`, {}).catch(() => {}) }))
+  const at = () => m().id + ':' + x()?.id, [chosen, setChosen] = createSignal<{ at: string; permission: Permission } | null>(null), permission = () => chosen()?.at === at() ? chosen()!.permission : usual()?.permission ?? null
+  const problem = () => !m().online ? `${m().name} is offline.` : !ps().length ? `No login is configured on ${m().name}. There, run: sessions profile add <id> --adapter claude` : home && !c() ? `${home.name} has no folder on ${m().name}. Choose one above.` : x()?.fix ?? ''
+  const moved = () => !!home && !!c() && (m().id !== home.machineId || cid() !== home.checkoutId)
+  // New defaults from the settings show at once.
+  createEffect(on(createMemo(() => home && `${home.machineId} ${home.checkoutId} ${home.profileId}`), () => batch(() => { const to = usable().find((m) => m.id === home!.machineId); if (to) setMid(to.id); setPid(''); setCid(home!.checkoutId) }), { defer: true }))
   let comp: ComposerHandle | undefined
   // Not on phones, where it would raise the keyboard over the list, and not from under an open dialog.
   const write = () => { if (matchMedia('(pointer:fine)').matches && !sheetOpen()) comp?.focus() }
   onMount(write)
+  const pick = (id: string) => { setCid(id); setBrowse(false); write() }
+  const send = async (b: Payload) => {
+    const target: Target = { machineId: m().id, checkoutId: c()!.id, profileId: x()!.id, model: b.model }, r = await api('POST', '/api/threads', { ...b, target, permission: permission(), projectId: home?.id })
+    local.set('target:any', JSON.stringify(target)); void refresh().then(() => go('/s/' + r.id))
+  }
   // Made once, because choosing here replaces the composer and the menu has to stay open.
   const where = <Destination parts={[...(x() ? [cap(x()!.adapter), x()!.label] : ['No login']), m().name]} dot={!linked() ? '' : m().online ? 'on' : 'bad'} places={[
-    { name: 'Machine', value: m().id, items: p.ms.map((x) => ({ value: x.id, label: x.name, note: x.online ? undefined : 'offline' })), onChange: (v) => batch(() => { setMid(v); setPid('') }) },
+    { name: 'Machine', value: m().id, items: usable().map((x) => ({ value: x.id, label: x.name, note: x.online ? undefined : 'offline' })), onChange: (v) => batch(() => { setMid(v); setPid('') }) },
     { name: 'Login', value: x()?.id ?? '', items: ps().map((x) => ({ value: x.id, label: `${cap(x.adapter)} · ${x.label}`, note: x.status === 'ready' ? x.simulated ? 'simulated' : undefined : x.status.replace('_', ' ') })), onChange: setPid }]} />
-  return <><header class="top row">{p.head}<h1 style={{ 'font-size': '14px' }}>New session</h1></header>
-    <div class="scroll"><div class="content start"><h2>What are we working on?</h2><p class="mut">Choose a project on {m().name}, or start a new one.</p>
-      <Projects list={cs()} value={cid()} used={used} machine={m()} onPick={(id) => { setCid(id); write() }} /></div></div>
+  const list = () => <Projects list={cs()} value={cid()} used={used} machine={m()} onPick={pick} />
+  return <><Title>New session</Title>
+    <div class="scroll"><div class="content start"><Show when={home} fallback={<><h2>What are we working on?</h2><p class="mut">Choose a project on {m().name}, or start a new one.</p>{list()}</>}>
+      <div class="row"><h2 class="clip">{home!.name}</h2><button class="quiet push" onClick={() => setEdited(home!.id)}><Icon n="tune" />Project settings</button></div><p class="mut">Starts with the project’s defaults. What you change here is for this session only.</p>
+      <Show when={browse()} fallback={<div class="projects"><div class="place"><span class="tile"><Icon n="folder" /></span><div class="grow"><b class="clip">{c() ? tilde(c()!.path) : 'No folder chosen'}</b><small class="clip">{[moved() ? 'Only for this session' : '', c()?.branch, m().name].filter(Boolean).join(' · ')}</small></div>
+        <Show when={moved()}><button class="quiet" onClick={() => batch(() => { setPid(''); if (own) setMid(own.id); setCid(home!.checkoutId) })}>Reset</button></Show><button class="line" onClick={() => setBrowse(true)}>Change folder</button></div></div>}>{list()}</Show></Show></div></div>
     <footer><UpdateNote m={m()} />
-      <Show when={`${c()?.projectId} ${x()?.id} ${m().id}`} keyed>{(_) => <Composer id="new" handle={(h) => { comp = h }} placeholder={c() ? `What should be done in ${c()!.project}?` : 'What should be done?'} profile={x()} initialModel={remembered().model} files={c() ? { machineId: m().id, checkoutId: c()!.id } : null} ready={ready()} blocked={problem()} target={where}
-        permission={permission()} onPermission={(permission) => setChosen({ at: at(), permission })} onSend={async (b) => { const target: Target = { machineId: m().id, checkoutId: c()!.id, profileId: x()!.id, model: b.model }, project = c()!.projectId, r = await api('POST', '/api/threads', { ...b, target, permission: permission() }); local.set('target:any', JSON.stringify(target)); local.set('target:' + project, JSON.stringify(target)); void p.onCreated(r.id) }} />}</Show></footer></>
+      <Show when={`${cid()} ${x()?.id} ${m().id}`} keyed>{(_) => <Composer id={home ? 'new:' + home.id : 'new'} once handle={(h) => { comp = h }} placeholder={c() ? `What should be done in ${home?.name ?? c()!.project}?` : 'What should be done?'} profile={x()} initialModel={usual()?.model} files={c() ? { machineId: m().id, checkoutId: c()!.id } : null} ready={ready()} blocked={problem()} target={where}
+        permission={permission()} onPermission={(permission) => setChosen({ at: at(), permission })} onSend={send} />}</Show></footer></>
+}
+/** Makes a project out of a new folder, or of one that is already there. */
+function StartProject() {
+  const go = useGo(), [mid, setMid] = createSignal(likely(before().machineId)), [err, setErr] = createSignal(''), m = () => usable().find((x) => x.id === mid()) ?? usable()[0]!, { cs, used } = useFolders(m)
+  const add = async (checkoutId: string) => { setErr(''); try { const { id } = await api<{ id: string }>('POST', '/api/projects', { machineId: m().id, checkoutId }); await refresh(); go('/p/' + id) } catch (e: any) { setErr(e.message) } }
+  return <><Title>New project</Title><div class="scroll"><div class="content start"><h2>Start a project</h2><p class="mut">Create a folder for it, or go back to the list to use one that is already there.</p>
+    <Show when={usable().length > 1}><div class="on-machine"><Select label="Machine" value={m().id} onChange={setMid} items={usable().map((x) => ({ value: x.id, label: x.name + (x.online ? '' : ' · offline') }))} /></div></Show>
+    <Err m={err() || (m().online ? '' : `${m().name} is offline.`)} /><Show when={m().id} keyed>{(_) => <Projects list={cs()} value="" used={used} machine={m()} creating onPick={(id) => void add(id)} />}</Show></div></div></>
 }
 /** The machine's projects, the last used first, and a way to start another. */
-function Projects(p: { list: Checkout[]; value: string; used: (c: Checkout) => number; machine: MachineView; onPick: (id: string) => void }) {
-  const [q, setQ] = createSignal(''), [name, setName] = createSignal<string | null>(null), [into, setInto] = createSignal(''), [busy, setBusy] = createSignal(false), [err, setErr] = createSignal('')
+function Projects(p: { list: Checkout[]; value: string; used: (c: Checkout) => number; machine: MachineView; /** Starts with the form for a new one. */ creating?: boolean; onPick: (id: string) => void }) {
+  const [q, setQ] = createSignal(''), [name, setName] = createSignal<string | null>(p.creating && p.machine.online && p.machine.inventory?.folder ? '' : null), [into, setInto] = createSignal(''), [busy, setBusy] = createSignal(false), [err, setErr] = createSignal('')
   const folder = () => p.machine.inventory?.folder, rel = (c: Checkout) => folder() && c.path.startsWith(folder() + '/') ? c.path.slice(folder()!.length + 1) : c.path
   const found = createMemo(() => { const w = q().trim().toLowerCase(); return p.list.filter((c) => `${c.project} ${rel(c)} ${c.branch ?? ''}`.toLowerCase().includes(w)) }), item = (c: Checkout): Choice => ({ value: c.id, label: c.project })
   createEffect(on(createMemo(() => p.machine.id), () => { setQ(''); setName(null); setErr('') }, { defer: true }))
@@ -182,7 +228,7 @@ function Projects(p: { list: Checkout[]; value: string; used: (c: Checkout) => n
   const service = useMachine(listbox.machine as listbox.Machine<Choice>, () => ({ id, collection: items(), value: p.value ? [p.value] : [], onSelect: (e: { value: string }) => p.onPick(e.value) })), box = createMemo(() => listbox.connect(service, normalizeProps))
   const create = async () => {
     setBusy(true); setErr('')
-    try { const r = await api<{ checkoutId: string }>('POST', `/api/machines/${p.machine.id}/projects`, { name: name()!.trim(), in: into() }); await refresh(); batch(() => { setQ(''); setName(null) }); p.onPick(r.checkoutId) } catch (e: any) { setErr(e.message) } finally { setBusy(false) }
+    try { const r = await api<{ checkoutId: string }>('POST', `/api/machines/${p.machine.id}/projects`, { name: name()!.trim(), in: into() }); if (!p.creating) await api('POST', '/api/projects', { machineId: p.machine.id, checkoutId: r.checkoutId }); await refresh(); batch(() => { setQ(''); setName(null) }); p.onPick(r.checkoutId) } catch (e: any) { setErr(e.message) } finally { setBusy(false) }
   }
   // The chosen project stays in sight, also when others move ahead of it.
   let rows: HTMLDivElement | undefined
@@ -202,9 +248,6 @@ function Projects(p: { list: Checkout[]; value: string; used: (c: Checkout) => n
         <span class="push facts-line"><Show when={c.worktree}><small class="tag">worktree</small></Show><Show when={c.branch}><small class="on-branch"><Icon n="branch" /><span class="clip">{c.branch}</span></small></Show><small class="when">{p.used(c) ? ago(p.used(c)).replace(' ago', '').replace('just now', 'now') : ''}</small></span><span class="picked"><Show when={c.id === p.value}><Icon n="check" /></Show></span></div>}</For></div>
       <Show when={!found().length}><p class="mut nothing" role="status">No project matches.</p></Show></Show></Show></div>
 }
-/** The home directory is written the way people know it. */
-const tilde = (path: string) => path.replace(/^(\/(home|Users)\/[^/]+|\/root)(?=\/|$)/, '~')
-
 type Dir = { value: string; name: string; /** Already a project. */ disabled?: boolean; childrenCount?: number; children?: Dir[] }
 /** Folders on the machine, read as they are opened. `value` is the path below `root`; Zag needs a name for the root itself, hence the dot. */
 function Folders(p: { machine: string; root: string; value: string; onChange: (path: string) => void }) {
@@ -263,5 +306,5 @@ function UserMenu(p: { s: State; onClose: () => void; onKeys: () => void }) {
 }
 
 // Only links made with <A> are the router's: signing in and exports are pages of the hub itself.
-render(() => <Router root={App} explicitLinks><Route path="/" component={Home} /><Route path="/new" component={New} /><Route path="/s/:id" component={Open} matchFilters={{ id: ID }} /><Route path="*" component={Home} /></Router>, document.getElementById('root')!)
+render(() => <Router root={App} explicitLinks><Route path="/" component={Home} /><Route path="/new" component={New} /><Route path="/new-project" component={NewProject} /><Route path="/p/:id" component={InProject} matchFilters={{ id: ID }} /><Route path="/s/:id" component={Open} matchFilters={{ id: ID }} /><Route path="*" component={Home} /></Router>, document.getElementById('root')!)
 if ('serviceWorker' in navigator && import.meta.env.PROD) navigator.serviceWorker.register('/sw.js').catch(() => {})
