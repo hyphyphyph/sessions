@@ -35,13 +35,13 @@ test('questions and plans still wait, and a plan is never skipped', async () => 
 test('the picker works in new and existing sessions', async () => {
   const b = await chromium.launch()
   try {
-    const p = await b.newPage({ viewport: { width: 1200, height: 800 } }); p.setDefaultTimeout(8000); await p.goto(w.origin); await p.getByRole('link', { name: /Sign in/ }).click(); await p.getByRole('link', { name: 'Derek McTavish' }).click(); await p.getByRole('button', { name: 'New session' }).click()
+    const p = await b.newPage({ viewport: { width: 1200, height: 800 } }); p.setDefaultTimeout(8000); await p.goto(w.origin); await p.getByRole('link', { name: /Sign in/ }).click(); await p.getByRole('link', { name: 'Derek McTavish' }).click(); await p.getByRole('link', { name: 'New session' }).click()
     const pick = p.getByRole('button', { name: /^Permissions/ }), shows = (l: string) => p.getByRole('button', { name: `Permissions: ${l}`, exact: true }).waitFor(), choose = async (l: string) => { await pick.click(); await p.getByRole('menuitemradio', { name: l }).click(); await shows(l) }, box = p.getByLabel('Message', { exact: true }); await shows('Ask')
     // Moving through the menu changes nothing until one is chosen.
     await pick.click(); await p.keyboard.press('ArrowDown'); await p.keyboard.press('ArrowDown'); await sleep(250); await p.screenshot({ path: join(import.meta.dirname, '../test-results/52-permission-menu.png') }); await p.keyboard.press('Escape'); await shows('Ask'); expect(await pick.evaluate((e) => e === document.activeElement)).toBe(true)
     await choose('Allow everything'); await p.screenshot({ path: join(import.meta.dirname, '../test-results/50-permission.png') })
     await box.fill('!run touch picked'); await box.press('Enter'); await p.waitForURL('**/s/*'); await until('ran', () => made('picked')); await shows('Allow everything')
     await choose('Allow edits'); await until('saved', async () => (await w.admin.state()).threads[0].permission === 'edits'); await p.screenshot({ path: join(import.meta.dirname, '../test-results/51-permission-thread.png') })
-    await p.getByRole('button', { name: 'New session' }).click(); await box.waitFor(); await shows('Ask')
+    await p.getByRole('link', { name: 'New session' }).click(); await box.waitFor(); await shows('Ask')
   } finally { await b.close() }
 })

@@ -21,7 +21,7 @@ export const LocalProfile = z.object({
 export type LocalProfile = z.infer<typeof LocalProfile>
 export const LocalProject = z.object({ id: Id, projectId: Id, label: z.string().min(1).max(100), root: z.string() })
 export type LocalProject = z.infer<typeof LocalProject>
-const Config = z.object({ hub: z.string().url().optional(), machineId: Id.optional(), name: z.string().optional(), profiles: z.array(LocalProfile).default([]), projects: z.array(LocalProject).default([]) })
+const Config = z.object({ hub: z.string().url().optional(), machineId: Id.optional(), name: z.string().optional(), profiles: z.array(LocalProfile).default([]), projects: z.array(LocalProject).default([]), /** Where projects are found and created. The home directory if absent. */ folder: z.string().optional() })
 export type Config = z.infer<typeof Config>
 
 const file = join(CONFIG_DIR, 'config.json'), cred = join(CONFIG_DIR, 'credential')

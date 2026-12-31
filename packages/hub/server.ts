@@ -8,7 +8,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { extname, join, normalize } from 'node:path'
 import { createHash, randomInt } from 'node:crypto'
 import { z } from 'zod'
-import { Effort, FromBrowser, Id, imageType, Mode, LIMITS, Model, Permission, Target } from '../protocol/index.ts'
+import { Effort, FolderPath, FromBrowser, Id, imageType, Mode, LIMITS, Model, Permission, ProjectName, Target } from '../protocol/index.ts'
 import type { Config } from './config.ts'
 import { Db } from './db.ts'
 import { Auth, type Env } from './auth.ts'
@@ -82,12 +82,18 @@ export async function startHub(cfg: Config) {
   const admin = (c: Context<Env>) => c.get('user').isAdmin ? c.get('user') : fail(404, 'Not found.')
   api.get('/state', async (c) => {
     const u = c.get('user')
-    return c.json({ me: { id: u.id, name: u.name ?? u.email ?? 'You', email: u.email, isAdmin: u.isAdmin, csrf: u.csrf }, contact: cfg.ADMIN_CONTACT, threads: await svc.threads(u.id, (c.req.query('q') ?? '').slice(0, 200)), machines: await svc.machines(u) })
+    return c.json({ me: { id: u.id, name: u.name ?? u.email ?? 'You', email: u.email, isAdmin: u.isAdmin, csrf: u.csrf }, contact: cfg.ADMIN_CONTACT, threads: await svc.threads(u.id, (c.req.query('q') ?? '').slice(0, 200)), projects: await svc.projects(u.id), machines: await svc.machines(u) })
   })
   api.post('/threads', async (c) => {
-    const b = await body(c, z.object({ target: Target, permission: Permission.nullish() }).and(Message))
-    return c.json({ id: await svc.create(c.get('user'), b.target, b, b.permission) })
+    const b = await body(c, z.object({ target: Target, permission: Permission.nullish(), projectId: Uuid.nullish() }).and(Message))
+    return c.json({ id: await svc.create(c.get('user'), b.target, b, b.permission, b.projectId) })
   })
+  api.post('/projects', async (c) => { const b = await body(c, z.object({ machineId: Uuid, checkoutId: Id })); return c.json({ id: await svc.addProject(c.get('user'), b.machineId, b.checkoutId) }) })
+  api.put('/projects/:id', async (c) => {
+    await svc.editProject(c.get('user'), uuid(c), await body(c, z.object({ name: z.string().trim().min(1).max(100), machineId: Uuid, checkoutId: Id, profileId: Id.nullable(), model: Model.nullable(), permission: Permission.nullable() })))
+    return c.json({ ok: true })
+  })
+  api.delete('/projects/:id', async (c) => { await svc.removeProject(c.get('user'), uuid(c)); return c.json({ ok: true }) })
   api.patch('/threads/:id', async (c) => {
     const b = await body(c, z.object({ title: z.string().trim().min(1).max(120).optional(), pinned: z.boolean().optional(), archived: z.boolean().optional() }))
     const t = await svc.thread(c.get('user').id, uuid(c))
@@ -152,6 +158,10 @@ export async function startHub(cfg: Config) {
     await svc.remote(svc.links.call(id, 'daemon.update', {}))
     return c.json({ ok: true })
   })
+  api.post('/machines/:id/projects/scan', async (c) => { await svc.scanProjects(c.get('user'), uuid(c)); return c.json({ ok: true }) })
+  api.post('/machines/:id/projects', async (c) => c.json(await svc.createProject(c.get('user'), uuid(c), await body(c, z.object({ name: ProjectName, in: FolderPath.default('') })))))
+  api.post('/machines/:id/folders', async (c) => { await svc.createFolder(c.get('user'), uuid(c), await body(c, z.object({ name: ProjectName, in: FolderPath.default('') }))); return c.json({ ok: true }) })
+  api.get('/machines/:id/folders', async (c) => { const p = FolderPath.safeParse(c.req.query('path') ?? ''); return p.success ? c.json(await svc.folders(c.get('user'), uuid(c), p.data)) : fail(400, 'Invalid folder.') })
   api.post('/machines/:id/check', async (c) => {
     const u = c.get('user'), id = uuid(c)
     if (!u.isAdmin && !(await svc.canUse(u.id, id))) return fail(404, 'Not found.')

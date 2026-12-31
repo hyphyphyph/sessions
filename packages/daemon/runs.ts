@@ -3,11 +3,12 @@ import { existsSync, mkdirSync, realpathSync, rmSync } from 'node:fs'
 import { hostname, userInfo } from 'node:os'
 import { join } from 'node:path'
 import { LIMITS, Rpc, type Checkout, type DaemonBody, type Inventory, type Permission, type RpcName, type RpcParams, type RpcResult } from '../protocol/index.ts'
-import { DATA_DIR, SIMULATE, VERSION, type Config, type LocalProfile } from './config.ts'
+import { DATA_DIR, loadConfig, saveConfig, SIMULATE, VERSION, type Config, type LocalProfile, type LocalProject } from './config.ts'
 import { Store } from './store.ts'
 import { profileEnv, quiesce } from './env.ts'
 import { bound, clean, TextBatch } from './redact.ts'
 import * as git from './git.ts'
+import { activeAt, create, createFolder, discover, each, list, projectsFolder } from './projects.ts'
 import { ImageRefs, readImage, sniff } from './images.ts'
 import { claude } from './adapters/claude.ts'
 import { codex } from './adapters/codex.ts'
@@ -16,6 +17,7 @@ import type { Adapter, Answer, Checked, Running } from './adapters/types.ts'
 
 export const adapterFor = (p: LocalProfile): Adapter => p.simulated ? simulated : p.adapter === 'claude' ? claude : codex
 export const usable = (p: LocalProfile) => !p.simulated || SIMULATE
+const MAX_CHECKOUTS = 500 // the protocol's limit
 const APPROVAL_TTL = Number(process.env.SESSIONS_APPROVAL_TTL_MS ?? 30 * 60_000)
 
 type Active = { runId: string; thread: string; generation: number; path: string; permission: Permission | null; auto: Set<string>; running?: Running; asks: Map<string, (d: 'allow' | 'deny' | 'expired' | 'cancelled', a?: Omit<Answer, 'decision'>) => void>; cancelled: boolean; reason?: 'cancelled' | 'interrupted' }
@@ -47,11 +49,26 @@ export class Runner {
     this.onEvent()
   }
 
-  checkouts(): { id: string; projectId: string; label: string; path: string; worktree: boolean }[] {
-    return [...this.cfg.projects.map((p) => ({ id: p.id, projectId: p.projectId, label: p.label, path: p.root, worktree: false })),
-      ...this.store.worktrees().map((w) => ({ id: w.id, projectId: w.projectId, label: w.label, path: w.path, worktree: true }))]
+  /** Repositories found in the projects folder, and those created while a search was running. */
+  private found: LocalProject[] = []; private made: LocalProject[] = []; private scanning?: Promise<void>
+  scan() {
+    return this.scanning ??= (async () => {
+      this.made = []
+      const folder = projectsFolder(this.cfg.folder), l = folder ? await discover(folder, MAX_CHECKOUTS) : []
+      this.found = [...l, ...this.made.filter((p) => !l.some((x) => x.id === p.id))]
+    })().catch((e) => console.error('Looking for projects failed:', e.message)).finally(() => { this.scanning = undefined })
   }
-  /** Only registered paths resolve, and a path that has since become a symlink elsewhere is refused. */
+  /** The checkout of a repository on this machine, also one that was cloned a moment ago. */
+  private async project(projectId: string) {
+    const find = () => this.checkouts().find((c) => !c.worktree && c.projectId === projectId)
+    return find() ?? (await this.scan(), find())
+  }
+  checkouts(): { id: string; projectId: string; label: string; path: string; worktree: boolean }[] {
+    const plain = (p: LocalProject) => ({ id: p.id, projectId: p.projectId, label: p.label, path: p.root, worktree: false })
+    const own = [...this.cfg.projects.map(plain), ...this.store.worktrees().map((w) => ({ id: w.id, projectId: w.projectId, label: w.label, path: w.path, worktree: true }))], paths = new Set(own.map((c) => c.path))
+    return [...own, ...this.found.filter((p) => !paths.has(p.root)).map(plain)]
+  }
+  /** Only paths registered or found on this machine resolve, and a path that has since become a symlink elsewhere is refused. */
   private checkout(id: string) {
     const c = this.checkouts().find((x) => x.id === id)
     if (!c) throw new Error('That checkout is not registered on this machine.')
@@ -59,10 +76,14 @@ export class Runner {
     if (real !== c.path) throw new Error(`${c.path} now points somewhere else. Register it again.`)
     return c
   }
-  async inventory(): Promise<Inventory> {
-    const checkouts: Checkout[] = []
-    for (const c of this.checkouts()) if (existsSync(c.path)) checkouts.push({ id: c.id, projectId: c.projectId, project: c.label, path: c.path, branch: await git.branch(c.path), worktree: c.worktree })
+  private folder() { const f = projectsFolder(this.cfg.folder); if (!f) throw new Error('The projects folder of this machine does not exist.'); return f }
+  private last: Promise<unknown> = Promise.resolve()
+  /** One at a time, so an older answer never arrives after a newer one. */
+  inventory(): Promise<Inventory> { const next = this.last.then(() => this.read()); this.last = next.catch(() => {}); return next }
+  private async read(): Promise<Inventory> {
+    const checkouts = await each(this.checkouts().filter((c) => existsSync(c.path)).slice(0, MAX_CHECKOUTS), async (c): Promise<Checkout> => ({ id: c.id, projectId: c.projectId, project: c.label, path: c.path, branch: await git.branch(c.path), worktree: c.worktree, activeAt: activeAt(c.path) }))
     return {
+      folder: projectsFolder(this.cfg.folder) ?? undefined,
       hostname: hostname(), osUser: userInfo().username, daemonVersion: VERSION, ...this.self(), checkouts,
       profiles: this.cfg.profiles.filter(usable).map((p) => ({ id: p.id, label: p.label, adapter: p.adapter, simulated: p.simulated, permission: p.permission === 'acceptEdits' ? 'edits' as const : 'ask' as const, ...(this.health.get(p.id) ?? { status: 'checking' as const, models: [], efforts: [] }) })),
     }
@@ -71,14 +92,14 @@ export class Runner {
   reload(next: Config) {
     const same = new Set(this.cfg.profiles.map((p) => JSON.stringify(p))), kept = new Set(next.profiles.filter((p) => same.has(JSON.stringify(p))).map((p) => p.id))
     for (const id of this.health.keys()) if (!kept.has(id)) this.health.delete(id)
-    this.cfg = { ...this.cfg, profiles: next.profiles, projects: next.projects }
+    this.cfg = { ...this.cfg, profiles: next.profiles, projects: next.projects, folder: next.folder }
     this.onInventory(); void this.checkProfiles()
   }
   async checkProfiles() {
-    await Promise.all(this.cfg.profiles.filter(usable).map(async (p) => {
+    await Promise.all([this.scan(), ...this.cfg.profiles.filter(usable).map(async (p) => {
       const h = await adapterFor(p).check(p).catch((e) => ({ status: 'error' as const, fix: clean(e.message).slice(0, 300), models: [], efforts: [] }))
       if (this.cfg.profiles.includes(p)) this.health.set(p.id, h) // a reload during the check makes its result stale
-    }))
+    })])
     this.onInventory()
   }
 
@@ -119,13 +140,13 @@ export class Runner {
     'files.search': async (p) => ({ files: await git.searchFiles(this.checkout(p.checkoutId).path, p.query) }),
     'checkout.diff': (p) => git.checkoutDiff(this.checkout(p.checkoutId).path),
     'handoff.inspect': (p) => { const c = this.checkout(p.checkoutId); return git.inspect(c.path, c.projectId) },
-    'handoff.check': async (p) => { const r = this.cfg.projects.find((x) => x.projectId === p.projectId); return r ? { blockers: await git.checkBase(this.checkout(r.id).path, p.base), checkoutId: r.id } : { blockers: ['This project is not registered on the destination. Clone it there and run: sessions project add <path>'], checkoutId: null } },
+    'handoff.check': async (p) => { const r = await this.project(p.projectId); return r ? { blockers: await git.checkBase(this.checkout(r.id).path, p.base), checkoutId: r.id } : { blockers: [`This project was not found on the destination. Clone it there${this.cfg.folder ? ` into ${this.cfg.folder}` : ', in the home directory'}.`], checkoutId: null } },
     'handoff.export': (p) => { const c = this.checkout(p.checkoutId); if ([...this.active.values()].some((a) => a.path === c.path)) throw new Error('The source checkout is still in use.'); return git.exportBundle(c.path, c.projectId, p.digest, p.untracked) },
     'handoff.prepare': async ({ handoffId, bundle }) => {
       const had = this.store.worktrees().find((w) => w.id === handoffId)
       if (had) return { checkoutId: had.id }
-      const r = this.cfg.projects.find((x) => x.projectId === bundle.projectId)
-      if (!r) throw new Error('This project is not registered on the destination.')
+      const r = await this.project(bundle.projectId)
+      if (!r) throw new Error('This project was not found on the destination.')
       const repo = this.checkout(r.id).path, path = join(realpathSync(DATA_DIR), 'worktrees', handoffId.slice(0, 13), git.projectName(repo)), branch = `sessions/${handoffId.slice(0, 13)}`
       const digest = await git.prepareWorktree(repo, path, branch, bundle)
       this.store.db.prepare('insert into worktrees(id,project,projectId,label,path,repo,branch,digest) values (?,?,?,?,?,?,?,?)').run(handoffId, r.id, r.projectId, r.label, path, repo, branch, digest)
@@ -136,6 +157,16 @@ export class Runner {
       const w = this.store.worktrees().find((x) => x.id === p.handoffId)
       if (w && !w.used) { await git.removeWorktree(w.repo, w.path, w.branch); this.store.db.prepare('delete from worktrees where id=?').run(w.id); this.onInventory() }
       return { ok: true }
+    },
+    'projects.scan': () => { void this.scan().then(() => this.onInventory()); return { ok: true } },
+    'folders.list': async ({ path }) => ({ folders: await list(this.folder(), path) }),
+    'folders.create': ({ name, in: path }) => { createFolder(this.folder(), path, name); return { ok: true } },
+    'projects.create': async ({ name, in: path }) => {
+      const deep = path.includes('/') ? loadConfig() : null, p = await create(this.folder(), path, name)
+      if (deep) { saveConfig({ ...deep, projects: [...deep.projects, p] }); this.cfg.projects = [...this.cfg.projects, p] } // the search would not get that far down
+      this.made.push(p); this.found = [p, ...this.found]
+      this.onInventory(await this.inventory())
+      return { checkoutId: p.id }
     },
     'profiles.check': async () => { await this.checkProfiles(); return { ok: true } },
     'daemon.update': () => { this.onUpdate(); return { ok: true } },

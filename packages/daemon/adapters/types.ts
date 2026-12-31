@@ -4,7 +4,7 @@ export type Approval = { tool: string; command: string; cwd?: string; reason?: s
   /** auto: "Allow everything" answers this. edit: a file edit inside the project, which "Allow edits" answers too. Questions and plans set neither. */
   auto?: boolean; edit?: boolean }
 export type Answer = { decision: 'allow' | 'deny'; message?: string | null; answers?: Record<string, string> | null }
-export type Checked = Pick<Profile, 'status' | 'version' | 'fix' | 'models' | 'efforts'>
+export type Checked = Pick<Profile, 'status' | 'version' | 'fix' | 'models' | 'efforts' | 'modelInfo' | 'defaultModel'>
 export type RunContext = {
   runId: string; prompt: string; cwd: string; model?: string | null; nativeId?: string | null; profile: LocalProfile; env: Record<string, string>
   emit(b: DaemonBody): void; text(item: string, delta: string): void; ask(a: Approval): Promise<Answer>

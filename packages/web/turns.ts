@@ -5,7 +5,7 @@ export type Ask = { k: 'ask'; id: string; b: Of<'approval_requested'>; decision?
 export type Item = { k: 'text'; id: string; text: string; images?: Record<string, Attachment> } | Tool | Ask | { k: 'notice'; id: string; b: Of<'notice'> }
 export type Turn = { id: string; rev: number; seq: number; at: number; user?: Of<'user_message'>; items: Item[]; plan?: Of<'plan'>; end?: Of<'run_finished'>; endAt?: number; boundary?: Of<'boundary'>; model?: string | null }
 
-/** Folds the event log into turns. `rev` is the last event that touched a turn, so unchanged turns never re-render. */
+/** Folds the event log into turns. `rev` is the last event that touched a turn, so a turn with the same `rev` is unchanged. */
 export function turns(events: ThreadEvent[]): Turn[] {
   const out: Turn[] = [], by = new Map<string, { turn: Turn; item: Item }>()
   const open = (e: ThreadEvent) => { const t: Turn = { id: e.id, rev: e.seq, seq: e.seq, at: e.at, items: [] }; out.push(t); return t }
@@ -15,15 +15,17 @@ export function turns(events: ThreadEvent[]): Turn[] {
     if (b.type === 'boundary') { open(e).boundary = b; continue }
     const t = out.at(-1)?.boundary || !out.length ? open(e) : out.at(-1)!
     t.rev = e.seq
+    // Finds an item by key and marks its turn: a late result may belong to an earlier one.
+    const hit = (key: string) => { const x = by.get(key); if (x) x.turn.rev = e.seq; return x?.item }
     const add = (key: string | null, item: Item) => { t.items.push(item); if (key) by.set(key, { turn: t, item }) }
-    if (b.type === 'text') { const x = by.get(r + 't' + b.item)?.item; if (x?.k === 'text' && t.items.at(-1) === x) x.text += b.delta; else add(r + 't' + b.item, { k: 'text', id: e.id, text: b.delta }) }
+    if (b.type === 'text') { const x = hit(r + 't' + b.item); if (x?.k === 'text' && t.items.at(-1) === x) x.text += b.delta; else add(r + 't' + b.item, { k: 'text', id: e.id, text: b.delta }) }
     else if (b.type === 'run_started') t.model = b.model
     else if (b.type === 'tool_started') { if (!by.has(r + 'x' + b.item)) add(r + 'x' + b.item, { k: 'tool', id: e.id, name: b.name, summary: b.summary, waiting: false }) }
-    else if (b.type === 'tool_finished') { const x = by.get(r + 'x' + b.item)?.item; if (x?.k === 'tool') x.done = b }
-    else if (b.type === 'image') { const x = by.get(r + (b.src ? 't' : 'x') + b.item)?.item; if (x?.k === 'text') (x.images ??= {})[b.src!] = b.file; else if (x?.k === 'tool') (x.images ??= []).push(b.file) }
-    else if (b.type === 'approval_requested') { const x = by.get(r + 'x' + b.item)?.item; if (x?.k === 'tool') x.waiting = true; add('a' + b.approvalId, { k: 'ask', id: e.id, b, tool: x?.k === 'tool' ? x : undefined }) }
-    else if (b.type === 'approval_resolved') { const x = by.get('a' + b.approvalId)?.item; if (x?.k === 'ask') { x.decision = b.decision; x.reply = b.reply; if (x.tool) { x.tool.waiting = false; x.tool.approved = b.decision === 'allow'; x.tool.said = b.decision === 'deny' ? b.reply : null } } }
-    else if (b.type === 'plan') t.plan = b
+    else if (b.type === 'tool_finished') { const x = hit(r + 'x' + b.item); if (x?.k === 'tool') x.done = b }
+    else if (b.type === 'image') { const x = hit(r + (b.src ? 't' : 'x') + b.item); if (x?.k === 'text') (x.images ??= {})[b.src!] = b.file; else if (x?.k === 'tool') (x.images ??= []).push(b.file) }
+    else if (b.type === 'approval_requested') { const x = hit(r + 'x' + b.item); if (x?.k === 'tool') x.waiting = true; add('a' + b.approvalId, { k: 'ask', id: e.id, b, tool: x?.k === 'tool' ? x : undefined }) }
+    else if (b.type === 'approval_resolved') { const x = hit('a' + b.approvalId); if (x?.k === 'ask') { x.decision = b.decision; x.reply = b.reply; if (x.tool) { x.tool.waiting = false; x.tool.approved = b.decision === 'allow'; x.tool.said = b.decision === 'deny' ? b.reply : null } } }
+    else if (b.type === 'plan') t.plan = structuredClone(b) // plans replace each other, and the view patches the old one in place
     else if (b.type === 'notice') add(null, { k: 'notice', id: e.id, b })
     else if (b.type === 'run_finished') { t.end = b; t.endAt = e.at; for (const x of t.items) if (x.k === 'ask' && !x.decision) x.decision = 'cancelled' }
   }
@@ -64,5 +66,5 @@ export function changed(items: Item[]) {
   for (const i of items) if (i.k === 'tool') for (const f of i.done?.files ?? []) { const p = m.get(f.path) ?? { path: f.path, additions: 0, deletions: 0 }; m.set(f.path, { path: f.path, additions: p.additions + f.additions, deletions: p.deletions + f.deletions }) }
   return [...m.values()]
 }
-export const answerText = (t: Turn) => t.items.flatMap((i) => i.k === 'text' ? [i.text] : []).join('\n\n').trim()
+export const answerText = (t: Pick<Turn, 'items'>) => t.items.flatMap((i) => i.k === 'text' ? [i.text] : []).join('\n\n').trim()
 export const duration = (ms: number) => { const s = Math.max(0, Math.round(ms / 1000)); return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${Math.floor(s / 3600)}h ${Math.floor(s / 60) % 60}m` }

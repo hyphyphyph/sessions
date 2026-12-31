@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { WebSocket } from 'ws'
-import { imageType, LIMITS, type Attachment, type Mode, type Permission, type Profile } from '../protocol/index.ts'
-import type { DaemonEvent, EventBody, HandoffPreview, Inspection, Inventory, MachineView, RunOutcome, Target, TargetLabel, ThreadEvent, ThreadSummary, ToBrowser } from '../protocol/index.ts'
+import { effortsOf, imageType, LIMITS, type Attachment, type Checkout, type Mode, type Permission, type Profile } from '../protocol/index.ts'
+import type { DaemonEvent, EventBody, HandoffPreview, Inspection, Inventory, MachineView, ProjectView, RunOutcome, Target, TargetLabel, ThreadEvent, ThreadSummary, ToBrowser } from '../protocol/index.ts'
 import type { Config } from './config.ts'
 import type { Db, Q } from './db.ts'
 import { Links, RemoteError, UncertainError } from './links.ts'
@@ -16,6 +16,7 @@ const VISIBLE = `t.owner=$1 and not exists (select 1 from thread_machines tm whe
 
 /** Everything the composer sends. Attachments are uploaded first and claimed when the message is committed. */
 export type Draft = { text: string; actionId: string; model?: string | null; mode: Mode; effort?: string | null; attachments: string[] }
+export type ProjectEdit = Pick<ProjectView, 'name' | 'machineId' | 'checkoutId' | 'profileId' | 'model' | 'permission'>
 type Client = { ws: WebSocket; user: User; subs: Map<string, { busy: boolean; buffer: ThreadEvent[] }> }
 
 export class Service {
@@ -202,23 +203,69 @@ export class Service {
     }))
   }
   async threads(user: string, search = '', id?: string): Promise<ThreadSummary[]> {
-    const rows = await this.db.rows(`select t.*, s.machine_id, s.checkout_id, s.profile_id, s.profile_label, s.adapter, s.simulated, s.model, s.permission, s.path, s.branch, s.pending_context is not null as ctx, qd.message as queued, qd.paused, m.name as machine,
+    const rows = await this.db.rows(`select t.*, p.name as project, s.machine_id, s.checkout_id, s.profile_id, s.profile_label, s.adapter, s.simulated, s.model, s.permission, s.path, s.branch, s.pending_context is not null as ctx, qd.message as queued, qd.paused, m.name as machine,
         r.id as run_id, r.status as run_status, r.started_at, exists(select 1 from approvals a where a.thread_id=t.id and a.status='pending' and a.expires_at>now()) as waiting
-      from threads t join segments s on s.id=t.segment_id join machines m on m.id=s.machine_id
+      from threads t join projects p on p.id=t.parent join segments s on s.id=t.segment_id join machines m on m.id=s.machine_id
       left join queued qd on qd.thread_id=t.id
       left join lateral (select * from runs where thread_id=t.id order by generation desc limit 1) r on true
-      where ${VISIBLE} and ($3::uuid is null or t.id=$3) and ($2='' or t.title ilike $2 or t.project ilike $2 or exists(select 1 from events e where e.thread_id=t.id and e.body->>'type'='user_message' and e.body->>'text' ilike $2))
+      where ${VISIBLE} and ($3::uuid is null or t.id=$3) and ($2='' or t.title ilike $2 or p.name ilike $2 or exists(select 1 from events e where e.thread_id=t.id and e.body->>'type'='user_message' and e.body->>'text' ilike $2))
       order by t.updated_at desc limit 500`, [user, search && '%' + search.replace(/[\\%_]/g, '\\$&') + '%', id ?? null])
     return rows.map((t) => {
       const active = ['dispatching', 'running', 'unknown'].includes(t.run_status)
       return {
-        id: t.id, title: t.title, project: t.project, projectId: t.project_id, pinned: t.pinned, archived: t.archived, updatedAt: t.updated_at, path: t.path, branch: t.branch, permission: t.permission,
+        id: t.id, title: t.title, project: t.project, projectId: t.parent, pinned: t.pinned, archived: t.archived, updatedAt: t.updated_at, path: t.path, branch: t.branch, permission: t.permission,
         target: { machineId: t.machine_id, checkoutId: t.checkout_id, profileId: t.profile_id, model: t.model },
         label: { machine: t.machine, adapter: t.adapter, profile: t.profile_label, model: t.model, simulated: t.simulated },
         run: active ? { id: t.run_id, status: t.run_status, startedAt: t.started_at } : null, waiting: active && t.waiting, lastStatus: t.run_status, contextPending: t.ctx, seq: t.seq,
         queued: t.queued && { text: t.queued.text, attachments: t.queued.files, paused: t.paused },
       }
     })
+  }
+
+  // ---------- projects ----------
+  /** Listed while its machine, or a session in it, is available to the user. */
+  async projects(user: string): Promise<ProjectView[]> {
+    const rows = await this.db.rows(`select * from (select p.*, exists(select 1 from machine_access a where a.user_id=$1 and a.machine_id=p.machine_id) as granted,
+        exists(select 1 from threads t where t.parent=p.id and ${VISIBLE}) as seen, not exists(select 1 from threads t where t.parent=p.id) as empty from projects p where p.owner=$1) x where granted or seen order by name`, [user])
+    return rows.map((p) => ({ id: p.id, name: p.name, key: p.key, createdAt: p.created_at, machineId: p.machine_id, checkoutId: p.checkout_id, path: p.granted ? p.path : '', profileId: p.profile_id, model: p.model, permission: p.permission, empty: p.empty }))
+  }
+  private async project(user: string, id: string) { return (await this.projects(user)).find((p) => p.id === id) ?? fail(404, 'This project does not exist or is no longer available to you.') }
+  /** The project a folder belongs to: the one that has it as its default, or one for the same repository on another machine. Otherwise a new one. Without `start` the user asked for a project in this very folder. */
+  private async projectFor(q: Q, user: string, machineId: string, c: Checkout, start: { profileId?: string; model?: string | null } | null) {
+    const mine = await this.db.one('update projects set key=$4 where owner=$1 and machine_id=$2 and checkout_id=$3 returning id', [user, machineId, c.id, c.projectId], q) // the key changes with the first commit
+      ?? (start && await this.db.one('select id from projects where owner=$1 and key=$2 and (machine_id<>$3 or $4) order by name=$5 desc, created_at limit 1', [user, c.projectId, machineId, c.worktree, c.project], q))
+      ?? await this.db.one(`insert into projects(owner,name,key,machine_id,checkout_id,path,profile_id,model) values ($1,$2,$3,$4,$5,$6,$7,$8)
+        on conflict (owner,machine_id,checkout_id) do update set key=excluded.key returning id`, [user, c.project, c.projectId, machineId, c.id, c.path, start?.profileId ?? null, start?.model ?? null], q)
+    return mine!.id as string
+  }
+  private async folder(user: string, machineId: string, checkoutId: string) {
+    const m = await this.db.one('select m.* from machines m join machine_access a on a.machine_id=m.id where a.user_id=$1 and m.id=$2 and m.revoked_at is null', [user, machineId])
+    if (!m) return fail(404, 'That machine is not available to you.')
+    const inv = m.inventory as Inventory | null
+    return { inv, c: inv?.checkouts.find((x) => x.id === checkoutId) ?? fail(409, 'That folder is no longer among the projects of the machine.') }
+  }
+  async addProject(user: User, machineId: string, checkoutId: string) {
+    const { c } = await this.folder(user.id, machineId, checkoutId), id = await this.db.tx((q) => this.projectFor(q, user.id, machineId, c, null))
+    this.poke(user.id); return id
+  }
+  async editProject(user: User, id: string, b: ProjectEdit) {
+    const old = await this.project(user.id, id), same = b.machineId === old.machineId && b.checkoutId === old.checkoutId
+    // A folder that is gone may stay the default while other things change, but it cannot be chosen.
+    const f = same && !(await this.canUse(user.id, b.machineId)) ? null : same ? await this.folder(user.id, b.machineId, b.checkoutId).catch(() => null) : await this.folder(user.id, b.machineId, b.checkoutId)
+    const p = b.profileId ? f?.inv?.profiles.find((x) => x.id === b.profileId) : undefined
+    if (f && b.profileId && !p) return fail(409, 'That login is no longer configured on the machine.')
+    if (b.model && (!b.profileId || (p && !p.models.includes(b.model)))) return fail(400, 'That model is not offered by this login.')
+    if (p) this.checkPermission(p, b.permission)
+    await this.db.rows('update projects set name=$2, machine_id=$3, checkout_id=$4, path=coalesce($5,path), key=coalesce($6,key), profile_id=$7, model=$8, permission=$9 where id=$1',
+      [id, b.name, b.machineId, b.checkoutId, f?.c.path ?? null, f?.c.projectId ?? null, b.profileId, b.model, b.permission]).catch((e) => e.code === '23505' ? fail(409, 'Another project already has that folder.') : Promise.reject(e))
+    if (b.permission !== old.permission) await this.audit(user.id, 'project.permission', id, { permission: b.permission })
+    this.poke(user.id)
+  }
+  /** Only the entry on the hub. The folder on the machine stays. */
+  async removeProject(user: User, id: string) {
+    await this.project(user.id, id)
+    if (!(await this.db.one('delete from projects p where id=$1 and not exists (select 1 from threads t where t.parent=p.id) returning id', [id]))) return fail(409, 'This project still has sessions. Delete them first.')
+    this.poke(user.id)
   }
 
   // ---------- sending ----------
@@ -231,7 +278,7 @@ export class Service {
     if (needReady && !this.links.online(m.id)) return fail(409, `${m.name} is offline. Nothing was sent.`)
     if (needReady && p.status !== 'ready') return fail(409, `${p.label} on ${m.name} is not ready. ${p.fix ?? ''}`.trim())
     if (target.model && !p.models.includes(target.model)) return fail(400, 'That model is not offered by this login.')
-    if (effort && !p.efforts.includes(effort)) return fail(400, 'That effort level is not offered by this login.')
+    if (effort && !effortsOf(p, target.model).includes(effort)) return fail(400, 'That effort level is not offered by this model.')
     return { m, p, c, label: { machine: m.name, adapter: p.adapter, profile: p.label, model: target.model ?? null, simulated: p.simulated } satisfies TargetLabel }
   }
   private checkPermission(p: Profile, permission: Permission | null | undefined) {
@@ -245,14 +292,15 @@ export class Service {
     return s.id as string
   }
 
-  async create(user: User, target: Target, msg: Draft, permission: Permission | null = null) {
+  async create(user: User, target: Target, msg: Draft, permission: Permission | null = null, projectId?: string | null) {
     const again = await this.db.one('select thread_id from runs where owner=$1 and client_action_id=$2', [user.id, msg.actionId])
     if (again) return again.thread_id as string
     const r = await this.resolveTarget(user.id, target, true, undefined, msg.effort)
     this.checkPermission(r.p, permission)
+    if (projectId) await this.project(user.id, projectId)
     const run = await this.guard(() => this.db.tx(async (q) => {
       const line = msg.text.trim().split('\n')[0]!, title = (line.length > 80 ? line.slice(0, 79).trimEnd() + '…' : line) || 'Image'
-      const t = (await this.db.one('insert into threads(owner,title,project,project_id) values ($1,$2,$3,$4) returning id', [user.id, title, r.c.project, r.c.projectId], q))!
+      const t = (await this.db.one('insert into threads(owner,title,parent) values ($1,$2,$3) returning id', [user.id, title, projectId ?? await this.projectFor(q, user.id, r.m.id, r.c, target)], q))!
       await this.addSegment(q, t.id, r, target.model, null, permission)
       if (permission) await this.audit(user.id, 'permission', t.id, { permission }, q)
       return this.beginRun(q, user.id, t.id, msg)
@@ -366,6 +414,27 @@ export class Service {
   }
   async drainAll() { for (const r of await this.db.rows(`select thread_id from queued qd where paused is null and not exists (select 1 from runs r where r.thread_id=qd.thread_id and r.status in ${ACTIVE})`)) await this.drain(r.thread_id) }
 
+  /** Has the machine look for projects again. Older daemons would drop the connection over an unknown request, so they are not asked. */
+  async scanProjects(user: User, machineId: string) { if (await this.findsProjects(user, machineId)) await this.remote(this.links.call(machineId, 'projects.scan', {})) }
+  async folders(user: User, machineId: string, path: string) {
+    if (!(await this.findsProjects(user, machineId))) return fail(409, 'Folders on this machine cannot be browsed. Update its daemon, or check its projects folder.')
+    return this.remote(this.links.call(machineId, 'folders.list', { path }))
+  }
+  async createFolder(user: User, machineId: string, b: { name: string; in: string }) {
+    if (!(await this.findsProjects(user, machineId))) return fail(409, 'Folders cannot be created on this machine. Update its daemon, or check its projects folder.')
+    await this.remote(this.links.call(machineId, 'folders.create', b))
+    await this.audit(user.id, 'folder.created', machineId, b)
+  }
+  async createProject(user: User, machineId: string, b: { name: string; in: string }) {
+    if (!(await this.findsProjects(user, machineId))) return fail(409, 'Projects cannot be created on this machine. Update its daemon, or check its projects folder.')
+    const r = await this.remote(this.links.call(machineId, 'projects.create', b))
+    await this.audit(user.id, 'project.created', machineId, b)
+    return r
+  }
+  private async findsProjects(user: User, machineId: string) {
+    if (!(await this.canUse(user.id, machineId))) return fail(404, 'Not found.')
+    return !!(await this.db.one('select inventory from machines where id=$1', [machineId]))?.inventory?.folder
+  }
   async files(user: User, machineId: string, checkoutId: string, query: string) {
     if (!(await this.canUse(user.id, machineId))) return fail(404, 'Not found.')
     return this.remote(this.links.call(machineId, 'files.search', { checkoutId, query }))

@@ -33,12 +33,13 @@ As the unprivileged user that should run the agents (Node 24+, npm, git, and the
     sessions login personal
     sessions profile add work --adapter claude
     sessions login work
-    sessions project add ~/code/outboard
     sessions doctor --live
     systemctl --user enable --now sessions
     loginctl enable-linger
 
-Enter the code from `enroll` under Machines, Add machine. An existing login directory can be reused with `--dir ~/.claude`. Codex works the same way with `--adapter codex`. Remove the daemon with `curl -fsSL https://YOUR_HOST/download/uninstall.sh | sh`. Logins and projects can be added or removed while the daemon runs; it picks up the change within a few seconds.
+Enter the code from `enroll` under Machines, Add machine. An existing login directory can be reused with `--dir ~/.claude`. Codex works the same way with `--adapter codex`. Remove the daemon with `curl -fsSL https://YOUR_HOST/download/uninstall.sh | sh`. Git repositories in the home directory, or one folder deeper such as `~/code/outboard`, show up as projects by themselves. Hidden folders and links are skipped. Use `sessions project folder ~/code` to look, and create new projects, somewhere else, and `sessions project add PATH` for a single project outside that folder. New project, on the new-session page, lets you browse that folder, add folders to it, makes the project where you choose and runs `git init`.
+
+Logins and projects can be added or removed while the daemon runs; it picks up the change within a few seconds.
 
 The menu beside the message box sets what a session may do without asking: Ask, Allow edits or Allow everything. The last one runs every command as the daemon's user without a prompt. See [the trust model](docs/security.md).
 
@@ -48,15 +49,16 @@ Access to a machine means shell access as that user. For people who do not trust
 
 - Paste, drop or attach up to 6 images (PNG, JPEG, WebP, GIF; 4 MB each). They are stored on the hub with the conversation.
 - Images the agent shows appear in the conversation; click one to enlarge it. This covers images returned by tools, such as screenshots, and `![description](path)` for files in the project or the temporary folder (8 MB each, 30 per turn). A copy is kept on the hub, so it stays when the file changes. Images from other websites are not loaded.
+- A project holds what its sessions start with: machine, folder, login, model and permissions. The **+** next to a project in the sidebar starts a session with these; **…** changes them. A session can use another folder, machine or login and still belongs to its project. Changing the defaults does not affect existing sessions. **New project** creates a folder or uses a repository that is already there. A session started without a project goes to the one for its folder, which is added if needed.
 - `@` finds a file in the project. `/` opens commands. Up arrow in an empty box recalls earlier prompts.
 - Ctrl+K (⌘K) finds sessions by title or content and runs commands. `?` lists the shortcuts.
 - Settings can turn on notifications for when a session needs you or finishes. They work while Sessions is open in a background tab.
 - **Delete** in the session menu removes its messages and images from the hub. Files, worktrees and the agent's own session files on the machine stay, as do existing database backups.
-- **Plan** (Shift+Tab) asks for a proposal before anything changes. Model and effort apply to the message you are sending.
+- **Plan** (Shift+Tab) asks for a proposal before anything changes. Model and effort apply to the message you are sending. The models are the ones Claude Code or Codex reports for that login, with the effort levels each supports. The list is refreshed every few minutes.
 - While a turn runs, a follow-up can be queued. The hub sends it when the turn completes, even with the browser closed. If the turn stops or fails, it waits for you.
 
 ## Moving a conversation
 
-**Continue on** switches login or machine between turns. Another machine needs the same Git repository registered and the base commit present. Uncommitted changes move into a new worktree under `~/.local/share/sessions/worktrees`; existing checkouts are never touched. Remove finished worktrees with `git worktree remove`.
+**Continue on** switches login or machine between turns. Another machine needs a clone of the same Git repository among its projects and the base commit present. Uncommitted changes move into a new worktree under `~/.local/share/sessions/worktrees`; existing checkouts are never touched. Remove finished worktrees with `git worktree remove`.
 
 See [docs/security.md](docs/security.md) for the trust model and [docs/verification.md](docs/verification.md) for what has and has not been tested.

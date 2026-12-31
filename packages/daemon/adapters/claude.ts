@@ -1,13 +1,16 @@
 import { spawn } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Query, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
 import { LIMITS, type FileDiff } from '../../protocol/index.ts'
+import type { LocalProfile } from '../config.ts'
 import { exec, profileEnv } from '../env.ts'
+import { fromClaude } from './models.ts'
 import { bound, clean } from '../redact.ts'
 import type { Adapter, Outcome, RunContext, Running } from './types.ts'
 
-// Aliases accepted by `claude --model`; "default" is represented by no model at all.
+// Aliases every version accepts, for when Claude Code cannot be asked for its list.
 const MODELS = ['fable', 'opus', 'sonnet', 'haiku']
 // Tools that start work outside this turn, or that need a richer interface than allow/deny.
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']
@@ -37,6 +40,18 @@ export function projectAuthOverride(cwd: string) {
   }
 }
 
+/** The last list of each login, so that one failed attempt does not take a chosen model away. */
+const lists = new Map<string, ReturnType<typeof fromClaude>>()
+/** Claude Code reports the models of the account when it starts. No message is sent, so this costs nothing. */
+async function list(p: LocalProfile, env: Record<string, string>) {
+  const sdk = await import('@anthropic-ai/claude-agent-sdk'), stop = new AbortController(), t = setTimeout(() => stop.abort(), 15_000), over = new Promise<never>((_, no) => stop.signal.addEventListener('abort', () => no(new Error('Claude Code did not answer.'))))
+  over.catch(() => {})
+  try {
+    const q = sdk.query({ prompt: (async function* (): AsyncGenerator<SDKUserMessage> { await over.catch(() => {}) })(), options: { abortController: stop, cwd: tmpdir(), env, pathToClaudeCodeExecutable: p.command, settingSources: [], persistSession: false } })
+    const r = fromClaude(await Promise.race([q.supportedModels(), over])); return r.models.length ? r : null
+  } finally { clearTimeout(t); stop.abort() }
+}
+
 export const claude: Adapter = {
   async check(p) {
     const env = profileEnv(p), v = await exec(p.command, ['--version'], env)
@@ -45,7 +60,8 @@ export const claude: Adapter = {
     let s: any; try { s = JSON.parse(a.out) } catch { /* treated as signed out */ }
     if (!s?.loggedIn) return { status: 'signed_out', version, fix: `Run: sessions login ${p.id}`, models: MODELS, efforts: EFFORTS }
     if (p.auth === 'subscription' && s.authMethod !== 'claude.ai') return { status: 'error', version, fix: `This login uses ${String(s.authMethod).slice(0, 40)}, not a subscription. Run: sessions login ${p.id}`, models: MODELS, efforts: EFFORTS }
-    return { status: 'ready', version, models: MODELS, efforts: EFFORTS }
+    const known = await list(p, env).catch(() => null) ?? lists.get(p.id); if (known) lists.set(p.id, known)
+    return { status: 'ready', version, ...(known ?? { models: MODELS, efforts: EFFORTS }) }
   },
   start(c: RunContext): Running {
     let cancelled = false, end = () => {}, planning = c.mode === 'plan' || (!c.permission() && c.profile.permission === 'plan')
