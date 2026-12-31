@@ -99,6 +99,7 @@ export async function startHub(cfg: Config) {
     svc.poke(t.owner)
     return c.json({ ok: true })
   })
+  api.delete('/threads/:id', async (c) => { await svc.remove(c.get('user'), uuid(c)); return c.json({ ok: true }) })
   api.get('/threads/:id/events', async (c) => {
     const t = await svc.thread(c.get('user').id, uuid(c))
     return c.json({ events: await svc.events(t.id, Number(c.req.query('after')) || 0, 1000) })

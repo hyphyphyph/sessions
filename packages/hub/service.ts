@@ -336,6 +336,19 @@ export class Service {
     return this.remote(this.links.call(machineId, 'files.search', { checkoutId, query }))
   }
 
+  /** Removes the hub's record: messages, images and history. Files and native sessions on machines are not touched. */
+  async remove(user: User, threadId: string) {
+    await this.db.tx(async (q) => {
+      const t = await this.thread(user.id, threadId, q, true)
+      if (await this.db.one(`select 1 from runs where thread_id=$1 and status in ${ACTIVE}`, [t.id], q)) return fail(409, 'A turn is still running. Stop it before deleting the session.')
+      if (await this.db.one(`select 1 from handoffs where thread_id=$1 and status='transferring'`, [t.id], q)) return fail(409, 'This session is moving. Try again when that has finished.')
+      await this.db.rows('delete from threads where id=$1', [t.id], q)
+      await this.audit(user.id, 'thread.deleted', t.id, null, q)
+    })
+    for (const c of this.clients) if (c.user.id === user.id && c.subs.delete(threadId)) this.send(c, { t: 'removed', threadId })
+    this.poke(user.id)
+  }
+
   async stop(user: User, threadId: string) {
     await this.thread(user.id, threadId)
     const r = await this.db.one(`update runs set cancel_requested=true where thread_id=$1 and status in ${ACTIVE} returning *`, [threadId])

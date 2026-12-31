@@ -48,7 +48,7 @@ export function MoveSheet({ t, machines, draft, onClose, onDone }: { t: ThreadSu
           {pv.blockers.length ? pv.blockers.map((b) => <div key={b} className="row err" style={{ alignItems: 'start' }}><Icon n="hand" /><span>{b}</span></div>)
             : <div className="row ok"><Icon n="check" /><b>{pv.sameHost ? 'Keeps the current checkout' : `Matching base ${insp?.head?.slice(0, 8)}, new worktree`}</b></div>}
           {pv.sameHost ? <small className="path" title={pv.destination}><bdi>{pv.destination}</bdi></small> : insp && <>
-            <small>{insp.files.length} changed file(s), {size(insp.patchBytes)}. Staged and unstaged state is preserved. Ignored files and credentials stay behind.</small>
+            <small>{insp.files.length} changed file{insp.files.length === 1 ? '' : 's'}, {size(insp.patchBytes)}. Staged and unstaged state is preserved. Ignored files and credentials stay behind.</small>
             {insp.files.map((f, i) => <div key={i} className="row mono"><span className="path" title={f.path}><bdi>{f.path}</bdi></span><span className="amt">{f.staged ? 'staged ' : ''}<span className="add-t">+{f.additions ?? 'bin'}</span> <span className="del-t">−{f.deletions ?? 'bin'}</span></span></div>)}
             {insp.untracked.length > 0 && <div><small>Untracked files. Select the ones to include:</small>{insp.untracked.map((u) => <label key={u.path} className="chk"><input type="checkbox" disabled={!!u.blocked || busy} checked={files.includes(u.path)} onChange={(e) => setFiles(e.target.checked ? [...files, u.path] : files.filter((x) => x !== u.path))} /><span className="path mono" title={u.path}><bdi>{u.path}</bdi></span><small className="amt">{u.blocked ? `stays: ${u.blocked}` : size(u.size)}</small></label>)}</div>}
           </>}
@@ -74,16 +74,16 @@ export function DiffSheet({ t, onClose }: { t: ThreadSummary; onClose: () => voi
 export function Machines({ s, onBack, onAdd }: { s: State; onBack: () => void; onAdd: () => void }) {
   const [acc, setAcc] = useState<MachineView | null>(null), [checking, setChecking] = useState(''), [err, setErr] = useState('')
   const check = (id: string) => { setChecking(id); setErr(''); api('POST', `/api/machines/${id}/check`, {}).catch((e) => setErr(e.message)).finally(() => setChecking('')) }
-  return <Sheet title="Machines and access" onClose={onBack} side>
-    <div className="row"><p className="mut">Available to {s.me.name}</p>{s.me.isAdmin && <button className="line push" onClick={onAdd}><Icon n="plus" />Add machine</button>}</div><Err m={err} />
+  return <Sheet title="Machines" onClose={onBack} side>
+    {s.me.isAdmin && <button className="line" style={{ justifySelf: 'start' }} onClick={onAdd}><Icon n="plus" />Add machine</button>}<Err m={err} />
     {!s.machines.length && <p>{s.me.isAdmin ? 'No machines yet. Add one to start.' : `No machine is assigned to you. Ask ${s.contact} for access.`}</p>}
     <div>{s.machines.map((m) => <div className="machine" key={m.id}>
-      <div className="row wrap"><span className={'dot ' + (m.online ? 'on' : '')} /><b>{m.name}</b><small>{m.revoked ? 'Disconnected' : m.online ? 'Online' : `Offline · last seen ${ago(m.lastSeen)}`}</small><span className="push row" style={{ gap: 4 }}>{m.online && <button className="line" disabled={checking === m.id} onClick={() => check(m.id)}>{checking === m.id ? 'Checking…' : 'Check'}</button>}{s.me.isAdmin && !m.revoked && <button className="line" onClick={() => setAcc(m)}>Access</button>}</span></div>
+      <div className="row wrap"><span className={'dot ' + (m.online ? 'on' : '')} /><b>{m.name}</b><small>{m.revoked ? 'Disconnected' : m.online ? 'Online' : `Offline · last seen ${ago(m.lastSeen)}`}</small><span className="push row" style={{ gap: 4 }}>{m.online && <button className="quiet" disabled={checking === m.id} onClick={() => check(m.id)}>{checking === m.id ? 'Checking…' : 'Check'}</button>}{s.me.isAdmin && !m.revoked && <button className="quiet" onClick={() => setAcc(m)}>Access</button>}</span></div>
       <small>{m.inventory ? `Runs as ${m.inventory.osUser} on ${m.inventory.hostname} · daemon ${m.inventory.daemonVersion}` : 'Has not connected yet'} · {m.fingerprint}</small>
       {!m.granted && <small>You administer this machine but cannot run work on it.</small>}
       <div className="tags">{m.inventory?.profiles.map((p) => <span className="tag" key={p.id}><span className={'dot ' + (p.status === 'ready' ? 'on' : p.status === 'checking' ? '' : 'bad')} />{profileText(p)}{p.version && p.version !== 'simulated' ? <small>{p.version}</small> : null}</span>)}</div>
       {m.inventory?.profiles.filter((p) => p.fix).map((p) => <div key={p.id} className="row"><small className="warn-t">{p.label}: {p.fix}</small>{p.fix!.includes('Run: ') && <Copy text={p.fix!.split('Run: ').at(-1)!} label="Copy command" />}</div>)}
-      {m.inventory && m.granted && <details><summary style={{ paddingLeft: 0 }}>{m.inventory.checkouts.length} registered location(s)</summary>{m.inventory.checkouts.map((c) => <div key={c.id} className="row"><small className="path mono" title={c.path}><bdi>{c.path}</bdi></small><small className="amt clip">{c.branch}</small></div>)}</details>}
+      {m.inventory && m.granted && <details><summary className="fold"><Icon n="chev" />{m.inventory.checkouts.length} project folder{m.inventory.checkouts.length === 1 ? '' : 's'}</summary>{m.inventory.checkouts.map((c) => <div key={c.id} className="row"><small className="path mono" title={c.path}><bdi>{c.path}</bdi></small><small className="amt clip">{c.branch}</small></div>)}</details>}
     </div>)}</div>
     {acc && <Access m={acc} onClose={() => setAcc(null)} />}
   </Sheet>

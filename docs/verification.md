@@ -4,7 +4,7 @@ Last run: 2026-12-30 on one Arch Linux host with Node 26.15, Claude Code 2.1.358
 
 ## Automated: `pnpm test`
 
-45 tests against real PostgreSQL, a real OIDC provider library, the real hub and separate daemon processes. **Providers are simulated here**; commands, Git transfers and process handling are real. Includes the opening demo in Chromium at desktop and phone sizes; screenshots go to `test-results/`.
+46 tests against real PostgreSQL, a real OIDC provider library, the real hub and separate daemon processes. **Providers are simulated here**; commands, Git transfers and process handling are real. Includes the opening demo in Chromium at desktop and phone sizes; screenshots go to `test-results/`.
 
 ## Automated: CI
 
