@@ -34,7 +34,7 @@ jobs:
       - name: Create throwaway settings
         run: |
           sed -e 's|^PUBLIC_URL=.*|PUBLIC_URL=http://localhost:8080|' \
-              -e "s|^\(POSTGRES_PASSWORD\|SESSION_SECRET\|OIDC_CLIENT_SECRET\)=.*|\1=$(openssl rand -hex 32)|" \
+              -e "s#^\(POSTGRES_PASSWORD\|SESSION_SECRET\|OIDC_CLIENT_SECRET\)=.*#\1=$(openssl rand -hex 32)#" \
               -e 's|^INITIAL_ADMIN_SUBJECT=.*|INITIAL_ADMIN_SUBJECT=ci|' deploy/.env.example > deploy/.env
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with: { context: ., file: deploy/Dockerfile, load: true, tags: 'sessions-hub:ci', cache-from: type=gha, cache-to: 'type=gha,mode=max' }
