@@ -59,8 +59,18 @@ export class Runner {
       profiles: this.cfg.profiles.filter(usable).map((p) => ({ id: p.id, label: p.label, adapter: p.adapter, simulated: p.simulated, ...(this.health.get(p.id) ?? { status: 'checking' as const, models: [], efforts: [] }) })),
     }
   }
+  /** Takes over changed logins and projects. Turns already running keep the login and checkout they started with. */
+  reload(next: Config) {
+    const same = new Set(this.cfg.profiles.map((p) => JSON.stringify(p))), kept = new Set(next.profiles.filter((p) => same.has(JSON.stringify(p))).map((p) => p.id))
+    for (const id of this.health.keys()) if (!kept.has(id)) this.health.delete(id)
+    this.cfg = { ...this.cfg, profiles: next.profiles, projects: next.projects }
+    this.onInventory(); void this.checkProfiles()
+  }
   async checkProfiles() {
-    await Promise.all(this.cfg.profiles.filter(usable).map(async (p) => { this.health.set(p.id, await adapterFor(p).check(p).catch((e) => ({ status: 'error' as const, fix: clean(e.message).slice(0, 300), models: [], efforts: [] }))) }))
+    await Promise.all(this.cfg.profiles.filter(usable).map(async (p) => { 
+      const h = await adapterFor(p).check(p).catch((e) => ({ status: 'error' as const, fix: clean(e.message).slice(0, 300), models: [], efforts: [] }))
+      if (this.cfg.profiles.includes(p)) this.health.set(p.id, h) // a reload during the check makes its result stale
+    }))
     this.onInventory()
   }
 
