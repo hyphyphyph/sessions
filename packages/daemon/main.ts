@@ -11,6 +11,7 @@ import { baseEnv, exec, profileEnv, quiesce } from './env.ts'
 import { branch, identity, toplevel } from './git.ts'
 import { Link } from './link.ts'
 import { adapterFor, Runner, usable } from './runs.ts'
+import { Updater } from './update.ts'
 
 const HELP = `sessions ${VERSION} - connect this machine to a Sessions hub
 
@@ -115,10 +116,16 @@ async function run() {
   })
   await r.recover()
   const link = new Link(r, cfg.hub, `${cfg.machineId}.${secret}`)
+  let closing = false
+  const stop = async () => { if (closing) return; closing = r.closing = true; clearInterval(t); await r.stopAll('interrupted'); await link.stop(); process.exit(0) }
+  const up = new Updater(cfg.hub, {
+    busy: () => r.active.size > 0 || r.calls > 0, changed: () => r.onInventory(), restart: () => void stop(), // systemd starts it again
+    prepare: () => import('@anthropic-ai/claude-agent-sdk').catch(() => {}), // kept in memory: npm may replace the files under a running turn
+  })
+  r.self = () => ({ build: up.build, selfUpdate: up.able, update: up.state }); r.onUpdate = () => up.retry(); link.onBuild = (b) => up.offer(b)
   link.connect(); void r.checkProfiles()
   const t = setInterval(() => void r.checkProfiles(), 5 * 60_000)
-  let closing = false
-  for (const s of ['SIGINT', 'SIGTERM'] as const) process.on(s, async () => { if (closing) return; closing = true; clearInterval(t); await r.stopAll('interrupted'); await link.stop(); process.exit(0) })
+  for (const s of ['SIGINT', 'SIGTERM'] as const) process.on(s, () => void stop())
   console.log(`sessions ${VERSION} running. Data: ${DATA_DIR}`)
 }
 

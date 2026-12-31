@@ -4,7 +4,7 @@ import './style.css'
 import type { MachineView, Permission, Target, ThreadEvent, ThreadSummary } from '../protocol/index.ts'
 import { ago, api, local, useHub, type State } from './api.ts'
 import { canNotify, mod, notifying, Palette, setNotify, Shortcuts, useNotices, type Action } from './palette.tsx'
-import { cap, Err, Icon, Sheet } from './ui.tsx'
+import { cap, Err, Icon, Sheet, UpdateNote } from './ui.tsx'
 import { RunStatus, seenKey, Transcript } from './thread.tsx'
 import { Composer, Queued, type ComposerHandle } from './composer.tsx'
 import { DiffSheet, Enroll, Machines, MoveSheet, profileText } from './sheets.tsx'
@@ -64,7 +64,7 @@ function App() {
             <button className="quiet desk" onClick={() => setSheet('move')}>Continue on</button>
             <button className="icon" aria-label="Session options" onClick={() => setSheet('thread')}><Icon n="more" /></button></header>
           <Transcript key={t.id} t={t} log={h.log} online={!!m?.online && h.link === 'on'} onMove={move} onReuse={reuse} onQuote={quote} onDiff={diff} />
-          <footer><RunStatus t={t} online={!!m?.online} linked={h.link === 'on'} lastSeen={m?.lastSeen ?? null} lastEvent={h.log.events.at(-1)?.at} /><Queued t={t} onEdit={reuse} />
+          <footer><UpdateNote m={m} /><RunStatus t={t} online={!!m?.online} linked={h.link === 'on'} lastSeen={m?.lastSeen ?? null} lastEvent={h.log.events.at(-1)?.at} /><Queued t={t} onEdit={reuse} />
             <ThreadComposer key={t.id + t.target.profileId + t.target.machineId} ref={comp} t={t} m={m} events={h.log.events} ready={h.link === 'on' && h.log.ready && !!m?.online} linked={h.link === 'on'} onMove={move} onDiff={diff} /></footer>
         </> : usable.length ? <NewSession s={s} ms={usable} linked={h.link === 'on'} head={<>{menu}{unfold}</>} onCreated={async (n) => { await h.refresh(); go(n) }} />
           : <><header className="top row">{menu}{unfold}<b>Sessions</b></header><div className="center"><h2>No machine assigned</h2>{s.me.isAdmin ? <><p className="mut">Connect a Linux machine to run Claude Code or Codex on it.</p><button className="primary" onClick={() => setSheet('enroll')}>Add machine</button></> : <p>Ask {s.contact} to give you access to a machine. It will appear here on its own.</p>}</div></>}
@@ -125,6 +125,7 @@ function NewSession({ s, ms, linked, head, onCreated }: { s: State; ms: MachineV
   // Never remembered, and dropped when another machine or login is chosen.
   const at = m.id + ':' + p?.id, [chosen, setChosen] = useState<{ at: string; permission: Permission } | null>(null), permission = chosen?.at === at ? chosen.permission : null
   return <><header className="top row">{head}<h1 style={{ fontSize: 14 }}>New session</h1></header><div className="scroll"><div className="content stack" style={{ maxWidth: 760 }}>
+    <UpdateNote m={m} />
     <label className="f">Machine<select value={m.id} onChange={(e) => { setMid(e.target.value); setPid('') }}>{ms.map((x) => <option key={x.id} value={x.id}>{x.name}{x.online ? '' : ' · offline'}</option>)}</select></label>
     <label className="f">Project<select value={c?.id ?? ''} onChange={(e) => { setCid(e.target.value) }}>{cs.map((x) => <option key={x.id} value={x.id}>{x.project}{x.branch ? ` · ${x.branch}` : ''}{x.worktree ? ' · worktree' : ''} · {x.path}</option>)}</select></label>
     <label className="f">Login<select value={p?.id ?? ''} onChange={(e) => { setPid(e.target.value) }}>{ps.map((x) => <option key={x.id} value={x.id}>{profileText(x)}</option>)}</select></label>

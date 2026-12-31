@@ -24,6 +24,11 @@ export class Runner {
   active = new Map<string, Active>()
   health = new Map<string, Checked>()
   onEvent = () => {}
+  /** Requests being answered, so a restart does not cut one short. */
+  calls = 0
+  closing = false
+  self: () => Pick<Inventory, 'build' | 'selfUpdate' | 'update'> = () => ({})
+  onUpdate = () => {}
   onInventory: (now?: Inventory) => void = () => {}
   constructor(public cfg: Config) {}
 
@@ -55,7 +60,7 @@ export class Runner {
     const checkouts: Checkout[] = []
     for (const c of this.checkouts()) if (existsSync(c.path)) checkouts.push({ id: c.id, projectId: c.projectId, project: c.label, path: c.path, branch: await git.branch(c.path), worktree: c.worktree })
     return {
-      hostname: hostname(), osUser: userInfo().username, daemonVersion: VERSION, checkouts,
+      hostname: hostname(), osUser: userInfo().username, daemonVersion: VERSION, ...this.self(), checkouts,
       profiles: this.cfg.profiles.filter(usable).map((p) => ({ id: p.id, label: p.label, adapter: p.adapter, simulated: p.simulated, permission: p.permission === 'acceptEdits' ? 'edits' as const : 'ask' as const, ...(this.health.get(p.id) ?? { status: 'checking' as const, models: [], efforts: [] }) })),
     }
   }
@@ -76,11 +81,13 @@ export class Runner {
 
   async handle(method: RpcName, raw: unknown): Promise<unknown> {
     const params = Rpc[method].parse(raw)
-    return (this.methods[method] as (p: any) => unknown)(params)
+    this.calls++
+    try { return await (this.methods[method] as (p: any) => unknown)(params) } finally { this.calls-- }
   }
   private methods: { [K in RpcName]: (p: RpcParams<K>) => Promise<RpcResult[K]> | RpcResult[K] } = {
     'run.start': (p) => {
       if (this.store.run(p.runId)) return { accepted: true } // redelivery: never launch twice
+      if (this.closing) throw new Error('The daemon is restarting. Send this again in a few seconds.')
       const profile = this.cfg.profiles.find((x) => x.id === p.profileId && usable(x))
       if (!profile) throw new Error('That login is not configured on this machine.')
       const c = this.checkout(p.checkoutId)
@@ -128,6 +135,7 @@ export class Runner {
       return { ok: true }
     },
     'profiles.check': async () => { await this.checkProfiles(); return { ok: true } },
+    'daemon.update': () => { this.onUpdate(); return { ok: true } },
   }
 
   private async permissionChanged(a: Active) {

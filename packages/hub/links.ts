@@ -17,6 +17,8 @@ export type LinkHandlers = {
 export class Links {
   private links = new Map<string, Link>()
   private beat: NodeJS.Timeout
+  /** SHA-256 of the client this hub serves. */
+  build?: string
   constructor(private h: LinkHandlers, private timeout: number) {
     this.beat = setInterval(() => { for (const l of this.links.values()) { if (!l.alive) l.ws.terminate(); else { l.alive = false; l.ws.ping() } } }, 15_000)
   }
@@ -40,10 +42,10 @@ export class Links {
         if (!p.success) return ws.close(4400, 'invalid frame')
         const m = p.data
         if (m.t === 'hello') {
-          if (m.protocol !== PROTOCOL_VERSION) return ws.close(4426, `hub speaks protocol ${PROTOCOL_VERSION}`)
+          if (m.protocol !== PROTOCOL_VERSION) return ws.close(4426, `hub speaks protocol ${PROTOCOL_VERSION}${this.build ? `, build ${this.build}` : ''}`)
           await this.h.inventory(machineId, m.inventory)
           link.ready = true
-          send({ t: 'welcome', protocol: PROTOCOL_VERSION, machineId })
+          send({ t: 'welcome', protocol: PROTOCOL_VERSION, machineId, build: this.build })
           void this.h.connected(machineId).catch((e) => console.error('reconcile:', e.message))
         } else if (!link.ready) ws.close(4400, 'hello expected')
         else if (m.t === 'inventory') await this.h.inventory(machineId, m.inventory)

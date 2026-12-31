@@ -9,11 +9,13 @@ command -v npm >/dev/null || { echo "npm is required." >&2; exit 1; }
 command -v git >/dev/null || { echo "git is required." >&2; exit 1; }
 LIB="$HOME/.local/lib/sessions"; BIN="$HOME/.local/bin"; UNIT="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 mkdir -p "$LIB" "$BIN" "$UNIT"
-curl -fsSL "$HUB/download/sessions.mjs" -o "$LIB/sessions.mjs.new"
+curl -fsSL "$HUB/download/sessions.mjs" -o "$LIB/sessions.new.mjs"
+[ -z "${SESSIONS_BUILD:-}" ] || echo "$SESSIONS_BUILD  $LIB/sessions.new.mjs" | sha256sum -c - >/dev/null || { echo "The download is not the version the hub announced." >&2; exit 1; }
 # Published by Anthropic under its own terms, so it comes from npm and not from the hub.
 npm install --prefix "$LIB" --omit=optional --no-audit --no-fund --silent "@anthropic-ai/claude-agent-sdk@__SDK__"
-mv "$LIB/sessions.mjs.new" "$LIB/sessions.mjs"
-node "$LIB/sessions.mjs" --help >/dev/null; chmod 755 "$LIB/sessions.mjs"
+# Replaced only once the new version is known to start.
+node "$LIB/sessions.new.mjs" --help >/dev/null; chmod 755 "$LIB/sessions.new.mjs"
+mv "$LIB/sessions.new.mjs" "$LIB/sessions.mjs"
 printf '#!/bin/sh\nexec "%s" "%s" "$@"\n' "$(command -v node)" "$LIB/sessions.mjs" > "$BIN/sessions"; chmod 755 "$BIN/sessions"
 cat > "$UNIT/sessions.service" <<UNITFILE
 [Unit]

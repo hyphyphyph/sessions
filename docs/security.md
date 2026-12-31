@@ -25,6 +25,10 @@ Disabling a person at the provider blocks new sign-ins. Also revoke their direct
 - When a turn ends, processes it started are terminated, found by an inherited `SESSIONS_RUN_ID`. A process that deliberately clears its environment escapes this.
 - Redaction of credentials in output is pattern-based and best effort.
 
+## Updates
+
+A daemon installs whatever client its own hub serves, without asking, over the same HTTPS origin it is enrolled with. Whoever controls the hub can therefore run code as the daemon's user. The checksum guards against incomplete or mismatched downloads, not against a malicious hub. A version that does not start is not installed.
+
 ## Connections
 
 The daemon opens one outbound WebSocket. Its 256-bit credential is generated locally, stored with mode 0600, and only a hash reaches the hub. Pairing codes last five minutes and work once. Events are journaled on the machine until the hub confirms them, and a run whose machine is unreachable is shown as unknown, never as finished.

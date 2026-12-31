@@ -182,11 +182,15 @@ export class Service {
   }
 
   // ---------- views ----------
+  private updateOf(online: boolean, inv: Inventory | null): MachineView['update'] {
+    if (!inv || !this.links.build || inv.build === this.links.build || !(online || inv.update?.state === 'restarting')) return null
+    return inv.update ?? { state: inv.selfUpdate ? 'installing' : 'manual' }
+  }
   async machines(user: User): Promise<MachineView[]> {
     const rows = await this.db.rows(`select m.*, exists(select 1 from machine_access a where a.user_id=$1 and a.machine_id=m.id) as granted from machines m
       where ($2 and m.revoked_at is null) or exists(select 1 from machine_access a where a.user_id=$1 and a.machine_id=m.id) order by m.name`, [user.id, user.isAdmin])
     return rows.map((m) => ({
-      id: m.id, name: m.name, online: this.links.online(m.id), revoked: !!m.revoked_at, lastSeen: m.last_seen, fingerprint: m.fingerprint, granted: m.granted,
+      id: m.id, name: m.name, online: this.links.online(m.id), revoked: !!m.revoked_at, lastSeen: m.last_seen, fingerprint: m.fingerprint, granted: m.granted, update: this.updateOf(this.links.online(m.id), m.inventory),
       inventory: m.granted ? m.inventory : m.inventory && { ...m.inventory, checkouts: [] },
     }))
   }
