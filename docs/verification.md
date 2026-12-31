@@ -22,6 +22,7 @@ Every pull request and push to `main` runs the tests, builds the Docker image an
 
 - Two different Claude subscriptions at once: `LIVE_CLAUDE_DIR=~/.claude-personal LIVE_CLAUDE_DIR_2=~/.claude-work pnpm check:live`
 - Codex on a real ChatGPT login, and a live Claude to Codex handoff. On a machine with both: `sessions doctor --live`, then hand a thread over in the app and have it run the tests.
+- Branches with a real remote such as GitHub, over SSH or HTTPS. Tests use a bare repository on disk.
 - The model list of a real Codex login. The one of Claude Code was checked once by hand against version 2.1.358.
 - Images, effort, plan mode and step lists with a real Codex model, and the effort setting with real Claude through the hub.
 - Two physical hosts, TLS through Caddy, and a physical phone.

@@ -10,6 +10,7 @@ import type { Checkout, Folder, MachineView, Permission, ProjectView, Target, Th
 import { ago, api, auth, connectHub, hub, linked, local, log, refresh, removed, signedOut, type State } from './api.ts'
 import { Composer, Destination, Queued, type ComposerHandle, type Option, type Payload } from './composer.tsx'
 import { canNotify, mod, notifying, Palette, setNotify, Shortcuts, watchNotices, type Action } from './palette.tsx'
+import { Branches } from './branches.tsx'
 import { DiffSheet, Enroll, Machines, MoveSheet, ProjectSheet, tilde } from './sheets.tsx'
 import { RunStatus, seenKey, Transcript } from './thread.tsx'
 import { cap, Check, Err, Icon, Select, Sheet, sheetOpen, UpdateNote, type Choice } from './ui.tsx'
@@ -55,6 +56,7 @@ function Main(p: { s: State; t?: ThreadSummary; children: JSX.Element }) {
   const actions = (): Action[] => [
     { id: 'new', label: 'New session', icon: 'plus', run: () => go('/new') }, { id: 'project', label: 'New project', icon: 'folder', run: () => go('/new-project') },
     ...projects().map((x) => ({ id: 'in:' + x.id, label: `New session in ${x.name}`, icon: 'plus' as const, quiet: true, run: () => go('/p/' + x.id) })),
+    ...projects().map((x) => ({ id: 'br:' + x.id, label: `Branches of ${x.name}`, icon: 'branch' as const, quiet: true, run: () => go(`/p/${x.id}/branches`) })),
     ...(p.t ? [{ id: 'move', label: 'Continue on another login or machine', icon: 'swap' as const, run: () => setSheet('move') }, { id: 'diff', label: 'Show changes', icon: 'diff' as const, run: () => setSheet('diff') }, { id: 'opts', label: 'Session options', icon: 'more' as const, run: () => setSheet('thread') }] : []),
     { id: 'machines', label: 'Machines', icon: 'host', run: () => setSheet('machines') }, { id: 'user', label: 'Settings', icon: 'tune', run: () => setSheet('user') }, { id: 'keys', label: 'Keyboard shortcuts', icon: 'cmd', run: () => setSheet('keys') },
   ]
@@ -67,7 +69,7 @@ function Main(p: { s: State; t?: ThreadSummary; children: JSX.Element }) {
       <Match when={sheet() === 'move' && p.t} keyed>{(t) => <MoveSheet t={t} draft={local.get('draft:' + t.id)} onClose={close} onDone={(sent) => { if (sent) local.set('draft:' + t.id, ''); close() }} />}</Match>
       <Match when={sheet() === 'diff' && p.t} keyed>{(t) => <DiffSheet t={t} onClose={close} />}</Match>
       <Match when={sheet() === 'thread' && p.t} keyed>{(t) => <ThreadMenu t={t} onClose={close} onMove={() => setSheet('move')} onDeleted={() => { close(); go('/new', true) }} />}</Match>
-      <Match when={projects().find((x) => x.id === edited())} keyed>{(x) => <ProjectSheet p={x} ms={usable()} onClose={() => setEdited('')} onRemoved={() => { setEdited(''); if (location.pathname === '/p/' + x.id) go('/new', true) }} />}</Match>
+      <Match when={projects().find((x) => x.id === edited())} keyed>{(x) => <ProjectSheet p={x} ms={usable()} onClose={() => setEdited('')} onRemoved={() => { setEdited(''); if (location.pathname.startsWith('/p/' + x.id)) go('/new', true) }} />}</Match>
       <Match when={sheet() === 'user'}><UserMenu s={p.s} onClose={close} onKeys={() => setSheet('keys')} /></Match>
       <Match when={sheet() === 'find'}><Palette actions={actions()} go={(id) => go('/s/' + id)} onClose={close} /></Match>
       <Match when={sheet() === 'keys'}><Shortcuts onClose={close} /></Match>
@@ -90,10 +92,15 @@ function Usable(p: { children: JSX.Element }) {
 }
 const New = () => <Usable><NewSession /></Usable>
 const NewProject = () => <Usable><StartProject /></Usable>
+const Gone = () => <><header class="top row"><Nav /></header><div class="center"><h2>This project is not available</h2><p class="mut">It was removed, or you no longer have access to its machine.</p><A class="btn primary" href="/new">New session</A></div></>
 /** One click from the sidebar: a new session with everything the project already knows. */
 function InProject() {
   const params = useParams(), x = createMemo(() => projects().find((x) => x.id === params.id))
-  return <Show when={x()} keyed fallback={<><header class="top row"><Nav /></header><div class="center"><h2>This project is not available</h2><p class="mut">It was removed, or you no longer have access to its machine.</p><A class="btn primary" href="/new">New session</A></div></>}>{(x) => <Usable><NewSession project={x} /></Usable>}</Show>
+  return <Show when={x()} keyed fallback={<Gone />}>{(x) => <Usable><NewSession project={x} /></Usable>}</Show>
+}
+function ProjectBranches() {
+  const params = useParams(), x = createMemo(() => projects().find((x) => x.id === params.id)), m = createMemo(() => usable().find((m) => m.id === x()?.machineId))
+  return <Show when={x()} keyed fallback={<Gone />}>{(x) => <><Title>{x.name}</Title><Branches p={x} machine={m()} /></>}</Show>
 }
 function Open() {
   const { id, t } = useThread()
@@ -203,7 +210,7 @@ function NewSession(p: { project?: ProjectView }) {
   const list = () => <Projects list={cs()} value={cid()} used={used} machine={m()} onPick={pick} />
   return <><Title>New session</Title>
     <div class="scroll"><div class="content start"><Show when={home} fallback={<><h2>What are we working on?</h2><p class="mut">Choose a project on {m().name}, or start a new one.</p>{list()}</>}>
-      <div class="row"><h2 class="clip">{home!.name}</h2><button class="quiet push" onClick={() => setEdited(home!.id)}><Icon n="tune" />Project settings</button></div><p class="mut">Starts with the project’s defaults. What you change here is for this session only.</p>
+      <div class="row"><h2 class="clip">{home!.name}</h2><A class="btn quiet push" href={`/p/${home!.id}/branches`}><Icon n="branch" />Branches</A><button class="quiet" aria-label="Project settings" onClick={() => setEdited(home!.id)}><Icon n="tune" /><span class="wide-only">Project settings</span></button></div><p class="mut">Starts with the project’s defaults. What you change here is for this session only.</p>
       <Show when={browse()} fallback={<div class="projects"><div class="place"><span class="tile"><Icon n="folder" /></span><div class="grow"><b class="clip">{c() ? tilde(c()!.path) : 'No folder chosen'}</b><small class="clip">{[moved() ? 'Only for this session' : '', c()?.branch, m().name].filter(Boolean).join(' · ')}</small></div>
         <Show when={moved()}><button class="quiet" onClick={() => batch(() => { setPid(''); if (own) setMid(own.id); setCid(home!.checkoutId) })}>Reset</button></Show><button class="line" onClick={() => setBrowse(true)}>Change folder</button></div></div>}>{list()}</Show></Show></div></div>
     <footer><UpdateNote m={m()} />
@@ -306,5 +313,5 @@ function UserMenu(p: { s: State; onClose: () => void; onKeys: () => void }) {
 }
 
 // Only links made with <A> are the router's: signing in and exports are pages of the hub itself.
-render(() => <Router root={App} explicitLinks><Route path="/" component={Home} /><Route path="/new" component={New} /><Route path="/new-project" component={NewProject} /><Route path="/p/:id" component={InProject} matchFilters={{ id: ID }} /><Route path="/s/:id" component={Open} matchFilters={{ id: ID }} /><Route path="*" component={Home} /></Router>, document.getElementById('root')!)
+render(() => <Router root={App} explicitLinks><Route path="/" component={Home} /><Route path="/new" component={New} /><Route path="/new-project" component={NewProject} /><Route path="/p/:id" component={InProject} matchFilters={{ id: ID }} /><Route path="/p/:id/branches" component={ProjectBranches} matchFilters={{ id: ID }} /><Route path="/s/:id" component={Open} matchFilters={{ id: ID }} /><Route path="*" component={Home} /></Router>, document.getElementById('root')!)
 if ('serviceWorker' in navigator && import.meta.env.PROD) navigator.serviceWorker.register('/sw.js').catch(() => {})

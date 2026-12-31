@@ -109,7 +109,7 @@ export const Inventory = z.object({ hostname: z.string().max(255), osUser: z.str
   /** Where new projects are created. Absent when the folder is missing and on daemons that predate finding projects. */
   folder: z.string().max(4096).optional(),
   /** SHA-256 of the running client, and whether it can update itself. Absent on daemons that predate updates. */
-  build: Build.optional(), selfUpdate: z.boolean().optional(), update: UpdateState.optional() })
+  build: Build.optional(), selfUpdate: z.boolean().optional(), /** Can list and delete branches. */ branches: z.boolean().optional(), update: UpdateState.optional() })
 export type Inventory = z.infer<typeof Inventory>
 
 // ---- git transfer ----
@@ -127,6 +127,20 @@ export const Bundle = z.object({
 export type Bundle = z.infer<typeof Bundle>
 
 // ---- hub -> daemon RPC ----
+// ---- branches ----
+const Sha = z.string().regex(/^[0-9a-f]{40,64}$/)
+/** The commits are those the user saw. Null leaves that copy alone. */
+export const BranchDelete = z.object({ name: z.string().max(250).regex(/^[^-\x00-\x20\x7f~^:?*[\\][^\x00-\x20\x7f~^:?*[\\]*$/), local: Sha.nullable(), remote: Sha.nullable(), force: z.boolean() })
+export type BranchCopy = { sha: string; /** "content": the changes are in the default branch, but as other commits. */ merged: 'yes' | 'content' | 'no' }
+export type BranchView = {
+  name: string; /** The default branch. */ base: boolean; local: BranchCopy | null; remote: BranchCopy | null; at: number; author: string; subject: string
+  /** Against the default branch. */ ahead: number; behind: number; /** Commits only here, and only on the remote. */ unpushed: number; unpulled: number; /** The folder that has it checked out. */ usedIn: string | null
+}
+export type BranchList = { base: string | null; remote: string | null; /** Why the remote could not be asked. */ error: string | null; /** Older branches left out. */ more: number; branches: BranchView[] }
+/** Whether deleting these copies leaves commits that are neither merged nor in the copy that stays. */
+export const losesWork = (b: Pick<BranchView, 'local' | 'remote' | 'unpushed' | 'unpulled'>, local: boolean, remote: boolean) =>
+  (local && b.local?.merged === 'no' && !(b.remote && !remote && !b.unpushed)) || (remote && b.remote?.merged === 'no' && !(b.local && !local && !b.unpulled))
+
 export const Rpc = {
   'run.start': z.object({
     runId: Id, threadId: Id, generation: z.number(), checkoutId: Id, profileId: Id, model: Model.nullish(), nativeId: z.string().max(200).nullish(),
@@ -144,6 +158,9 @@ export const Rpc = {
   'handoff.export': z.object({ checkoutId: Id, digest: z.string(), untracked: z.array(z.string()).max(LIMITS.files) }),
   'handoff.prepare': z.object({ handoffId: Id, bundle: Bundle }),
   'handoff.discard': z.object({ handoffId: Id }),
+  /** `fetch` asks the remote first. */
+  'branches.list': z.object({ checkoutId: Id, fetch: z.boolean() }),
+  'branches.delete': BranchDelete.extend({ checkoutId: Id }),
   /** Looks again in the background. The result arrives as an inventory. */
   'projects.scan': z.object({}),
   'folders.list': z.object({ path: FolderPath }),
@@ -167,6 +184,8 @@ export type RpcResult = {
   'handoff.export': Bundle
   'handoff.prepare': { checkoutId: string }
   'handoff.discard': { ok: true }
+  'branches.list': BranchList
+  'branches.delete': { error: string | null }
   'projects.scan': { ok: true }
   'folders.list': { folders: Folder[] }
   'folders.create': { ok: true }

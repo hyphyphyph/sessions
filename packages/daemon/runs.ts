@@ -7,6 +7,7 @@ import { DATA_DIR, loadConfig, saveConfig, SIMULATE, VERSION, type Config, type 
 import { Store } from './store.ts'
 import { profileEnv, quiesce } from './env.ts'
 import { bound, clean, TextBatch } from './redact.ts'
+import { deleteBranch, listBranches } from './branches.ts'
 import * as git from './git.ts'
 import { activeAt, create, createFolder, discover, each, list, projectsFolder } from './projects.ts'
 import { ImageRefs, readImage, sniff } from './images.ts'
@@ -84,7 +85,7 @@ export class Runner {
     const checkouts = await each(this.checkouts().filter((c) => existsSync(c.path)).slice(0, MAX_CHECKOUTS), async (c): Promise<Checkout> => ({ id: c.id, projectId: c.projectId, project: c.label, path: c.path, branch: await git.branch(c.path), worktree: c.worktree, activeAt: activeAt(c.path) }))
     return {
       folder: projectsFolder(this.cfg.folder) ?? undefined,
-      hostname: hostname(), osUser: userInfo().username, daemonVersion: VERSION, ...this.self(), checkouts,
+      hostname: hostname(), osUser: userInfo().username, daemonVersion: VERSION, branches: true, ...this.self(), checkouts,
       profiles: this.cfg.profiles.filter(usable).map((p) => ({ id: p.id, label: p.label, adapter: p.adapter, simulated: p.simulated, permission: p.permission === 'acceptEdits' ? 'edits' as const : 'ask' as const, ...(this.health.get(p.id) ?? { status: 'checking' as const, models: [], efforts: [] }) })),
     }
   }
@@ -158,6 +159,8 @@ export class Runner {
       if (w && !w.used) { await git.removeWorktree(w.repo, w.path, w.branch); this.store.db.prepare('delete from worktrees where id=?').run(w.id); this.onInventory() }
       return { ok: true }
     },
+    'branches.list': (p) => listBranches(this.checkout(p.checkoutId).path, p.fetch),
+    'branches.delete': (p) => deleteBranch(this.checkout(p.checkoutId).path, p),
     'projects.scan': () => { void this.scan().then(() => this.onInventory()); return { ok: true } },
     'folders.list': async ({ path }) => ({ folders: await list(this.folder(), path) }),
     'folders.create': ({ name, in: path }) => { createFolder(this.folder(), path, name); return { ok: true } },

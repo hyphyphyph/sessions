@@ -10,26 +10,26 @@ export class GitError extends Error {}
 const SAFE = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'core.quotePath=false', '-c', 'core.symlinks=true', '-c', 'submodule.recurse=false']
 const DIFF = ['--binary', '--full-index', '--no-ext-diff', '--no-textconv', '--no-renames', '--no-color', '--src-prefix=a/', '--dst-prefix=b/', '-U3', '--diff-algorithm=myers']
 
-function run(cwd: string, args: string[], input?: Buffer, max = LIMITS.patchBytes + 1_000_000): Promise<{ code: number; out: Buffer; err: string }> {
+export function run(cwd: string, args: string[], input?: Buffer, max = LIMITS.patchBytes + 1_000_000, ms = 60_000): Promise<{ code: number; out: Buffer; err: string }> {
   return new Promise((ok, no) => {
     const env = { ...baseEnv(), GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0', LC_ALL: 'C' }
     const p = spawn('git', [...SAFE, ...args], { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] }), out: Buffer[] = []
     let size = 0, err = '', over = false
-    const t = setTimeout(() => p.kill('SIGKILL'), 60_000)
+    let late = false; const t = setTimeout(() => { late = true; p.kill('SIGKILL') }, ms)
     p.stdout.on('data', (d) => { size += d.length; if (size > max) { over = true; p.kill('SIGKILL') } else out.push(d) })
     p.stderr.on('data', (d) => { if (err.length < 4000) err += d })
     p.on('error', no); p.stdin.on('error', () => {})
-    p.on('close', (code) => { clearTimeout(t); over ? no(new GitError('The changes are larger than the 10 MB transfer limit.')) : ok({ code: code ?? 1, out: Buffer.concat(out), err }) })
+    p.on('close', (code) => { clearTimeout(t); over ? no(new GitError('The changes are larger than the 10 MB transfer limit.')) : ok({ code: code ?? 1, out: Buffer.concat(out), err: late ? `git ${args[0]} took too long.` : err }) })
     p.stdin.end(input)
   })
 }
-async function git(cwd: string, args: string[], input?: Buffer) {
-  const r = await run(cwd, args, input)
+export async function git(cwd: string, args: string[], input?: Buffer, ms?: number) {
+  const r = await run(cwd, args, input, undefined, ms)
   if (r.code) throw new GitError(clean(r.err.trim().split('\n').slice(-3).join(' ')).slice(0, 500) || `git ${args[0]} failed`)
   return r.out
 }
-const text = async (cwd: string, args: string[]) => (await git(cwd, args)).toString().trim()
-const maybe = async (cwd: string, args: string[]) => { const r = await run(cwd, args); return r.code ? null : r.out.toString().trim() }
+export const text = async (cwd: string, args: string[]) => (await git(cwd, args)).toString().trim()
+export const maybe = async (cwd: string, args: string[]) => { const r = await run(cwd, args); return r.code ? null : r.out.toString().trim() }
 
 /** Clones of one repository share root commits, so this identifies the same project on every machine. */
 export async function identity(root: string): Promise<string | null> {
