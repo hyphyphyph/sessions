@@ -20,7 +20,8 @@ Disabling a person at the provider blocks new sign-ins. Also revoke their direct
 
 - Children get an allowlisted environment plus their own `CLAUDE_CONFIG_DIR` or `CODEX_HOME`. API keys in the daemon's environment are not passed on, and a subscription login that reports API-key authentication is refused.
 - Claude loads project settings and `CLAUDE.md`, so allow rules committed to a repository apply. User-level Claude settings are not loaded. Register only repositories you trust.
-- Claude runs in its default permission mode, Codex as `untrusted` with a `workspace-write` sandbox. `--permission` can change this per login, locally on the machine. Bypass modes are not offered.
+- Claude runs in its default permission mode, Codex as `untrusted` with a `workspace-write` sandbox. `--permission` can change this per login, locally on the machine.
+- Each session can be set to Ask, Allow edits (file edits in the project) or Allow everything. Allow everything runs every command as the daemon's OS user without asking, and for Codex without a sandbox. Anyone who controls the account or the hub can choose it, and nothing on the machine prevents that. New sessions start from the login's default, normally Ask. Questions, plans and Claude deny rules still apply. Changes are audited, take effect during a running turn, and do not follow a session to another login or machine.
 - When a turn ends, processes it started are terminated, found by an inherited `SESSIONS_RUN_ID`. A process that deliberately clears its environment escapes this.
 - Redaction of credentials in output is pattern-based and best effort.
 

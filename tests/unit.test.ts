@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import * as g from '../packages/daemon/git.ts'
 import { bound, clean, TextBatch } from '../packages/daemon/redact.ts'
 import { projectAuthOverride } from '../packages/daemon/adapters/claude.ts'
+import { inProject } from '../packages/daemon/adapters/codex.ts'
 import { buildContext } from '../packages/hub/context.ts'
 import { loadConfig } from '../packages/hub/config.ts'
 import { changed, group, summarize, turns } from '../packages/web/turns.ts'
@@ -65,3 +66,9 @@ test('transcript folds events into turns, activity and changes', () => {
   const g = group(t[0]!.items); expect(g.map((x) => x.k)).toEqual(['text', 'tools', 'ask']); expect(summarize((g[1] as any).tools)).toBe('Read 2 files, edited 1 file, ran 1 command'); expect((g[2] as any).decision).toBe('cancelled')
 })
 test('the hub refuses plain http outside localhost', () => { const e = { DATABASE_URL: 'x', SESSION_SECRET: 'x'.repeat(32), OIDC_ISSUER: 'https://i.example', OIDC_CLIENT_ID: 'x', OIDC_CLIENT_SECRET: 'x', INITIAL_ADMIN_SUBJECT: 'x' }; expect(() => loadConfig({ ...e, PUBLIC_URL: 'http://agents.example' })).toThrow(/https/); expect(loadConfig({ ...e, PUBLIC_URL: 'https://agents.example' }).secure).toBe(true) })
+
+test('only ordinary project files count as project edits', () => {
+  const p = join(d, 'edits'); mkdirSync(join(p, 'src'), { recursive: true }); symlinkSync(d, join(p, 'out')); symlinkSync(join(d, 'nowhere'), join(p, 'dangling'))
+  expect(inProject(p, ['src/a.c', join(p, 'new/dir/b.c')])).toBe(true)
+  for (const x of [[], ['../a'], ['/etc/passwd'], ['src/a.c', '../a'], ['.git/hooks/pre-commit'], ['.GIT/config'], ['.codex/config.toml'], ['.claude/settings.json'], ['out/a'], ['dangling'], ['.'], [p + '-other/a']]) expect(inProject(p, x), JSON.stringify(x)).toBe(false)
+})

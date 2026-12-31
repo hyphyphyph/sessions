@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, realpathSync, rmSync } from 'node:fs'
 import { hostname, userInfo } from 'node:os'
 import { join } from 'node:path'
-import { Rpc, type Checkout, type DaemonBody, type Inventory, type RpcName, type RpcParams, type RpcResult } from '../protocol/index.ts'
+import { Rpc, type Checkout, type DaemonBody, type Inventory, type Permission, type RpcName, type RpcParams, type RpcResult } from '../protocol/index.ts'
 import { DATA_DIR, SIMULATE, VERSION, type Config, type LocalProfile } from './config.ts'
 import { Store } from './store.ts'
 import { profileEnv, quiesce } from './env.ts'
@@ -17,7 +17,7 @@ export const adapterFor = (p: LocalProfile): Adapter => p.simulated ? simulated 
 export const usable = (p: LocalProfile) => !p.simulated || SIMULATE
 const APPROVAL_TTL = Number(process.env.SESSIONS_APPROVAL_TTL_MS ?? 30 * 60_000)
 
-type Active = { runId: string; thread: string; generation: number; path: string; running?: Running; asks: Map<string, (d: 'allow' | 'deny' | 'expired' | 'cancelled', a?: Omit<Answer, 'decision'>) => void>; cancelled: boolean; reason?: 'cancelled' | 'interrupted' }
+type Active = { runId: string; thread: string; generation: number; path: string; permission: Permission | null; auto: Set<string>; running?: Running; asks: Map<string, (d: 'allow' | 'deny' | 'expired' | 'cancelled', a?: Omit<Answer, 'decision'>) => void>; cancelled: boolean; reason?: 'cancelled' | 'interrupted' }
 
 export class Runner {
   store = new Store()
@@ -56,7 +56,7 @@ export class Runner {
     for (const c of this.checkouts()) if (existsSync(c.path)) checkouts.push({ id: c.id, projectId: c.projectId, project: c.label, path: c.path, branch: await git.branch(c.path), worktree: c.worktree })
     return {
       hostname: hostname(), osUser: userInfo().username, daemonVersion: VERSION, checkouts,
-      profiles: this.cfg.profiles.filter(usable).map((p) => ({ id: p.id, label: p.label, adapter: p.adapter, simulated: p.simulated, ...(this.health.get(p.id) ?? { status: 'checking' as const, models: [], efforts: [] }) })),
+      profiles: this.cfg.profiles.filter(usable).map((p) => ({ id: p.id, label: p.label, adapter: p.adapter, simulated: p.simulated, permission: p.permission === 'acceptEdits' ? 'edits' as const : 'ask' as const, ...(this.health.get(p.id) ?? { status: 'checking' as const, models: [], efforts: [] }) })),
     }
   }
   /** Takes over changed logins and projects. Turns already running keep the login and checkout they started with. */
@@ -67,7 +67,7 @@ export class Runner {
     this.onInventory(); void this.checkProfiles()
   }
   async checkProfiles() {
-    await Promise.all(this.cfg.profiles.filter(usable).map(async (p) => { 
+    await Promise.all(this.cfg.profiles.filter(usable).map(async (p) => {
       const h = await adapterFor(p).check(p).catch((e) => ({ status: 'error' as const, fix: clean(e.message).slice(0, 300), models: [], efforts: [] }))
       if (this.cfg.profiles.includes(p)) this.health.set(p.id, h) // a reload during the check makes its result stale
     }))
@@ -87,12 +87,19 @@ export class Runner {
       if ([...this.active.values()].some((a) => a.path === c.path)) throw new Error('Another turn is still using this checkout.')
       if (!this.store.begin({ id: p.runId, thread: p.threadId, generation: p.generation, checkout: c.id })) throw new Error('This turn is stale and was not started.')
       if (c.worktree) this.store.db.prepare('update worktrees set used=1 where id=?').run(c.id)
-      const a: Active = { runId: p.runId, thread: p.threadId, generation: p.generation, path: c.path, asks: new Map(), cancelled: false }
+      const a: Active = { runId: p.runId, thread: p.threadId, generation: p.generation, path: c.path, permission: p.permission ?? null, auto: new Set(), asks: new Map(), cancelled: false }
       this.active.set(p.runId, a)
       void this.execute(a, p, profile)
       return { accepted: true }
     },
     'run.cancel': (p) => { const a = this.active.get(p.runId); if (a && a.generation === p.generation) this.cancel(a, 'cancelled'); return { ok: true } },
+    'run.permission': async (p) => {
+      const a = this.active.get(p.runId)
+      if (!a || a.generation !== p.generation) throw new Error('This turn is not running.')
+      a.permission = p.permission
+      await this.permissionChanged(a)
+      return { ok: true }
+    },
     'runs.status': (p) => Object.fromEntries(p.runIds.map((id) => [id, (this.store.run(id)?.status ?? 'missing') as 'running'])),
     'approval.resolve': (p) => {
       const a = this.active.get(p.runId), f = a?.generation === p.generation ? a.asks.get(p.approvalId) : undefined
@@ -123,6 +130,11 @@ export class Runner {
     'profiles.check': async () => { await this.checkProfiles(); return { ok: true } },
   }
 
+  private async permissionChanged(a: Active) {
+    if (a.permission === 'all') for (const id of [...a.auto]) a.asks.get(id)?.('allow')
+    await a.running?.permissionChanged?.()
+  }
+
   private async execute(a: Active, p: RpcParams<'run.start'>, profile: LocalProfile) {
     const t0 = Date.now(), text = new TextBatch((item, delta) => { for (let i = 0; i < delta.length; i += 50_000) this.emit(a, { type: 'text', item, delta: delta.slice(i, i + 50_000) }) })
     const scratch = join(DATA_DIR, 'scratch', a.runId)
@@ -130,16 +142,18 @@ export class Runner {
     try {
       mkdirSync(scratch, { recursive: true, mode: 0o700 })
       a.running = adapterFor(profile).start({
-        runId: a.runId, prompt: p.prompt, mode: p.mode, effort: p.effort, images: p.images, scratch, cwd: a.path, model: p.model, nativeId: p.nativeId, profile, env: profileEnv(profile, a.runId),
+        runId: a.runId, prompt: p.prompt, mode: p.mode, effort: p.effort, images: p.images, scratch, cwd: a.path, model: p.model, nativeId: p.nativeId, profile, env: profileEnv(profile, a.runId), permission: () => a.permission,
         emit: (b) => { text.flush(true); this.emit(a, b) }, text: (i, d) => text.push(i, d),
         ask: (q) => {
           text.flush(true)
           if (a.cancelled) return Promise.resolve({ decision: 'deny' })
+          const level = a.permission
+          if ((level === 'all' && (q.auto || q.edit)) || (level === 'edits' && q.edit)) return Promise.resolve({ decision: 'allow' })
           return new Promise((ok) => {
             const approvalId = randomUUID(), expiresAt = Date.now() + APPROVAL_TTL
-            const settle: Parameters<typeof a.asks.set>[1] = (d, x) => { if (!a.asks.delete(approvalId)) return; clearTimeout(t); this.emit(a, { type: 'approval_resolved', approvalId, decision: d, reply: clean(x?.answers ? Object.values(x.answers).join(' · ') : x?.message ?? '').slice(0, 8000) || null }); ok({ ...x, decision: d === 'allow' ? 'allow' : 'deny' }) }
+            const settle: Parameters<typeof a.asks.set>[1] = (d, x) => { if (!a.asks.delete(approvalId)) return; a.auto.delete(approvalId); clearTimeout(t); this.emit(a, { type: 'approval_resolved', approvalId, decision: d, reply: clean(x?.answers ? Object.values(x.answers).join(' · ') : x?.message ?? '').slice(0, 8000) || null }); ok({ ...x, decision: d === 'allow' ? 'allow' : 'deny' }) }
             const t = setTimeout(() => settle('expired'), APPROVAL_TTL)
-            a.asks.set(approvalId, settle)
+            a.asks.set(approvalId, settle); if (q.auto) a.auto.add(approvalId)
             this.emit(a, { type: 'approval_requested', approvalId, item: q.item, tool: q.tool, command: bound(q.command, 90_000), cwd: q.cwd ?? a.path, reason: q.reason?.slice(0, 4000), questions: q.questions, canReply: q.canReply, expiresAt })
           })
         },

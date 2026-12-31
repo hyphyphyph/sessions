@@ -12,7 +12,7 @@ export const simulated: Adapter = {
     return { status: 'ready', version: 'simulated', models: ['sim-small', 'sim-large'], efforts: ['low', 'high'] }
   },
   start(c: RunContext): Running {
-    let cancelled = false, wake = () => {}
+    let cancelled = false, wake = () => {}, planning = c.mode === 'plan'
     const sleep = (ms: number) => new Promise<void>((r) => { const t = setTimeout(r, ms); wake = () => { clearTimeout(t); r() } })
     const done = (async (): Promise<Outcome> => {
       const nativeId = c.nativeId ?? 'sim-' + randomUUID(), state = join(c.profile.configDir, 'sessions', nativeId + '.json')
@@ -33,7 +33,7 @@ export const simulated: Adapter = {
         else if (op === 'sleep') { for (let t = 0; t < Number(arg) && !cancelled; t += 100) { await sleep(100); if (t % 500 === 0) c.text('sleep' + n, '. ') } }
         else if (op === 'env') { c.text('env' + n, `\`${c.profile.adapter === 'claude' ? c.env.CLAUDE_CONFIG_DIR : c.env.CODEX_HOME}\` keys:${Object.keys(c.env).filter((k) => /KEY|TOKEN/.test(k)).join(',') || 'none'}`) }
         else if (op === 'plan') c.emit({ type: 'plan', steps: arg.split('|').map((s) => ({ text: s.replace(/^[x>] /, ''), status: s.startsWith('x ') ? 'done' : s.startsWith('> ') ? 'active' : 'pending' })) })
-        else if (op === 'propose') { const a = await c.ask({ tool: 'Plan', command: arg.replaceAll('\\n', '\n'), canReply: true }); say(a.decision === 'allow' ? 'Plan approved.' : `Plan declined: ${a.message ?? 'no reason'}`) }
+        else if (op === 'propose') { const a = await c.ask({ tool: 'Plan', command: arg.replaceAll('\\n', '\n'), canReply: true }); if (a.decision === 'allow') planning = false; say(a.decision === 'allow' ? 'Plan approved.' : `Plan declined: ${a.message ?? 'no reason'}`) }
         else if (op === 'ask') { const [question, ...options] = arg.split('|'), a = await c.ask({ tool: 'Question', command: question!, questions: [{ question: question!, header: 'Choice', multiSelect: false, options: options.map((label) => ({ label, description: `Use ${label}` })) }] }); say(a.decision === 'allow' ? `You chose ${a.answers?.[question!]}.` : 'Skipped.') }
         else if (op === 'md') c.text('md' + n++, arg.replaceAll('\\n', '\n'))
         else if (op === 'read') { c.emit({ type: 'tool_started', item, name: 'Read', summary: arg }); c.emit({ type: 'tool_finished', item, status: 'completed', output: '1\tcontents' }) }
@@ -46,7 +46,7 @@ export const simulated: Adapter = {
           c.emit({ type: 'tool_finished', item, status: 'completed', files: [{ path: path!, diff: `@@ -1,${L(old).length} +1,${L(body).length} @@\n` + [...L(old).map((x) => '-' + x), ...L(body).map((x) => '+' + x)].join('\n'), additions: L(body).length, deletions: L(old).length }] })
         } else if (op === 'run') {
           c.emit({ type: 'tool_started', item, name: 'Bash', summary: arg })
-          if ((await c.ask({ tool: 'Bash', command: arg, item, canReply: true })).decision === 'deny') { c.emit({ type: 'tool_finished', item, status: 'declined' }); continue }
+          if ((await c.ask({ tool: 'Bash', command: arg, item, canReply: true, auto: !planning })).decision === 'deny') { c.emit({ type: 'tool_finished', item, status: 'declined' }); continue }
           const r = await new Promise<{ code: number | null; out: string }>((ok) => {
             const p = spawn('/bin/sh', ['-c', arg], { cwd: c.cwd, env: c.env, stdio: ['ignore', 'pipe', 'pipe'] }); let out = ''
             p.stdout.on('data', (d) => out += d); p.stderr.on('data', (d) => out += d); p.on('exit', (code) => setTimeout(() => ok({ code, out }), 20))

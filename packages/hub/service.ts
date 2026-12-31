@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { WebSocket } from 'ws'
-import { LIMITS, type Attachment, type Mode } from '../protocol/index.ts'
+import { LIMITS, type Attachment, type Mode, type Permission, type Profile } from '../protocol/index.ts'
 import type { DaemonEvent, EventBody, HandoffPreview, Inspection, Inventory, MachineView, RunOutcome, Target, TargetLabel, ThreadEvent, ThreadSummary, ToBrowser } from '../protocol/index.ts'
 import type { Config } from './config.ts'
 import type { Db, Q } from './db.ts'
@@ -191,7 +191,7 @@ export class Service {
     }))
   }
   async threads(user: string, search = '', id?: string): Promise<ThreadSummary[]> {
-    const rows = await this.db.rows(`select t.*, s.machine_id, s.checkout_id, s.profile_id, s.profile_label, s.adapter, s.simulated, s.model, s.path, s.branch, s.pending_context is not null as ctx, qd.message as queued, qd.paused, m.name as machine,
+    const rows = await this.db.rows(`select t.*, s.machine_id, s.checkout_id, s.profile_id, s.profile_label, s.adapter, s.simulated, s.model, s.permission, s.path, s.branch, s.pending_context is not null as ctx, qd.message as queued, qd.paused, m.name as machine,
         r.id as run_id, r.status as run_status, r.started_at, exists(select 1 from approvals a where a.thread_id=t.id and a.status='pending' and a.expires_at>now()) as waiting
       from threads t join segments s on s.id=t.segment_id join machines m on m.id=s.machine_id
       left join queued qd on qd.thread_id=t.id
@@ -201,7 +201,7 @@ export class Service {
     return rows.map((t) => {
       const active = ['dispatching', 'running', 'unknown'].includes(t.run_status)
       return {
-        id: t.id, title: t.title, project: t.project, projectId: t.project_id, pinned: t.pinned, archived: t.archived, updatedAt: t.updated_at, path: t.path, branch: t.branch,
+        id: t.id, title: t.title, project: t.project, projectId: t.project_id, pinned: t.pinned, archived: t.archived, updatedAt: t.updated_at, path: t.path, branch: t.branch, permission: t.permission,
         target: { machineId: t.machine_id, checkoutId: t.checkout_id, profileId: t.profile_id, model: t.model },
         label: { machine: t.machine, adapter: t.adapter, profile: t.profile_label, model: t.model, simulated: t.simulated },
         run: active ? { id: t.run_id, status: t.run_status, startedAt: t.started_at } : null, waiting: active && t.waiting, lastStatus: t.run_status, contextPending: t.ctx, seq: t.seq,
@@ -223,22 +223,27 @@ export class Service {
     if (effort && !p.efforts.includes(effort)) return fail(400, 'That effort level is not offered by this login.')
     return { m, p, c, label: { machine: m.name, adapter: p.adapter, profile: p.label, model: target.model ?? null, simulated: p.simulated } satisfies TargetLabel }
   }
-  private async addSegment(q: Q, threadId: string, r: Awaited<ReturnType<Service['resolveTarget']>>, model: string | null | undefined, context: string | null) {
-    const s = (await this.db.one(`insert into segments(thread_id,machine_id,checkout_id,path,branch,adapter,profile_id,profile_label,simulated,model,pending_context) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) returning id`,
-      [threadId, r.m.id, r.c.id, r.c.path, r.c.branch ?? null, r.p.adapter, r.p.id, r.p.label, r.p.simulated, model ?? null, context], q))!
+  private checkPermission(p: Profile, permission: Permission | null | undefined) {
+    if (permission && !p.permission) return fail(400, 'Update the daemon on that machine to set permissions.')
+  }
+  private async addSegment(q: Q, threadId: string, r: Awaited<ReturnType<Service['resolveTarget']>>, model: string | null | undefined, context: string | null, permission: Permission | null = null) {
+    const s = (await this.db.one(`insert into segments(thread_id,machine_id,checkout_id,path,branch,adapter,profile_id,profile_label,simulated,model,pending_context,permission) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) returning id`,
+      [threadId, r.m.id, r.c.id, r.c.path, r.c.branch ?? null, r.p.adapter, r.p.id, r.p.label, r.p.simulated, model ?? null, context, permission], q))!
     await q.query('insert into thread_machines values ($1,$2) on conflict do nothing', [threadId, r.m.id])
     await q.query('update threads set segment_id=$2 where id=$1', [threadId, s.id])
     return s.id as string
   }
 
-  async create(user: User, target: Target, msg: Draft) {
+  async create(user: User, target: Target, msg: Draft, permission: Permission | null = null) {
     const again = await this.db.one('select thread_id from runs where owner=$1 and client_action_id=$2', [user.id, msg.actionId])
     if (again) return again.thread_id as string
     const r = await this.resolveTarget(user.id, target, true, undefined, msg.effort)
+    this.checkPermission(r.p, permission)
     const run = await this.guard(() => this.db.tx(async (q) => {
       const line = msg.text.trim().split('\n')[0]!, title = (line.length > 80 ? line.slice(0, 79).trimEnd() + '…' : line) || 'Image'
       const t = (await this.db.one('insert into threads(owner,title,project,project_id) values ($1,$2,$3,$4) returning id', [user.id, title, r.c.project, r.c.projectId], q))!
-      await this.addSegment(q, t.id, r, target.model, null)
+      await this.addSegment(q, t.id, r, target.model, null, permission)
+      if (permission) await this.audit(user.id, 'permission', t.id, { permission }, q)
       return this.beginRun(q, user.id, t.id, msg)
     }))
     if (!run.duplicate) await this.dispatch(run)
@@ -258,6 +263,25 @@ export class Service {
       return this.beginRun(q, user.id, threadId, msg, s.id)
     }))
     if (!run.duplicate) await this.dispatch(run)
+  }
+  /** Saved for later turns and, if one is running, applied to it now. */
+  async setPermission(user: User, threadId: string, permission: Permission) {
+    await this.db.tx(async (q) => {
+      const t = await this.thread(user.id, threadId, q, true), s = (await this.db.one('select * from segments where id=$1', [t.segment_id], q))!
+      this.checkPermission((await this.resolveTarget(user.id, { machineId: s.machine_id, checkoutId: s.checkout_id, profileId: s.profile_id }, false, q)).p, permission)
+      await q.query('update segments set permission=$2 where id=$1', [s.id, permission])
+      await this.audit(user.id, 'permission', threadId, { permission }, q)
+    })
+    this.poke(user.id)
+    for (let i = 0; ; i++) {
+      const r = await this.db.one(`select r.id, r.machine_id, r.generation, s.permission from runs r join segments s on s.id=r.segment_id where r.thread_id=$1 and r.status in ${ACTIVE}`, [threadId])
+      if (!r) return
+      try { await this.links.call(r.machine_id, 'run.permission', { runId: r.id, generation: r.generation, permission: r.permission }); return } catch (e: any) {
+        // The turn may just be starting or ending. Look again before reporting a problem.
+        if (!(e instanceof RemoteError) || !this.links.online(r.machine_id) || i >= 8) return fail(502, 'Saved for the next turn, but the machine did not confirm it for the turn that is running. Stop that turn if it matters.')
+        await new Promise((ok) => setTimeout(ok, 250))
+      }
+    }
   }
   private async guard<T>(fn: () => Promise<T>): Promise<T> {
     try { return await fn() } catch (e: any) {
@@ -285,7 +309,7 @@ export class Service {
     const s = r.s, prompt = s.pending_context ? `${s.pending_context}\n\n# Current instruction from the user\n\n${r.msg.text}` : r.msg.text
     try {
       const images = r.files.length ? (await this.db.rows('select name, mime, data from attachments where id = any($1) order by array_position($1, id)', [r.files.map((f) => f.id)])).map((f) => ({ name: f.name, mime: f.mime, data: f.data.toString('base64') })) : []
-      await this.links.call(s.machine_id, 'run.start', { runId: r.runId, threadId: r.threadId, generation: r.generation, checkoutId: s.checkout_id, profileId: s.profile_id, model: s.model, nativeId: s.native_id, prompt, mode: r.msg.mode, effort: r.msg.effort, images })
+      await this.links.call(s.machine_id, 'run.start', { runId: r.runId, threadId: r.threadId, generation: r.generation, checkoutId: s.checkout_id, profileId: s.profile_id, model: s.model, nativeId: s.native_id, prompt, mode: r.msg.mode, effort: r.msg.effort, permission: s.permission, images })
       await this.db.rows(`update runs set status='running' where id=$1 and status='dispatching'`, [r.runId])
       await this.enforce(r.owner) // access may have changed between the check and the launch
     } catch (e: any) {
@@ -461,7 +485,7 @@ export class Service {
         const t = await this.thread(user.id, h.thread_id, q, true)
         const r = await this.resolveTarget(user.id, target, true, q)
         if (!(await this.db.one(`update handoffs set status='done' where id=$1 and status='transferring' returning id`, [id], q))) throw new RemoteError('The handoff was cancelled.')
-        const seg = await this.addSegment(q, t.id, r, target.model, h.mode === 'native' ? null : input.context)
+        const seg = await this.addSegment(q, t.id, r, target.model, h.mode === 'native' ? null : input.context, src.machine_id === target.machineId && src.profile_id === target.profileId ? src.permission : null)
         if (h.mode === 'native') await q.query('update segments set native_id=$2 where id=$1', [seg, src.native_id])
         await q.query('update handoffs set new_segment_id=$2 where id=$1', [id, seg])
         await this.audit(user.id, 'handoff', t.id, { from: pv.from, to: pv.to }, q)

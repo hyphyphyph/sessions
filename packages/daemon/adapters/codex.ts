@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
-import { writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { lstatSync, realpathSync, writeFileSync } from 'node:fs'
+import { dirname, join, relative, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { LIMITS, type FileDiff } from '../../protocol/index.ts'
 import { exec, profileEnv } from '../env.ts'
@@ -41,6 +41,17 @@ const files = (ch: any[], cwd: string): FileDiff[] => ch.slice(0, LIMITS.files).
   return { path: String(c.path).replace(cwd + '/', ''), diff: bound(clean(body), LIMITS.output), additions: (body.match(/^\+(?!\+\+ )/gm) ?? []).length, deletions: (body.match(/^-(?!-- )/gm) ?? []).length }
 })
 
+/** True when every path is an ordinary project file: inside the checkout, also after symlinks, and not repository or agent configuration. */
+export function inProject(cwd: string, paths: string[]) {
+  return paths.length > 0 && paths.every((p) => {
+    const full = resolve(cwd, p); let dir = full
+    // lstat, so a dangling symlink counts as existing and is then refused by realpath.
+    while (!lstatSync(dir, { throwIfNoEntry: false }) && dir !== dirname(dir)) dir = dirname(dir)
+    let real; try { real = join(realpathSync(dir), relative(dir, full)) } catch { return false }
+    return [full, real].every((x) => { const r = relative(cwd, x), parts = r.split('/'); return r !== '' && parts[0] !== '..' && !parts.some((y) => ['.git', '.codex', '.agents', '.claude'].includes(y.toLowerCase())) })
+  })
+}
+
 export const codex: Adapter = {
   async check(p) {
     const env = profileEnv(p), v = await exec(p.command, ['--version'], env)
@@ -64,12 +75,12 @@ export const codex: Adapter = {
       if (id !== undefined) { // server asks us something; anything not understood is refused
         if (method === 'item/commandExecution/requestApproval') {
           const net = p.networkApprovalContext ? `Network access: ${JSON.stringify(p.networkApprovalContext)}` : ''
-          const d = await c.ask({ tool: 'Command', command: clean(p.command ?? net) || 'Command details were not provided', cwd: p.cwd ?? undefined, reason: [p.reason && clean(p.reason), p.command && net].filter(Boolean).join(' ') || undefined, item: p.itemId })
+          const d = await c.ask({ tool: 'Command', command: clean(p.command ?? net) || 'Command details were not provided', cwd: p.cwd ?? undefined, reason: [p.reason && clean(p.reason), p.command && net].filter(Boolean).join(' ') || undefined, item: p.itemId, auto: true })
           return rpc.send({ id, result: { decision: d.decision === 'allow' ? 'accept' : 'decline' } })
         }
         if (method === 'item/fileChange/requestApproval') {
-          const text = files(changes.get(p.itemId) ?? [], c.cwd).map((f) => `${f.path}\n${f.diff}`).join('\n\n')
-          const d = await c.ask({ tool: 'File change', command: text || 'File details were not provided', reason: [p.reason && clean(p.reason), p.grantRoot && `Requests write access under ${p.grantRoot}`].filter(Boolean).join(' ') || undefined, item: p.itemId })
+          const list = changes.get(p.itemId) ?? [], text = files(list, c.cwd).map((f) => `${f.path}\n${f.diff}`).join('\n\n')
+          const d = await c.ask({ tool: 'File change', command: text || 'File details were not provided', reason: [p.reason && clean(p.reason), p.grantRoot && `Requests write access under ${p.grantRoot}`].filter(Boolean).join(' ') || undefined, item: p.itemId, auto: true, edit: !p.grantRoot && inProject(c.cwd, list.flatMap((x) => [x.path, x.kind?.move_path ?? []].flat())) })
           return rpc.send({ id, result: { decision: d.decision === 'allow' ? 'accept' : 'decline' } })
         }
         c.emit({ type: 'notice', level: 'warn', code: 'unsupported', message: `Codex requested "${method}", which Sessions does not support. It was refused.` })
@@ -105,7 +116,9 @@ export const codex: Adapter = {
           c.emit({ type: 'notice', level: 'error', code: 'auth', message: a === 'signed_out' ? `${c.profile.label} is signed out.` : `${c.profile.label} is not using a ChatGPT subscription. Nothing was sent.`, recovery: `On the machine, run: sessions login ${c.profile.id}` })
           return { status: 'failed', error: 'Sign-in required.' }
         }
-        const opts = { cwd: c.cwd, model: c.model ?? null, approvalPolicy: c.mode === 'plan' ? 'never' : c.profile.permission === 'on-request' ? 'on-request' : 'untrusted', approvalsReviewer: 'user', sandbox: c.mode === 'plan' ? 'read-only' : 'workspace-write' }
+        // Every request still comes to the daemon, which answers it. Only "all" also lifts the sandbox, which blocks the network.
+        const level = c.permission()
+        const opts = { cwd: c.cwd, model: c.model ?? null, approvalPolicy: c.mode === 'plan' ? 'never' : !level && c.profile.permission === 'on-request' ? 'on-request' : 'untrusted', approvalsReviewer: 'user', sandbox: c.mode === 'plan' ? 'read-only' : level === 'all' ? 'danger-full-access' : 'workspace-write' }
         const t = thread ? await rpc.call('thread/resume', { threadId: thread, excludeTurns: true, ...opts }) : await rpc.call('thread/start', opts)
         thread = t.thread.id
         if (cancelled) return { status: 'cancelled', nativeId: thread }
