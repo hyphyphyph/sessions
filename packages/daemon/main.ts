@@ -6,7 +6,7 @@ import { hostname, tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { parseArgs } from 'node:util'
 import { AdapterName, Id } from '../protocol/index.ts'
-import { CONFIG_DIR, DATA_DIR, expand, loadConfig, loadCredential, LocalProfile, saveConfig, saveCredential, VERSION } from './config.ts'
+import { CONFIG_DIR, DATA_DIR, expand, loadConfig, loadCredential, LocalProfile, saveConfig, saveCredential, VERSION, watchConfig } from './config.ts'
 import { baseEnv, exec, profileEnv, quiesce } from './env.ts'
 import { branch, identity, toplevel } from './git.ts'
 import { Link } from './link.ts'
@@ -68,7 +68,7 @@ async function profile() {
   if (!p.success) return die(p.error.issues.map((i) => `${i.path}: ${i.message}`).join('\n'))
   if (p.data.permission && (adapter === 'claude') === ['untrusted', 'on-request'].includes(p.data.permission)) die(`--permission ${p.data.permission} does not apply to ${adapter}.`)
   saveConfig({ ...cfg, profiles: [...rest, p.data] })
-  console.log(`Added ${p.data.label}. ${o.simulated ? 'This login is SIMULATED.' : `Sign in with: sessions login ${a2}`}\nRestart the daemon to publish it: systemctl --user restart sessions`)
+  console.log(`Added ${p.data.label}. ${o.simulated ? 'This login is SIMULATED.' : `Sign in with: sessions login ${a2}`}\nA running daemon picks this up within a few seconds.`)
 }
 
 async function project() {
@@ -83,7 +83,7 @@ async function project() {
   const old = cfg.projects.find((p) => p.root === root), pid = await identity(root)
   const p = { id: old?.id ?? randomUUID(), projectId: pid ?? 'local:' + randomUUID(), label: o.label ?? basename(root), root }
   saveConfig({ ...cfg, projects: [...cfg.projects.filter((x) => x.root !== root), p] })
-  console.log(`Registered ${p.label} (${root}${top ? `, ${await branch(root) ?? 'detached'}` : ''}).${pid ? '' : '\nIt has no complete Git history, so sessions here cannot move to another machine.'}\nRestart the daemon to publish it: systemctl --user restart sessions`)
+  console.log(`Registered ${p.label} (${root}${top ? `, ${await branch(root) ?? 'detached'}` : ''}).${pid ? '' : '\nIt has no complete Git history, so sessions here cannot move to another machine.'}\nA running daemon picks this up within a few seconds.`)
 }
 
 async function doctor() {
@@ -109,6 +109,10 @@ async function run() {
   if (!cfg.hub || !cfg.machineId || !secret) return die('This machine is not enrolled. Run: sessions enroll <hub-url>')
   if (process.getuid?.() === 0) die('Run the daemon as an unprivileged user, not root.')
   const r = new Runner(cfg)
+  watchConfig((next) => {
+    if (next.hub !== cfg.hub || next.machineId !== cfg.machineId) console.log('The enrollment changed. Restart the daemon to use it.')
+    r.reload(next)
+  })
   await r.recover()
   const link = new Link(r, cfg.hub, `${cfg.machineId}.${secret}`)
   link.connect(); void r.checkProfiles()
@@ -127,5 +131,8 @@ else if (cmd === 'run') await run()
 else if (cmd === 'login') {
   const p = cfg.profiles.find((x) => x.id === a1) ?? die('Unknown login. See: sessions profile list')
   const c = spawn(p.command, p.adapter === 'claude' ? ['auth', 'login'] : ['login'], { stdio: 'inherit', env: { ...profileEnv(p), TERM: process.env.TERM ?? 'xterm', ...(process.env.DISPLAY ? { DISPLAY: process.env.DISPLAY } : {}), ...(process.env.WAYLAND_DISPLAY ? { WAYLAND_DISPLAY: process.env.WAYLAND_DISPLAY } : {}) } })
-  c.on('error', () => die(`${p.command} could not be started.`)); c.on('exit', (n) => { process.exitCode = n ?? 1 })
+  c.on('error', () => die(`${p.command} could not be started.`)); c.on('exit', (n) => {
+    process.exitCode = n ?? 1
+    if (n === 0) saveConfig(loadConfig()) // makes a running daemon check its logins again
+  })
 } else die(HELP)

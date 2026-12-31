@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from 'vitest'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { runProcesses } from '../packages/daemon/env.ts'
 import { sleep, until, world, type World } from './fixture.ts'
@@ -87,4 +87,18 @@ test('unregistered targets are refused, and usage limits never switch logins', a
   for (const bad of [{ checkoutId: '/etc' }, { checkoutId: 'nope' }, { profileId: 'nope' }, { model: 'gpt-imaginary' }]) expect((await w.admin.req('POST', '/api/threads', { target: { ...t, ...bad }, text: 'x', actionId: 'b' + Math.random() })).status).toBeGreaterThanOrEqual(400)
   const id = await w.admin.start(t, '!limit'); expect(await w.admin.idle(id)).toBe('failed')
   const x = await w.admin.thread(id); expect(x.target.profileId).toBe('personal'); expect((await w.admin.events(id)).find((e) => e.body.type === 'notice')!.body).toMatchObject({ code: 'limit', resetsAt: expect.any(Number) })
+})
+test('login and project changes apply without a restart or disturbing a running turn', async () => {
+  const m = w.machines.snotrock!, { git } = await import('./fixture.ts'), extra = join(m.dir, 'extra'), conf = join(m.env.SESSIONS_CONFIG_DIR!, 'config.json'), pid = m.proc!.pid
+  const inv = async () => (await w.admin.state()).machines.find((x: any) => x.id === m.id).inventory
+  git(m.dir, 'clone', '-q', m.repo, extra)
+  const id = await w.admin.start(await w.target('snotrock', 'work'), '!sleep 5000\n!say survived'); await until('running', async () => (await w.admin.thread(id)).run)
+  w.sessions(m.env, 'project', 'add', extra); w.sessions(m.env, 'profile', 'add', 'late', '--adapter', 'claude', '--simulated'); w.sessions(m.env, 'profile', 'remove', 'work')
+  const now = await until('reloaded', async () => { const i = await inv(); return i.checkouts.some((c: any) => c.path === extra) && i.profiles.find((p: any) => p.id === 'late')?.status === 'ready' && !i.profiles.some((p: any) => p.id === 'work') && i })
+  expect((await w.admin.thread(id)).run).toBeTruthy()
+  const other = await w.admin.start({ machineId: m.id, checkoutId: now.checkouts.find((c: any) => c.path === extra).id, profileId: 'late' }, '!say hello'); expect(await w.admin.idle(other)).toBe('completed')
+  expect(await w.admin.idle(id)).toBe('completed'); expect(await w.admin.text(id)).toContain('survived')
+  const good = readFileSync(conf, 'utf8'); writeFileSync(conf, '{ broken'); await until('rejected', () => m.log.includes('Ignored an invalid config.json'))
+  expect((await inv()).checkouts.some((c: any) => c.path === extra)).toBe(true); writeFileSync(conf, good)
+  expect(m.proc!.pid).toBe(pid); expect(m.proc!.exitCode).toBeNull()
 })

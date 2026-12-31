@@ -38,7 +38,7 @@ As the unprivileged user that should run the agents (Node 24+, npm, git, and the
     systemctl --user enable --now sessions
     loginctl enable-linger
 
-Enter the code from `enroll` under Machines, Add machine. An existing login directory can be reused with `--dir ~/.claude`. Codex works the same way with `--adapter codex`. Remove the daemon with `curl -fsSL https://YOUR_HOST/download/uninstall.sh | sh`.
+Enter the code from `enroll` under Machines, Add machine. An existing login directory can be reused with `--dir ~/.claude`. Codex works the same way with `--adapter codex`. Remove the daemon with `curl -fsSL https://YOUR_HOST/download/uninstall.sh | sh`. Logins and projects can be added or removed while the daemon runs; it picks up the change within a few seconds.
 
 Access to a machine means shell access as that user. For people who do not trust each other, use a separate OS account or container per person, each with its own daemon.
 
