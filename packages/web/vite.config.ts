@@ -1,3 +1,3 @@
 import { defineConfig } from 'vite'
-import react from '@vitejs/plugin-react'
-export default defineConfig({ root: import.meta.dirname, plugins: [react()], build: { outDir: '../../dist/web', emptyOutDir: true, chunkSizeWarningLimit: 900 } })
+import solid from 'vite-plugin-solid'
+export default defineConfig({ root: import.meta.dirname, plugins: [solid()], build: { outDir: '../../dist/web', emptyOutDir: true, chunkSizeWarningLimit: 900 } })

@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { batch, createEffect, createSignal, on, onCleanup } from 'solid-js'
+import { createStore, reconcile } from 'solid-js/store'
 import type { Attachment, MachineView, ThreadEvent, ThreadSummary, ToBrowser } from '../protocol/index.ts'
 
 export type State = { me: { id: string; name: string; email: string | null; isAdmin: boolean; csrf: string }; contact: string; threads: ThreadSummary[]; machines: MachineView[] }
@@ -27,72 +28,86 @@ export const local = {
 }
 
 export type Log = { events: ThreadEvent[]; ready: boolean }
-export function useHub() {
-  const [state, setState] = useState<State | null>(null), [auth, setAuth] = useState<'loading' | 'in' | 'out' | 'unreachable'>('loading')
-  const [link, setLink] = useState<'on' | 'off'>('off'), [log, setLog] = useState<Log>({ events: [], ready: false }), [removed, setRemoved] = useState<string | null>(null)
-  const logs = useRef(new Map<string, Log>()), ws = useRef<WebSocket | null>(null), open = useRef<string | null>(null), again = useRef(false), loading = useRef(false)
+const EMPTY: Log = { events: [], ready: false }
 
-  const signedOut = useCallback(() => { logs.current.clear(); local.clear(); setState(null); setLog({ events: [], ready: false }); setAuth('out') }, [])
-  const refresh = useCallback(async () => {
-    if (loading.current) { again.current = true; return }
-    loading.current = true
-    try {
-      do {
-        again.current = false
-        const s = await api<State>('GET', '/api/state')
-        csrf = s.me.csrf
-        if (local.get('user') !== s.me.id) { local.clear(); local.set('user', s.me.id) }
-        const ids = new Set(s.threads.map((t) => t.id))
-        for (const id of logs.current.keys()) if (!ids.has(id)) logs.current.delete(id)
-        setState(s); setAuth('in')
-      } while (again.current)
-    } catch (e: any) { if (e.status === 401) signedOut(); else setAuth((a) => a === 'loading' ? 'unreachable' : a) } finally { loading.current = false }
-  }, [signedOut])
+// One hub connection per page, so its state lives here rather than in a component. `hub.state` is patched in
+// place by id: an object such as a thread keeps its identity across refreshes and only changed fields update.
+const [hub, setHub] = createStore<{ state: State | null }>({ state: null })
+const [auth, setAuth] = createSignal<'loading' | 'in' | 'out' | 'unreachable'>('loading'), [linked, setLinked] = createSignal(false)
+const [shown, setShown] = createSignal<Log & { id: string | null }>({ ...EMPTY, id: null }), [removed, setRemoved] = createSignal<string | null>(null)
+export { hub, auth, linked, removed }
+/** The log of the open thread. Empty while another one is still the one being shown. */
+export const log = (id: string): Log => shown().id === id ? shown() : EMPTY
 
-  const subscribe = useCallback((id: string) => {
-    const l = logs.current.get(id)
-    if (ws.current?.readyState === 1) ws.current.send(JSON.stringify({ t: 'subscribe', threadId: id, after: l?.events.at(-1)?.seq ?? 0 }))
-  }, [])
-  const view = useCallback((id: string | null) => {
-    if (open.current && open.current !== id && ws.current?.readyState === 1) ws.current.send(JSON.stringify({ t: 'unsubscribe', threadId: open.current }))
-    open.current = id; setRemoved(null)
-    const l = id ? logs.current.get(id) : undefined
-    setLog(l ? { ...l, ready: false } : { events: [], ready: false })
-    if (id) subscribe(id)
-  }, [subscribe])
+const logs = new Map<string, Log>()
+let ws: WebSocket | null = null, open: string | null = null, again = false, loading = false
 
-  useEffect(() => { void refresh() }, [refresh])
-  useEffect(() => {
-    if (auth !== 'in') return
+export const signedOut = () => batch(() => { logs.clear(); local.clear(); setHub('state', null); setShown({ ...EMPTY, id: null }); setAuth('out') })
+export async function refresh() {
+  if (loading) { again = true; return }
+  loading = true
+  try {
+    do {
+      again = false
+      const s = await api<State>('GET', '/api/state')
+      csrf = s.me.csrf
+      if (local.get('user') !== s.me.id) { local.clear(); local.set('user', s.me.id) }
+      const ids = new Set(s.threads.map((t) => t.id))
+      for (const id of logs.keys()) if (!ids.has(id)) logs.delete(id)
+      batch(() => { setHub('state', reconcile(s)); setAuth('in') })
+    } while (again)
+  } catch (e: any) { if (e.status === 401) signedOut(); else setAuth((a) => a === 'loading' ? 'unreachable' : a) } finally { loading = false }
+}
+
+const subscribe = (id: string) => { if (ws?.readyState === 1) ws.send(JSON.stringify({ t: 'subscribe', threadId: id, after: logs.get(id)?.events.at(-1)?.seq ?? 0 })) }
+function view(id: string | null) {
+  if (open && open !== id && ws?.readyState === 1) ws.send(JSON.stringify({ t: 'unsubscribe', threadId: open }))
+  open = id
+  batch(() => { setRemoved(null); setShown({ ...((id && logs.get(id)) || EMPTY), ready: false, id }) })
+  if (id) subscribe(id)
+}
+function receive(m: ToBrowser) {
+  if (m.t === 'state') void refresh()
+  else if (m.t === 'signed_out') signedOut()
+  else if (m.t === 'removed') {
+    logs.delete(m.threadId); for (const k of ['draft:', 'opts:', 'seen:']) local.set(k + m.threadId, '')
+    if (open === m.threadId) batch(() => { setShown({ ...EMPTY, id: open }); setRemoved(m.threadId) })
+    void refresh()
+  } else {
+    const l = logs.get(m.threadId) ?? EMPTY, last = l.events.at(-1)?.seq ?? 0
+    const add = m.events.filter((x) => x.seq > last) // replay after a reconnect may overlap
+    const n = { events: add.length ? [...l.events, ...add] : l.events, ready: l.ready || !!m.caughtUp }
+    logs.set(m.threadId, n)
+    if (open === m.threadId) setShown((p) => ({ events: n.events, ready: p.ready || !!m.caughtUp, id: open }))
+  }
+}
+/** Loads the state and keeps the live connection for as long as the owner exists and the user is signed in. `id` is the thread to follow. */
+export function connectHub(id: () => string | null) {
+  void refresh()
+  createEffect(() => { if (auth() === 'in') view(id()) })
+  createEffect(on(auth, (a) => {
+    if (a !== 'in') return
     let stop = false, wait = 400, timer = 0
     const connect = () => {
-      const s = ws.current = new WebSocket(location.origin.replace(/^http/, 'ws') + '/api/live')
-      s.onopen = () => { wait = 400; setLink('on'); void refresh(); if (open.current) subscribe(open.current) }
-      s.onmessage = (e) => {
-        const m = JSON.parse(e.data) as ToBrowser
-        if (m.t === 'state') void refresh()
-        else if (m.t === 'signed_out') signedOut()
-        else if (m.t === 'removed') { logs.current.delete(m.threadId); for (const k of ['draft:', 'opts:', 'seen:']) local.set(k + m.threadId, ''); if (open.current === m.threadId) { setLog({ events: [], ready: false }); setRemoved(m.threadId) } void refresh() }
-        else {
-          const l = logs.current.get(m.threadId) ?? { events: [], ready: false }, last = l.events.at(-1)?.seq ?? 0
-          const add = m.events.filter((x) => x.seq > last) // replay after a reconnect may overlap
-          const n = { events: add.length ? [...l.events, ...add] : l.events, ready: l.ready || !!m.caughtUp }
-          logs.current.set(m.threadId, n)
-          if (open.current === m.threadId) setLog((p) => ({ events: n.events, ready: p.ready || !!m.caughtUp }))
-        }
-      }
-      s.onclose = () => { if (ws.current !== s) return; setLink('off'); setLog((l) => ({ ...l, ready: false })); if (!stop) { timer = window.setTimeout(connect, wait); wait = Math.min(wait * 2, 15_000); void refresh() } }
+      const s = ws = new WebSocket(location.origin.replace(/^http/, 'ws') + '/api/live')
+      s.onopen = () => { wait = 400; setLinked(true); void refresh(); if (open) subscribe(open) }
+      s.onmessage = (e) => receive(JSON.parse(e.data))
+      s.onclose = () => { if (ws !== s) return; batch(() => { setLinked(false); setShown((l) => ({ ...l, ready: false })) }); if (!stop) { timer = window.setTimeout(connect, wait); wait = Math.min(wait * 2, 15_000); void refresh() } }
     }
     connect()
-    const wake = () => { if (document.visibilityState === 'visible' && ws.current && ws.current.readyState > 1) { clearTimeout(timer); connect() } }
+    const wake = () => { if (document.visibilityState === 'visible' && ws && ws.readyState > 1) { clearTimeout(timer); connect() } }
     document.addEventListener('visibilitychange', wake); window.addEventListener('online', wake)
-    return () => { stop = true; clearTimeout(timer); document.removeEventListener('visibilitychange', wake); window.removeEventListener('online', wake); const s = ws.current; ws.current = null; s?.close() }
-  }, [auth, refresh, subscribe, signedOut])
-  return { state, auth, link, log, removed, view, refresh, signedOut }
+    onCleanup(() => { stop = true; clearTimeout(timer); document.removeEventListener('visibilitychange', wake); window.removeEventListener('online', wake); const s = ws; ws = null; setLinked(false); s?.close() })
+  }))
 }
+
 export const actionId = () => 'a-' + (crypto.randomUUID?.() ?? Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join(''))
+const [clock, setClock] = createSignal(0)
+setInterval(() => setClock((n) => n + 1), 20_000)
+/** The current time. Text that reads it is refreshed as time passes. */
+export const now = () => { clock(); return Date.now() }
 export function ago(t: number | null) {
   if (!t) return 'never'
-  const s = Math.max(0, (Date.now() - t) / 1000)
+  const s = Math.max(0, (now() - t) / 1000)
   return s < 60 ? 'just now' : s < 3600 ? `${Math.floor(s / 60)}m ago` : s < 86400 ? `${Math.floor(s / 3600)}h ago` : `${Math.floor(s / 86400)}d ago`
 }

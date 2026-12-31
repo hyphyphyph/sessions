@@ -1,6 +1,6 @@
 // The opening demo from the specification, driven through a real browser with SIMULATED providers.
 import { afterAll, beforeAll, expect, test } from 'vitest'
-import { chromium, type Browser, type BrowserContext, type Page } from 'playwright'
+import { chromium, type Browser, type BrowserContext, type Locator, type Page } from 'playwright'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { sleep, until, world, type World } from './fixture.ts'
@@ -11,6 +11,7 @@ afterAll(async () => { await b?.close(); await w?.close() })
 const watch = (p: Page) => { p.setDefaultTimeout(8000); p.on('pageerror', (e) => errors.push(e.message)); p.on('console', (m) => { if (m.type() === 'error' && !/40[19]|ERR_|Failed to load/.test(m.text())) errors.push(m.text()) }); return p }
 const shot = async (p: Page, n: string) => { await sleep(150); await p.screenshot({ path: join(shots, n + '.png') }) }
 const fits = async (p: Page) => expect(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll('.scroll,.sheet')].every((e) => e.scrollWidth <= e.clientWidth + 1))).toBe(true)
+const choose = async (p: Page | Locator, name: string, option: string | number) => { await p.getByRole('combobox', { name, exact: true }).click(); const l = p.getByRole('option'); await (typeof option === 'number' ? l.nth(option) : l.filter({ hasText: option })).click(); await p.getByRole('listbox').waitFor({ state: 'detached' }) }
 const signIn = async (p: Page) => { await p.goto(w.origin); await p.getByRole('link', { name: /Sign in/ }).click(); await p.getByRole('link', { name: 'Derek McTavish' }).click() }
 
 test('the demo that defines done (simulated providers)', async () => {
@@ -25,7 +26,7 @@ test('the demo that defines done (simulated providers)', async () => {
   } })
   writeFileSync(join(w.machines.snotrock!.repo, 'run-tests.sh'), 'echo "channel suite in $PWD"; echo "3 passed"\n')
   // Start Claude with Personal on snotrock.
-  await p.getByLabel('Machine').selectOption({ label: 'snotrock' }); await p.getByLabel('Login').selectOption({ index: 0 }); await shot(p, '03-new-session')
+  await choose(p, 'Machine', 'snotrock'); await choose(p, 'Login', 0); await shot(p, '03-new-session')
   await p.getByLabel('Message', { exact: true }).fill('Fix the shared memory channel closing before the last reader detaches.\n!say The writer was releasing the channel while readers still held a reference. I moved cleanup to the last release.\n!write src/channel.c void channel_close(channel *ch) {\\n    if (release_ref(ch) == 0) {\\n        channel_destroy(ch);\\n    }\\n}\n!sleep 1200\n!run sh run-tests.sh')
   await p.getByRole('button', { name: 'Send', exact: true }).click(); await p.waitForURL(/\/s\//); await p.locator('.md').getByText(/moved cleanup/).waitFor(); const url = p.url(), id = url.split('/').at(-1)!
   await p.close() // the laptop is closed; the run goes on
@@ -39,13 +40,13 @@ test('the demo that defines done (simulated providers)', async () => {
   await m.getByRole('button', { name: 'Show changes' }).tap(); await m.getByText('if (release_ref(ch) == 0)').last().waitFor(); await shot(m, '06-phone-diff'); await fits(m); await m.getByRole('button', { name: 'Close' }).tap()
   // Another thread stays on Personal while this one switches login: one selection plus confirmation.
   const other = await w.admin.start(await w.target('brainrock'), 'Review audio timing\n!sleep 15000'), d = watch(await laptop.newPage()); await d.goto(url)
-  await d.getByRole('button', { name: 'Continue on', exact: true }).click(); await d.getByText('Keeps the current checkout').waitFor(); expect(await d.getByRole('dialog').getByLabel('Login').locator('option:checked').innerText()).toContain('Work')
+  await d.getByRole('button', { name: 'Continue on', exact: true }).click(); await d.getByText('Keeps the current checkout').waitFor(); expect(await d.getByRole('dialog').getByRole('combobox', { name: 'Login' }).innerText()).toContain('Work')
   await d.getByText('Review and edit context').click(); expect(await d.getByLabel('Context to send').inputValue()).toContain('Fix the shared memory channel'); await shot(d, '07-switch-login'); await d.getByLabel('Next instruction').fill('!env')
   await d.getByRole('button', { name: /^Continue on (Claude|Codex) · Work/ }).click(); await d.getByText(/profiles\/work/).waitFor()
   await until('idle', async () => !(await w.admin.thread(id)).run); expect((await w.admin.thread(other)).label.profile).toBe('Personal'); expect((await w.admin.thread(other)).run).toBeTruthy()
   // Then to Codex on brainrock, with the real edits.
-  await d.getByRole('button', { name: 'Continue on', exact: true }).click(); const s = d.getByRole('dialog'); await s.getByLabel('Machine').selectOption({ label: 'brainrock' }); await s.getByLabel('Login').selectOption({ label: 'Codex · Work (simulated)' })
-  await s.getByText(/Matching base/).waitFor(); await s.getByText('OpenAI will receive').waitFor(); await s.getByLabel(/run-tests.sh/).check(); await s.getByLabel('Next instruction').fill('!run sh run-tests.sh'); await shot(d, '08-handoff')
+  await d.getByRole('button', { name: 'Continue on', exact: true }).click(); const s = d.getByRole('dialog'); await choose(s, 'Machine', 'brainrock'); await choose(s, 'Login', 'Codex · Work (simulated)')
+  await s.getByText(/Matching base/).waitFor(); await s.getByText('OpenAI will receive').waitFor(); await s.getByText('run-tests.sh', { exact: true }).click(); await until('included', () => s.getByLabel(/run-tests.sh/).isChecked()); await s.getByLabel('Next instruction').fill('!run sh run-tests.sh'); await shot(d, '08-handoff')
   await s.getByRole('button', { name: /^Continue on (Claude|Codex) · Work/ }).click(); await d.getByRole('group', { name: 'Approval needed' }).waitFor(); const t = await w.admin.thread(id); expect(t.label).toMatchObject({ adapter: 'codex', machine: 'brainrock' })
   await d.getByRole('button', { name: 'Allow once' }).click(); await until('codex done', async () => !(await w.admin.thread(id)).run)
   const done = (await w.admin.events(id)).filter((e) => e.body.type === 'tool_finished').at(-1)!.body as any; expect(done.output).toContain(t.path); expect(done.output).toContain('3 passed')
