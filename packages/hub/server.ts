@@ -8,7 +8,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { extname, join, normalize } from 'node:path'
 import { createHash, randomInt } from 'node:crypto'
 import { z } from 'zod'
-import { Effort, FromBrowser, Id, IMAGE_TYPES, Mode, LIMITS, Model, Permission, Target } from '../protocol/index.ts'
+import { Effort, FromBrowser, Id, imageType, Mode, LIMITS, Model, Permission, Target } from '../protocol/index.ts'
 import type { Config } from './config.ts'
 import { Db } from './db.ts'
 import { Auth, type Env } from './auth.ts'
@@ -18,10 +18,6 @@ import { fail, limiter, sha, token } from './util.ts'
 
 const Uuid = z.string().uuid(), Draft = { text: z.string().trim().max(LIMITS.prompt), actionId: Id, model: Model.nullish(), mode: Mode.default('default'), effort: Effort.nullish(), attachments: z.array(z.string().uuid()).max(LIMITS.images).default([]) }
 const Message = z.object(Draft).refine((m) => m.text || m.attachments.length, 'a message is empty')
-const MAGIC: Record<string, (b: Buffer) => boolean> = {
-  'image/png': (b) => b.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])), 'image/jpeg': (b) => b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff,
-  'image/gif': (b) => /^GIF8[79]a/.test(b.subarray(0, 6).toString('latin1')), 'image/webp': (b) => b.subarray(0, 4).toString('latin1') === 'RIFF' && b.subarray(8, 12).toString('latin1') === 'WEBP',
-}
 const MIME: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json', '.sh': 'text/plain; charset=utf-8', '.map': 'application/json' }
 const ALPHABET = 'ABCDEFGHJKMNPQRSTVWXYZ23456789'
 
@@ -115,7 +111,7 @@ export async function startHub(cfg: Config) {
   api.post('/threads/:id/queue/send', async (c) => { await svc.sendQueued(c.get('user'), uuid(c)); return c.json({ ok: true }) })
   api.post('/attachments', async (c) => {
     const u = c.get('user'), mime = c.req.header('content-type') ?? '', data = Buffer.from(await c.req.arrayBuffer())
-    if (!(IMAGE_TYPES as readonly string[]).includes(mime) || !MAGIC[mime]!(data)) return fail(400, 'Attach a PNG, JPEG, WebP or GIF image.')
+    if (imageType(data) !== mime) return fail(400, 'Attach a PNG, JPEG, WebP or GIF image.')
     if ((await db.one('select count(*)::int as n from attachments where owner=$1 and thread_id is null', [u.id])).n >= 40) return fail(429, 'Too many unsent images. Send or remove some first.')
     const name = (c.req.query('name') ?? 'image').replace(/[^\w. -]/g, '_').slice(0, 120) || 'image'
     return c.json(await db.one('insert into attachments(owner,name,mime,size,data) values ($1,$2,$3,$4,$5) returning id, name, mime, size', [u.id, name, mime, data.length, data]))

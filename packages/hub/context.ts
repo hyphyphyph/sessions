@@ -57,6 +57,7 @@ export function toMarkdown(title: string, events: ThreadEvent[]) {
     else if (b.type === 'text') put(e.runId + b.item, b.delta)
     else if (b.type === 'tool_started') put('', `> ${b.name}: \`${b.summary.replaceAll('\n', ' ')}\``)
     else if (b.type === 'tool_finished') put('', `> ${b.status}${b.exitCode != null ? ` (exit ${b.exitCode})` : ''}`)
+    else if (b.type === 'image' && !b.src) put('', `[image: ${b.file.name}]`)
     else if (b.type === 'boundary') put('', `---\n\n${b.from.adapter} · ${b.from.profile} · ${b.from.machine} → ${b.to.adapter} · ${b.to.profile} · ${b.to.machine}`)
     else if (b.type === 'approval_resolved') put('', `> Approval: ${b.decision}`)
     else if (b.type === 'notice') put('', `> ${b.level}: ${b.message}`)

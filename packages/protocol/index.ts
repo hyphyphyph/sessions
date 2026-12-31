@@ -2,7 +2,7 @@
 import { z } from 'zod'
 
 export const PROTOCOL_VERSION = 2
-export const LIMITS = { prompt: 100_000, context: 24_000, output: 20_000, diff: 200_000, patchBytes: 10_000_000, fileBytes: 2_000_000, files: 200, frame: 32_000_000, images: 6, imageBytes: 4_000_000, imageTotal: 12_000_000 }
+export const LIMITS = { prompt: 100_000, context: 24_000, output: 20_000, diff: 200_000, patchBytes: 10_000_000, fileBytes: 2_000_000, files: 200, frame: 32_000_000, images: 6, imageBytes: 4_000_000, imageTotal: 12_000_000, shownBytes: 8_000_000, shown: 30 }
 
 export const Id = z.string().min(1).max(128).regex(/^[A-Za-z0-9:_.-]+$/)
 export const AdapterName = z.enum(['claude', 'codex'])
@@ -19,6 +19,13 @@ export type Permission = z.infer<typeof Permission>
 export const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'] as const
 export const Attachment = z.object({ id: Id, name: z.string().max(200), mime: z.enum(IMAGE_TYPES), size: z.number() })
 export type Attachment = z.infer<typeof Attachment>
+/** Decided by content, never by file name or a claimed type. */
+export function imageType(b: Uint8Array): Attachment['mime'] | null {
+  const at = (i: number, s: string) => [...s].every((c, n) => b[i + n] === c.charCodeAt(0))
+  return at(0, '\x89PNG\r\n\x1a\n') ? 'image/png' : at(0, '\xff\xd8\xff') ? 'image/jpeg' : at(0, 'RIFF') && at(8, 'WEBP') ? 'image/webp' : at(0, 'GIF87a') || at(0, 'GIF89a') ? 'image/gif' : null
+}
+/** One spelling for an image path in Markdown, so the daemon and the browser agree on which file is meant. */
+export function imageRef(src: string) { const s = src.replace(/^file:\/\/(localhost)?(?=\/)/i, ''); try { return decodeURIComponent(s) } catch { return s } }
 export const Question = z.object({ question: z.string().max(2000), header: z.string().max(100), multiSelect: z.boolean(), options: z.array(z.object({ label: z.string().max(500), description: z.string().max(2000) })).max(8) })
 export type Question = z.infer<typeof Question>
 export const Usage = z.object({ contextTokens: z.number().nullish(), contextWindow: z.number().nullish(), outputTokens: z.number().nullish() })
@@ -56,12 +63,15 @@ const daemonBodies = [
   }),
   z.object({ type: z.literal('run_finished'), status: RunOutcome, error: z.string().max(4000).nullish(), nativeId: z.string().max(200).nullish(), durationMs: z.number().nullish(), usage: Usage.nullish() }),
 ] as const
-export const DaemonBody = z.discriminatedUnion('type', [...daemonBodies])
+/** An image the agent showed. item: the tool call it came from or, with src, the text that refers to it by that path. */
+const image = { type: z.literal('image'), item: z.string().max(200), src: z.string().max(4096).optional() }
+export const DaemonBody = z.discriminatedUnion('type', [...daemonBodies, z.object({ ...image, name: z.string().max(200), data: z.string().max(Math.ceil(LIMITS.shownBytes / 3) * 4) })])
 export type DaemonBody = z.infer<typeof DaemonBody>
 
 export const EventBody = z.discriminatedUnion('type', [
   ...daemonBodies,
   z.object({ type: z.literal('user_message'), text: z.string(), attachments: z.array(Attachment).optional(), mode: Mode.optional(), effort: Effort.nullish() }),
+  z.object({ ...image, file: Attachment }),
   z.object({ type: z.literal('boundary'), from: TargetLabel, to: TargetLabel, mode: z.enum(['native', 'portable']), context: z.string(), files: z.number(), provenance: z.string() }),
 ])
 export type EventBody = z.infer<typeof EventBody>
@@ -150,7 +160,7 @@ export const ToHub = z.discriminatedUnion('t', [
 ])
 export type ToHub = z.infer<typeof ToHub>
 export const ToDaemon = z.discriminatedUnion('t', [
-  z.object({ t: z.literal('welcome'), protocol: z.number(), machineId: Id, build: Build.optional() }),
+  z.object({ t: z.literal('welcome'), protocol: z.number(), machineId: Id, build: Build.optional(), /** This hub accepts image events. */ images: z.boolean().optional() }),
   z.object({ t: z.literal('ack'), upTo: z.number() }),
   z.object({ t: z.literal('req'), id: z.string(), method: z.enum(Object.keys(Rpc) as [RpcName, ...RpcName[]]), params: z.unknown() }),
 ])

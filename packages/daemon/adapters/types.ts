@@ -8,6 +8,8 @@ export type Checked = Pick<Profile, 'status' | 'version' | 'fix' | 'models' | 'e
 export type RunContext = {
   runId: string; prompt: string; cwd: string; model?: string | null; nativeId?: string | null; profile: LocalProfile; env: Record<string, string>
   emit(b: DaemonBody): void; text(item: string, delta: string): void; ask(a: Approval): Promise<Answer>
+  /** Shows an image that a tool call returned (base64) or looked at (path). */
+  image(item: string, i: { data: string } | { path: string }): void
   /** The session's current choice, or null for the login's own setting. It can change during the turn. */
   permission(): Permission | null
   mode: Mode; effort?: string | null; images: RpcParams<'run.start'>['images']; /** Private directory, deleted when the turn ends. */ scratch: string

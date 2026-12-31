@@ -1,20 +1,30 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import Markdown from 'react-markdown'
+import Markdown, { defaultUrlTransform } from 'react-markdown'
 import gfm from 'remark-gfm'
 import highlight from 'rehype-highlight'
-import type { Attachment, FileDiff, ThreadSummary } from '../protocol/index.ts'
+import { imageRef, type Attachment, type FileDiff, type ThreadSummary } from '../protocol/index.ts'
 import { api, ago, local, type Log } from './api.ts'
 import { answerText, changed, duration, group, kind, summarize, turns, type Ask as AskItem, type Block, type Tool, type Turn } from './turns.ts'
 import { cap, Copy, Diff, Err, Icon, labelText, Sheet } from './ui.tsx'
 
-const Md = memo(function Md({ text }: { text: string }) {
-  return <div className="md"><Markdown remarkPlugins={[gfm]} rehypePlugins={[[highlight, { detect: false }]]} components={{
-    a: ({ href, children }) => <a href={href} target="_blank" rel="noreferrer noopener">{children}</a>, img: ({ alt }) => <span className="mut">[image: {alt}]</span>,
+type OnImage = (a: Attachment) => void
+function Shot({ a, alt, onImage }: { a: Attachment; alt?: string; onImage: OnImage }) {
+  const [gone, setGone] = useState(false)
+  if (gone) return <span className="mut">[image: {alt || a.name}]</span>
+  return <button type="button" className="shot" title={alt || a.name} aria-label={`Open ${alt || a.name}`} onClick={() => onImage({ ...a, name: alt || a.name })}><img src={`/api/attachments/${a.id}`} alt={alt || a.name} loading="lazy" onError={() => setGone(true)} /></button>
+}
+const DATA_IMAGE = /^data:image\/(png|jpeg|webp|gif);base64,/i
+// Images only ever come from the hub or the message itself, so opening a conversation contacts no other server.
+const Md = memo(function Md({ text, images, onImage }: { text: string; images?: Record<string, Attachment>; onImage?: OnImage }) {
+  return <div className="md"><Markdown remarkPlugins={[gfm]} rehypePlugins={[[highlight, { detect: false }]]} urlTransform={(u, k) => k === 'src' ? u : defaultUrlTransform(u)} components={{
+    a: ({ href, children }) => <a href={href} target="_blank" rel="noreferrer noopener">{children}</a>, 
+    img: ({ alt, src }) => { const s = typeof src === 'string' ? src : '', a = images?.[imageRef(s)]
+      return a && onImage ? <Shot a={a} alt={alt} onImage={onImage} /> : DATA_IMAGE.test(s) ? <img className="shot" src={s} alt={alt ?? ''} /> : <span className="mut" title={s.slice(0, 300)}>[image: {alt || s.slice(0, 100)}]</span> },
     table: ({ children }) => <div className="table" tabIndex={0}><table>{children}</table></div>,
     pre: ({ children, node }) => { const c: any = node?.children[0], flat = (n: any): string => n.value ?? n.children?.map(flat).join('') ?? '', lang = c?.properties?.className?.map(String).find((x: string) => x.startsWith('language-'))?.slice(9)
       return <div className="codebox"><div className="codehead"><span>{lang ?? 'text'}</span><Copy label="Copy code" text={c ? flat(c) : ''} /></div><pre tabIndex={0}>{children}</pre></div> },
   }}>{text}</Markdown></div>
-})
+}, (a, b) => a.text === b.text && Object.values(a.images ?? {}).map((x) => x.id).join() === Object.values(b.images ?? {}).map((x) => x.id).join())
 
 const ICONS = { command: 'cmd', read: 'file', edit: 'edit', search: 'search', web: 'globe', agent: 'agent', other: 'tool' } as const
 const status = (t: Tool, live: boolean) => !t.done ? (!live ? 'not finished' : t.waiting ? 'waiting' : 'running') : t.done.status === 'declined' ? 'declined' : t.done.exitCode != null ? `exit ${t.done.exitCode}` : t.done.status === 'failed' ? 'failed' : ''
@@ -24,12 +34,14 @@ function ToolRow({ t, live }: { t: Tool; live: boolean }) {
   return <><details className="tool" open={isBad(t) && t.done!.status === 'failed' && cmd}><summary><Icon n={ICONS[k]} /><span className="clip">{!cmd && <b>{t.name} </b>}<span className="mono">{t.summary}</span></span>{s && <span className={'amt ' + (isBad(t) ? 'del-t' : t.waiting ? 'warn-t' : '')}>{!t.done && live && !t.waiting && <span className="dot on pulse" />} {s}</span>}</summary>
     <div className="term"><div className="codehead"><span>{cmd ? 'Command' : t.name}</span><Copy label="Copy output" text={out || t.summary} /></div><pre tabIndex={0}><span className="cmdline">{cmd ? '$ ' : ''}{t.summary}</span>{out ? '\n' + out : t.done ? <span className="mut">{'\n'}(no output)</span> : ''}</pre></div></details>{t.said && t.done?.status === 'declined' && <div className="said">You said “{t.said}”</div>}</>
 }
-function Tools({ tools, live, last }: { tools: Tool[]; live: boolean; last: boolean }) {
+function Tools({ tools, live, last, onImage }: { tools: Tool[]; live: boolean; last: boolean; onImage: OnImage }) {
+  const shots = tools.flatMap((t) => t.images ?? [])
   const bad = tools.filter(isBad).length, busy = live && tools.some((t) => !t.done), [open, setOpen] = useState<boolean | null>(null), show = open ?? (tools.length < 3 || (live && last)), files = tools.flatMap((t) => (t.done?.files ?? []).map((f, i) => [t.id + i, f, t.approved] as const))
   const few = tools.length < 3, asDiff = (t: Tool) => kind(t.name) === 'edit' && t.done?.status === 'completed' && !!t.done.files?.length
   const shown = few ? tools.filter((t) => !asDiff(t)) : tools, rows = live && last && open === null && shown.length > 5 ? shown.slice(-5) : shown // a lone edit is already described by its diff
   return <div className="activity">{tools.length > 2 && <button className="sum" aria-expanded={show} onClick={() => setOpen(!show)}><span className={'chev' + (show ? ' down' : '')}><Icon n="chev" /></span>{busy ? <span className="dot on pulse" /> : null}<span className="clip">{summarize(tools)}</span>{bad > 0 && <span className="del-t">{bad} not successful</span>}</button>}
     {show && rows.length > 0 && <div className={tools.length > 2 ? 'rows' : ''}>{rows.length < shown.length && <small className="mut pad-s">{shown.length - rows.length} earlier</small>}{rows.map((t) => <ToolRow key={t.id} t={t} live={live} />)}</div>}
+    {shots.length > 0 && <div className={'shots' + (shots.length > 1 ? ' many' : '')}>{shots.map((a) => <Shot key={a.id} a={a} onImage={onImage} />)}</div>}
     {files.map(([k, f, approved]) => <Diff key={k} f={f} note={few && approved ? 'allowed once' : ''} open={f.diff.length < 3000 && files.length < 5} />)}</div>
 }
 
@@ -80,7 +92,7 @@ const TurnView = memo(function TurnView({ t, who, head, live, last, online, mach
     {t.user && <UserMessage t={t} onReuse={onReuse} onImage={onImage} />}
     {head && (list.length > 0 || t.plan || live) && <div className="who row"><b>{agent}</b><small className="clip">{who.split(' · ').slice(1).join(' · ')}{t.model ? ` · ${t.model}` : ''}</small></div>}
     {t.plan && <Steps p={t.plan} live={live} />}
-    {list.map((b: Block, i) => b.k === 'text' ? <Md key={b.id} text={b.text} /> : b.k === 'tools' ? <Tools key={b.id} tools={b.tools} live={live} last={i === list.length - 1} /> : b.k === 'ask' ? <Ask key={b.id} a={b} machine={machine} live={live} online={online} agent={agent} />
+    {list.map((b: Block, i) => b.k === 'text' ? <Md key={b.id} text={b.text} images={b.images} onImage={onImage} /> : b.k === 'tools' ? <Tools key={b.id} tools={b.tools} live={live} last={i === list.length - 1} onImage={onImage} /> : b.k === 'ask' ? <Ask key={b.id} a={b} machine={machine} live={live} online={online} agent={agent} />
       : <div key={b.id} className={'notice ' + b.b.level} role={b.b.level === 'error' && last ? 'alert' : undefined}><Icon n={b.b.level === 'info' ? 'fold' : 'hand'} /><div><div>{b.b.message}</div>{b.b.resetsAt && <div className="mut">Resets {new Date(b.b.resetsAt).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}</div>}{b.b.recovery && <div className="mut">{b.b.recovery}</div>}{b.b.code === 'limit' && last && <button className="line" style={{ marginTop: 8 }} onClick={onMove}><Icon n="swap" />Switch login</button>}</div></div>)}
     {live && !list.some((b) => b.k === 'ask' && !b.decision) && <div className="working" aria-hidden><span className="dot on pulse" />{list.length ? 'Working' : 'Starting'}</div>}
     {e && e.status !== 'completed' && <div className={'notice ' + (e.status === 'cancelled' ? '' : 'error')}><Icon n={e.status === 'cancelled' ? 'stop' : 'hand'} /><div className="grow">{e.status === 'cancelled' ? 'Stopped.' : e.status === 'interrupted' ? 'Interrupted.' : 'The turn failed.'} {e.error}</div>{last && t.user?.text && <button className="line" onClick={() => onReuse(t.user!.text)}><Icon n="retry" />Edit and retry</button>}</div>}

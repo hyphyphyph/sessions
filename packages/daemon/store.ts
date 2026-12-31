@@ -21,7 +21,12 @@ export class Store {
     this.db.prepare(`delete from runs where status<>'running' and started < ?`).run(Date.now() - 30 * 864e5)
   }
   put(e: Omit<DaemonEvent, 'n'>) { this.db.prepare('insert into outbox(json) values (?)').run(JSON.stringify(e)) }
-  peek(after: number, limit = 100): DaemonEvent[] { return this.db.prepare('select n, json from outbox where n>? order by n limit ?').all(after, limit).map((r: any) => ({ ...JSON.parse(r.json), n: r.n })) }
+  /** Stops early once the batch is large, so images never add up to more than one frame may hold. */
+  peek(after: number, limit = 100): DaemonEvent[] {
+    const out: DaemonEvent[] = []; let size = 0
+    for (const r of this.db.prepare('select n, json from outbox where n>? order by n limit ?').iterate(after, limit) as Iterable<any>) { if (out.length && (size += r.json.length) > 12_000_000) break; out.push({ ...JSON.parse(r.json), n: r.n }) }
+    return out
+  }
   ack(n: number) { this.db.prepare('delete from outbox where n<=?').run(n) }
   run(id: string) { return this.db.prepare('select * from runs where id=?').get(id) as RunRow | undefined }
   running() { return this.db.prepare(`select * from runs where status='running'`).all() as RunRow[] }

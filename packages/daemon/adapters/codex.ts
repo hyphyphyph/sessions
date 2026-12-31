@@ -93,11 +93,16 @@ export const codex: Adapter = {
       else if (method === 'item/started' || method === 'item/completed') {
         const i = p.item, start = method === 'item/started'
         if (i.type === 'agentMessage' && !start && !streamed.has(i.id) && i.text) c.text(i.id, i.text)
-        const tool = i.type === 'commandExecution' ? ['Command', i.command] : i.type === 'fileChange' ? ['File change', i.changes.map((x: any) => x.path.replace(c.cwd + '/', '')).join(', ')] : i.type === 'mcpToolCall' ? [`${i.server}/${i.tool}`, JSON.stringify(i.arguments)] : i.type === 'webSearch' ? ['Web search', i.query ?? ''] : null
+        const tool = i.type === 'commandExecution' ? ['Command', i.command] : i.type === 'fileChange' ? ['File change', i.changes.map((x: any) => x.path.replace(c.cwd + '/', '')).join(', ')] : i.type === 'mcpToolCall' ? [`${i.server}/${i.tool}`, JSON.stringify(i.arguments)] : i.type === 'webSearch' ? ['Web search', i.query ?? ''] : i.type === 'imageView' ? ['View image', String(i.path).replace(c.cwd + '/', '')] : i.type === 'imageGeneration' ? ['Generate image', i.revisedPrompt ?? ''] : null
         if (!tool) return
         if (i.type === 'fileChange') changes.set(i.id, i.changes)
         if (start) c.emit({ type: 'tool_started', item: i.id, name: tool[0], summary: clean(String(tool[1])).slice(0, 2000) })
-        else c.emit({ type: 'tool_finished', item: i.id, status: i.status === 'declined' ? 'declined' : i.status === 'failed' ? 'failed' : 'completed', output: i.aggregatedOutput ? bound(clean(i.aggregatedOutput), LIMITS.output) : null, exitCode: i.exitCode ?? null, files: i.type === 'fileChange' ? files(i.changes, c.cwd) : null })
+        else {
+          if (i.type === 'mcpToolCall') for (const x of i.result?.content ?? []) if (x?.type === 'image' && typeof x.data === 'string') c.image(i.id, { data: x.data })
+          if (i.type === 'imageView') c.image(i.id, { path: String(i.path) })
+          if (i.type === 'imageGeneration' && typeof i.result === 'string') c.image(i.id, { data: i.result })
+          c.emit({ type: 'tool_finished', item: i.id, status: i.status === 'declined' ? 'declined' : i.status === 'failed' ? 'failed' : 'completed', output: i.aggregatedOutput ? bound(clean(i.aggregatedOutput), LIMITS.output) : null, exitCode: i.exitCode ?? null, files: i.type === 'fileChange' ? files(i.changes, c.cwd) : null })
+        }
       } else if (method === 'turn/completed' && (!turn || p.turn.id === turn)) {
         const t = p.turn, e = t.error
         if (e?.codexErrorInfo === 'usageLimitExceeded') {

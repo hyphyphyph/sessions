@@ -2,12 +2,13 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, realpathSync, rmSync } from 'node:fs'
 import { hostname, userInfo } from 'node:os'
 import { join } from 'node:path'
-import { Rpc, type Checkout, type DaemonBody, type Inventory, type Permission, type RpcName, type RpcParams, type RpcResult } from '../protocol/index.ts'
+import { LIMITS, Rpc, type Checkout, type DaemonBody, type Inventory, type Permission, type RpcName, type RpcParams, type RpcResult } from '../protocol/index.ts'
 import { DATA_DIR, SIMULATE, VERSION, type Config, type LocalProfile } from './config.ts'
 import { Store } from './store.ts'
 import { profileEnv, quiesce } from './env.ts'
 import { bound, clean, TextBatch } from './redact.ts'
 import * as git from './git.ts'
+import { ImageRefs, readImage, sniff } from './images.ts'
 import { claude } from './adapters/claude.ts'
 import { codex } from './adapters/codex.ts'
 import { simulated } from './adapters/simulated.ts'
@@ -27,6 +28,8 @@ export class Runner {
   /** Requests being answered, so a restart does not cut one short. */
   calls = 0
   closing = false
+  /** Whether the connected hub accepts images. */
+  images = false
   self: () => Pick<Inventory, 'build' | 'selfUpdate' | 'update'> = () => ({})
   onUpdate = () => {}
   onInventory: (now?: Inventory) => void = () => {}
@@ -144,7 +147,13 @@ export class Runner {
   }
 
   private async execute(a: Active, p: RpcParams<'run.start'>, profile: LocalProfile) {
-    const t0 = Date.now(), text = new TextBatch((item, delta) => { for (let i = 0; i < delta.length; i += 50_000) this.emit(a, { type: 'text', item, delta: delta.slice(i, i + 50_000) }) })
+    const t0 = Date.now(), refs = new ImageRefs(); let shown = 0
+    const show = (item: string, i: { name: string; data: string } | null, src?: string) => { if (i && this.images && shown < LIMITS.shown) { shown++; this.emit(a, { type: 'image', item, src, ...i }) } }
+    const text = new TextBatch((item, delta) => {
+      for (let i = 0; i < delta.length; i += 50_000) this.emit(a, { type: 'text', item, delta: delta.slice(i, i + 50_000) })
+      // Copied now: the agent may overwrite or delete the file later in the turn.
+      for (const src of refs.push(item, delta)) show(item, readImage(a.path, src), src)
+    })
     const scratch = join(DATA_DIR, 'scratch', a.runId)
     let out: Awaited<Running['done']>
     try {
@@ -152,6 +161,7 @@ export class Runner {
       a.running = adapterFor(profile).start({
         runId: a.runId, prompt: p.prompt, mode: p.mode, effort: p.effort, images: p.images, scratch, cwd: a.path, model: p.model, nativeId: p.nativeId, profile, env: profileEnv(profile, a.runId), permission: () => a.permission,
         emit: (b) => { text.flush(true); this.emit(a, b) }, text: (i, d) => text.push(i, d),
+        image: (item, i) => { text.flush(true); show(item, 'path' in i ? readImage(a.path, i.path) : sniff(i.data)) },
         ask: (q) => {
           text.flush(true)
           if (a.cancelled) return Promise.resolve({ decision: 'deny' })

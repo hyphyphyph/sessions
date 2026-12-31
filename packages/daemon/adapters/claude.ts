@@ -13,6 +13,8 @@ const MODELS = ['fable', 'opus', 'sonnet', 'haiku']
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']
 const DISALLOWED = ['CronCreate', 'CronDelete', 'ScheduleWakeup', 'RemoteTrigger', 'PushNotification', 'SendMessage', 'SendToProject', 'SendToProjectContext', 'EnterWorktree', 'ExitWorktree', 'Monitor']
 
+const SHOW = 'The user reads this conversation in a web app that shows images. To show an image file from the project or the temporary folder, such as a screenshot you took, write it as Markdown: ![short description](path). PNG, JPEG, WebP and GIF work.'
+
 export function describe(name: string, i: any): string {
   if (typeof i?.command === 'string') return i.command
   if (name === 'Edit') return `${i.file_path}\n- ${String(i.old_string).replaceAll('\n', '\n- ')}\n+ ${String(i.new_string).replaceAll('\n', '\n+ ')}`
@@ -64,7 +66,7 @@ export const claude: Adapter = {
         options: {
           cwd: c.cwd, env: c.env, pathToClaudeCodeExecutable: c.profile.command, model: c.model ?? undefined, resume: c.nativeId ?? undefined,
           settingSources: ['project'], effort: (c.effort as 'low' | null) ?? undefined, permissionMode: planning ? 'plan' : claudeMode(), includePartialMessages: true, disallowedTools: DISALLOWED,
-          systemPrompt: { type: 'preset', preset: 'claude_code' },
+          systemPrompt: { type: 'preset', preset: 'claude_code', append: SHOW },
           spawnClaudeCodeProcess: (o) => spawn(o.command, o.args, { cwd: o.cwd, env: o.env as Record<string, string>, stdio: ['pipe', 'pipe', 'ignore'], signal: o.signal }) as any,
           canUseTool: async (tool, i, o) => {
             if (tool === 'AskUserQuestion') {
@@ -109,6 +111,7 @@ export const claude: Adapter = {
               if (b.type !== 'tool_result') continue
               const out = clean(typeof b.content === 'string' ? b.content : (b.content ?? []).map((x: any) => x.type === 'text' ? x.text : `[${x.type}]`).join('\n')), r = m.tool_use_result as any
               const code = out.match(/^(?:Error: )?Exit code (\d+)/)?.[1], declined = /user denied this action/i.test(out)
+              if (Array.isArray(b.content)) for (const x of b.content) if (x.type === 'image' && x.source.type === 'base64') c.image(b.tool_use_id, { data: x.source.data })
               c.emit({ type: 'tool_finished', item: b.tool_use_id, status: declined ? 'declined' : b.is_error ? 'failed' : 'completed', output: bound(out, LIMITS.output), exitCode: code ? Number(code) : typeof r?.stdout === 'string' && !r.interrupted && !b.is_error ? 0 : null, files: fileDiff(r, c.cwd) })
             }
           } else if (m.type === 'rate_limit_event') {

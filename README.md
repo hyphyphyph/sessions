@@ -47,6 +47,7 @@ Access to a machine means shell access as that user. For people who do not trust
 ## Writing a message
 
 - Paste, drop or attach up to 6 images (PNG, JPEG, WebP, GIF; 4 MB each). They are stored on the hub with the conversation.
+- Images the agent shows appear in the conversation; click one to enlarge it. This covers images returned by tools, such as screenshots, and `![description](path)` for files in the project or the temporary folder (8 MB each, 30 per turn). A copy is kept on the hub, so it stays when the file changes. Images from other websites are not loaded.
 - `@` finds a file in the project. `/` opens commands. Up arrow in an empty box recalls earlier prompts.
 - Ctrl+K (⌘K) finds sessions by title or content and runs commands. `?` lists the shortcuts.
 - Settings can turn on notifications for when a session needs you or finishes. They work while Sessions is open in a background tab.
