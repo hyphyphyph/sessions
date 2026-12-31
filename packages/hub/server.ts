@@ -6,7 +6,7 @@ import { WebSocketServer } from 'ws'
 import type { IncomingMessage, Server } from 'node:http'
 import { existsSync, readFileSync } from 'node:fs'
 import { extname, join, normalize } from 'node:path'
-import { randomInt } from 'node:crypto'
+import { createHash, randomInt } from 'node:crypto'
 import { z } from 'zod'
 import { Effort, FromBrowser, Id, IMAGE_TYPES, Mode, LIMITS, Model, Permission, Target } from '../protocol/index.ts'
 import type { Config } from './config.ts'
@@ -149,6 +149,13 @@ export async function startHub(cfg: Config) {
     return c.json({ ok: true })
   })
   api.post('/handoffs/:id/cancel', async (c) => { await svc.cancelHandoff(c.get('user'), uuid(c)); return c.json({ ok: true }) })
+  api.post('/machines/:id/update', async (c) => {
+    const id = uuid(c), m = (await svc.machines(c.get('user'))).find((x) => x.id === id)
+    if (!m) return fail(404, 'Not found.')
+    if (!m.online || !m.inventory?.selfUpdate) return fail(409, m.online ? 'This machine has to be updated from its own terminal.' : `${m.name} is offline.`)
+    await svc.remote(svc.links.call(id, 'daemon.update', {}))
+    return c.json({ ok: true })
+  })
   api.post('/machines/:id/check', async (c) => {
     const u = c.get('user'), id = uuid(c)
     if (!u.isAdmin && !(await svc.canUse(u.id, id))) return fail(404, 'Not found.')
@@ -209,6 +216,8 @@ export async function startHub(cfg: Config) {
     const p = join(root, normalize('/' + path))
     return existsSync(p) && extname(p) ? { data: readFileSync(p), type: MIME[extname(p)] ?? 'application/octet-stream' } : undefined
   }
+  const client = file(cfg.DOWNLOAD_DIR, 'sessions.mjs')
+  svc.links.build = client && createHash('sha256').update(client.data).digest('hex')
   app.get('/download/:name', (c) => {
     const f = file(cfg.DOWNLOAD_DIR, c.req.param('name'))
     if (!f) return fail(404, 'Not found.')

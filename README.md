@@ -21,7 +21,7 @@ This starts a throwaway hub, sign-in page and two daemons with **simulated** pro
 
 CI publishes the hub image for amd64 and arm64. To use it instead of building, set `HUB_IMAGE=ghcr.io/hyphyphyph/sessions:main` in `deploy/.env`, then run `docker compose -f deploy/compose.yaml pull hub` and step 4 without `--build`. While the package is private, `docker login ghcr.io` first with a token that has `read:packages`.
 
-Migrations run at start. Back up with `deploy/backup.sh`, restore with `deploy/restore.sh FILE --yes`. Upgrade by pulling, then repeating step 4.
+Migrations run at start. Back up with `deploy/backup.sh`, restore with `deploy/restore.sh FILE --yes`. Upgrade by pulling, then repeating step 4. Machines follow by themselves: each daemon installs the version its hub serves and restarts once nothing is running. The app shows a message meanwhile, with instructions for daemons that cannot (older ones, or those not run by the installed systemd service).
 
 ## Add a machine
 

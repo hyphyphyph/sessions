@@ -1,5 +1,6 @@
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import type { FileDiff, TargetLabel } from '../protocol/index.ts'
+import type { FileDiff, MachineView, TargetLabel } from '../protocol/index.ts'
+import { api } from './api.ts'
 const PATHS = {
   plus: 'M12 5v14M5 12h14', arrow: 'M12 19V5m-6 6 6-6 6 6', swap: 'M4 8h15l-4-4M20 16H5l4 4', host: 'M3 4h18v13H3zM8 21h8m-4-4v4', check: 'M4 12l5 5L20 6', folder: 'M3 6h7l2 3h9v11H3z', x: 'M6 6l12 12M6 18L18 6',
   menu: 'M4 6h16M4 12h16M4 18h16', logo: 'M4 6h16M4 12h12M4 18h7', cmd: 'M4 6l6 6-6 6m9 0h7', stop: 'M7 7h10v10H7z', down: 'M12 5v14m-6-6 6 6 6-6', more: 'M5 12h.01M12 12h.01M19 12h.01', pin: 'M9 4h6l-1 6 3 3H7l3-3zM12 13v7', diff: 'M12 4v10M7 9h10M7 20h10',
@@ -11,6 +12,20 @@ const PATHS = {
 export const Icon = ({ n }: { n: keyof typeof PATHS }) => <svg viewBox="0 0 24 24" aria-hidden="true"><path d={PATHS[n]} /></svg>
 export const cap = (s: string) => s[0]!.toUpperCase() + s.slice(1)
 export const labelText = (l: TargetLabel) => `${cap(l.adapter)} · ${l.profile} · ${l.machine}`
+
+/** Shown wherever a machine is used while its client differs from the hub's. */
+export function UpdateNote({ m }: { m?: MachineView }) {
+  const [err, setErr] = useState(''), u = m?.update
+  if (!m || !u) return null
+  const cmd = `curl -fsSL ${location.origin}/download/install.sh | sh && systemctl --user restart sessions`
+  return <div className={'notice ' + (u.state === 'failed' ? 'error' : 'warn')} role="status" aria-label={`${m.name} update`}><Icon n="down" /><div className="grow">
+    {u.state === 'manual' ? <><b>{m.name} needs an update.</b> The hub is newer. When nothing is running there, run this on it:<div className="codebox"><pre>{cmd}</pre><Copy text={cmd} label="Copy update command" /></div></>
+      : u.state === 'failed' ? <><b>{m.name} could not be updated.</b> It keeps running the old version. {u.error}</>
+      : u.state === 'waiting' ? <><b>{m.name} has an update ready.</b> It restarts by itself once nothing is running there.</>
+      : u.state === 'restarting' ? <><b>{m.name} is restarting to finish an update.</b> It should reconnect in a few seconds.</>
+      : <><b>{m.name} is being updated</b> to match the hub. You can keep working.</>}<Err m={err} /></div>
+    {u.state === 'failed' && <button className="line" onClick={() => { setErr(''); api('POST', `/api/machines/${m.id}/update`, {}).catch((e) => setErr(e.message)) }}>Try again</button>}</div>
+}
 
 export function Copy({ text, label = 'Copy' }: { text: string; label?: string }) {
   const [ok, set] = useState(false)

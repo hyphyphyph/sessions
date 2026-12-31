@@ -79,7 +79,13 @@ export const Profile = z.object({
 export type Profile = z.infer<typeof Profile>
 export const Checkout = z.object({ id: Id, projectId: Id, project: z.string().max(100), path: z.string().max(4096), branch: z.string().max(300).nullish(), worktree: z.boolean() })
 export type Checkout = z.infer<typeof Checkout>
-export const Inventory = z.object({ hostname: z.string().max(255), osUser: z.string().max(64), daemonVersion: z.string().max(40), profiles: z.array(Profile).max(50), checkouts: z.array(Checkout).max(500) })
+/** How far a daemon has come with installing the hub's version of itself. */
+export const UpdateState = z.object({ state: z.enum(['installing', 'waiting', 'restarting', 'failed']), error: z.string().max(500).optional() })
+export type UpdateState = z.infer<typeof UpdateState>
+const Build = z.string().regex(/^[0-9a-f]{64}$/)
+export const Inventory = z.object({ hostname: z.string().max(255), osUser: z.string().max(64), daemonVersion: z.string().max(40), profiles: z.array(Profile).max(50), checkouts: z.array(Checkout).max(500),
+  /** SHA-256 of the running client, and whether it can update itself. Absent on daemons that predate updates. */
+  build: Build.optional(), selfUpdate: z.boolean().optional(), update: UpdateState.optional() })
 export type Inventory = z.infer<typeof Inventory>
 
 // ---- git transfer ----
@@ -115,6 +121,7 @@ export const Rpc = {
   'handoff.prepare': z.object({ handoffId: Id, bundle: Bundle }),
   'handoff.discard': z.object({ handoffId: Id }),
   'profiles.check': z.object({}),
+  'daemon.update': z.object({}),
 } as const
 export type RpcName = keyof typeof Rpc
 export type RpcParams<K extends RpcName> = z.infer<(typeof Rpc)[K]>
@@ -132,6 +139,7 @@ export type RpcResult = {
   'handoff.prepare': { checkoutId: string }
   'handoff.discard': { ok: true }
   'profiles.check': { ok: true }
+  'daemon.update': { ok: true }
 }
 
 export const ToHub = z.discriminatedUnion('t', [
@@ -142,7 +150,7 @@ export const ToHub = z.discriminatedUnion('t', [
 ])
 export type ToHub = z.infer<typeof ToHub>
 export const ToDaemon = z.discriminatedUnion('t', [
-  z.object({ t: z.literal('welcome'), protocol: z.number(), machineId: Id }),
+  z.object({ t: z.literal('welcome'), protocol: z.number(), machineId: Id, build: Build.optional() }),
   z.object({ t: z.literal('ack'), upTo: z.number() }),
   z.object({ t: z.literal('req'), id: z.string(), method: z.enum(Object.keys(Rpc) as [RpcName, ...RpcName[]]), params: z.unknown() }),
 ])
@@ -156,7 +164,9 @@ export type ThreadSummary = {
   run: { id: string; status: RunStatus; startedAt: number } | null; waiting: boolean; lastStatus: RunStatus | null; contextPending: boolean; seq: number
   queued: { text: string; attachments: Attachment[]; paused: string | null } | null
 }
-export type MachineView = { id: string; name: string; online: boolean; revoked: boolean; lastSeen: number | null; fingerprint: string; inventory: Inventory | null; granted: boolean }
+export type MachineView = { id: string; name: string; online: boolean; revoked: boolean; lastSeen: number | null; fingerprint: string; inventory: Inventory | null; granted: boolean
+  /** Set while the machine runs another version than the hub serves. manual: it cannot update itself. */
+  update: { state: UpdateState['state'] | 'manual'; error?: string } | null }
 export type HandoffPreview = {
   id: string; mode: 'native' | 'portable'; sameHost: boolean; from: TargetLabel; to: TargetLabel; blockers: string[]; context: string; omitted: string[]
   inspection: Inspection | null; destination: string; crosses: string[]

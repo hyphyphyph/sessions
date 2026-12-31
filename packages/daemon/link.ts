@@ -6,6 +6,8 @@ import type { Runner } from './runs.ts'
 /** Outbound-only connection. Events leave the local journal only after the hub has committed them. */
 export class Link {
   private ws?: WebSocket; private ready = false; private sent = 0; private inFlight = false; private delay = 500; private stopped = false; private timer?: NodeJS.Timeout
+  /** The client build the hub serves, reported on connecting and also when it refuses this version. */
+  onBuild: (build?: string) => void = () => {}
   constructor(private r: Runner, private hub: string, private bearer: string) {
     r.onEvent = () => this.pump()
     r.onInventory = (now) => { if (now) this.send({ t: 'inventory', inventory: now }); else void r.inventory().then((inventory) => this.send({ t: 'inventory', inventory })) }
@@ -32,7 +34,7 @@ export class Link {
       const p = ToDaemon.safeParse(JSON.parse(raw.toString()))
       if (!p.success) return ws.close(4400)
       const m = p.data
-      if (m.t === 'welcome') { console.log('connected to', this.hub); this.ready = true; this.sent = 0; this.inFlight = false; this.delay = 500; this.pump() }
+      if (m.t === 'welcome') { console.log('connected to', this.hub); this.ready = true; this.sent = 0; this.inFlight = false; this.delay = 500; this.pump(); this.onBuild(m.build) }
       else if (m.t === 'ack') { this.r.store.ack(m.upTo); this.sent = m.upTo; this.inFlight = false; this.pump() }
       else {
         const reply = (x: { ok: true; data: unknown } | { ok: false; error: string }) => {
@@ -53,7 +55,7 @@ export class Link {
       if (this.ws !== ws) return
       this.ready = false; this.inFlight = false
       if (code === 4401) { console.error('This machine was disconnected by an administrator. Stopping its work.'); this.delay = 60_000; void this.r.stopAll('interrupted') }
-      if (code === 4426) { console.error('Version mismatch:', why.toString(), '- update this daemon from the hub.'); this.delay = 60_000 }
+      if (code === 4426) { console.error('Version mismatch:', why.toString(), '- update this daemon from the hub.'); this.delay = 60_000; this.onBuild(why.toString().match(/build ([0-9a-f]{64})/)?.[1]) }
       if (this.stopped) return
       this.timer = setTimeout(() => this.connect(), this.delay * (0.7 + Math.random() * 0.6)); this.delay = Math.min(this.delay * 2, 30_000)
     })

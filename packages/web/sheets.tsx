@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { HandoffPreview, MachineView, ThreadSummary } from '../protocol/index.ts'
 import { actionId, ago, api, type State } from './api.ts'
-import { cap, Copy, Diff, Err, Icon, Sheet } from './ui.tsx'
+import { cap, Copy, Diff, Err, Icon, Sheet, UpdateNote } from './ui.tsx'
 
 const size = (n: number) => n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`
 export const profileText = (p: { adapter: string; label: string; simulated: boolean; status: string }) => `${cap(p.adapter)} · ${p.label}${p.simulated ? ' (simulated)' : ''}${p.status === 'ready' ? '' : ' · ' + ({ signed_out: 'signed out', missing_cli: 'CLI missing', checking: 'checking', error: 'problem' } as any)[p.status]}`
@@ -80,6 +80,7 @@ export function Machines({ s, onBack, onAdd }: { s: State; onBack: () => void; o
     <div>{s.machines.map((m) => <div className="machine" key={m.id}>
       <div className="row wrap"><span className={'dot ' + (m.online ? 'on' : '')} /><b>{m.name}</b><small>{m.revoked ? 'Disconnected' : m.online ? 'Online' : `Offline · last seen ${ago(m.lastSeen)}`}</small><span className="push row" style={{ gap: 4 }}>{m.online && <button className="quiet" disabled={checking === m.id} onClick={() => check(m.id)}>{checking === m.id ? 'Checking…' : 'Check'}</button>}{s.me.isAdmin && !m.revoked && <button className="quiet" onClick={() => setAcc(m)}>Access</button>}</span></div>
       <small>{m.inventory ? `Runs as ${m.inventory.osUser} on ${m.inventory.hostname} · daemon ${m.inventory.daemonVersion}` : 'Has not connected yet'} · {m.fingerprint}</small>
+      <UpdateNote m={m} />
       {!m.granted && <small>You administer this machine but cannot run work on it.</small>}
       <div className="tags">{m.inventory?.profiles.map((p) => <span className="tag" key={p.id}><span className={'dot ' + (p.status === 'ready' ? 'on' : p.status === 'checking' ? '' : 'bad')} />{profileText(p)}{p.version && p.version !== 'simulated' ? <small>{p.version}</small> : null}</span>)}</div>
       {m.inventory?.profiles.filter((p) => p.fix).map((p) => <div key={p.id} className="row"><small className="warn-t">{p.label}: {p.fix}</small>{p.fix!.includes('Run: ') && <Copy text={p.fix!.split('Run: ').at(-1)!} label="Copy command" />}</div>)}
