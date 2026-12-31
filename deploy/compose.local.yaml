@@ -1,0 +1,7 @@
+# Trial on one machine without a proxy: reachable only from the machine itself, for example through an SSH tunnel.
+# docker compose -f deploy/compose.yaml -f deploy/compose.local.yaml up -d --build
+services:
+  hub:
+    ports: ["127.0.0.1:8080:8080"]
+networks:
+  edge: !override {}
