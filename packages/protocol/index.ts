@@ -83,11 +83,19 @@ export type DaemonEvent = z.infer<typeof DaemonEvent>
 /** `older` models are listed apart. No `efforts` means the model has no such setting. */
 export const ModelInfo = z.object({ id: Model, name: z.string().max(80), about: z.string().max(200).optional(), /** The full id an alias such as "opus" stands for. */ resolved: Model.optional(), efforts: z.array(Effort).max(10), older: z.boolean().optional() })
 export type ModelInfo = z.infer<typeof ModelInfo>
+/** `model`: counts only some of the use, such as one model, so reaching it does not stop the rest. */
+export const LimitWindow = z.object({ label: z.string().max(100), percent: z.number().min(0).max(100), resetsAt: z.number().nullable(), model: z.literal(true).optional() })
+export type LimitWindow = z.infer<typeof LimitWindow>
+/** How much of the plan's limits an account has used. `account` is the same wherever that account is signed in. */
+export const Limits = z.object({ at: z.number(), account: z.string().max(40).optional(), plan: z.string().max(60).optional(), windows: z.array(LimitWindow).max(12), /** Billed by use. */ unlimited: z.boolean().optional() })
+export type Limits = z.infer<typeof Limits>
 export const Profile = z.object({
   id: Id, label: z.string().max(60), adapter: AdapterName, simulated: z.boolean(),
   status: z.enum(['ready', 'signed_out', 'missing_cli', 'error', 'checking']), version: z.string().max(100).nullish(), fix: z.string().max(500).nullish(), models: z.array(Model).max(60), efforts: z.array(Effort).max(10),
   /** Describes `models`, and what runs when none is chosen. Absent on older daemons, and when the CLI did not say. */
   modelInfo: z.array(ModelInfo).max(60).optional(), defaultModel: ModelInfo.optional(),
+  /** Absent on older daemons, and until the CLI has said. */
+  limits: Limits.optional(),
   /** The login's default. Absent on daemons that predate session permissions. */
   permission: Permission.optional(),
 })

@@ -221,6 +221,9 @@ importers:
       '@zag-js/popover':
         specifier: ^1.50.0
         version: 1.50.0
+      '@zag-js/progress':
+        specifier: ^1.50.0
+        version: 1.50.0
       '@zag-js/radio-group':
         specifier: ^1.50.0
         version: 1.50.0
@@ -1088,6 +1091,9 @@ packages:
 
   '@zag-js/popper@1.50.0':
     resolution: {integrity: sha512-G2TMzuC92UILxQooPzAfSN/uMmmQ081sDealCJFFnP5G10ymVKz6JkTRIcBtCT66E+6evaAffBD6ESgZTyAKfQ==}
+
+  '@zag-js/progress@1.50.0':
+    resolution: {integrity: sha512-qHfgWdhC6m0cjTz0iG1Fz4IS3v0YEASnLowgp4ildI6bg+PfQAjhe0plUeuQrriLFFe5S3sL7ms34B9KterNBg==}
 
   '@zag-js/radio-group@1.50.0':
     resolution: {integrity: sha512-hTa5gtSZGSf7Teil3Ger4Z1BiWjquhvLq5HoDqZBbn8avmQydNs1zUCfZdCVXqRGnm8zrBECGbqxTLQVbnRSBw==}
@@ -2965,6 +2971,14 @@ snapshots:
     dependencies:
       '@floating-ui/dom': 1.8.1
       '@zag-js/dom-query': 1.50.0
+      '@zag-js/utils': 1.50.0
+
+  '@zag-js/progress@1.50.0':
+    dependencies:
+      '@zag-js/anatomy': 1.50.0
+      '@zag-js/core': 1.50.0
+      '@zag-js/dom-query': 1.50.0
+      '@zag-js/types': 1.50.0
       '@zag-js/utils': 1.50.0
 
   '@zag-js/radio-group@1.50.0':

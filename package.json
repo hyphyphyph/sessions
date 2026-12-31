@@ -33,6 +33,7 @@
     "@zag-js/listbox": "1.50.0",
     "@zag-js/menu": "^1.50.0",
     "@zag-js/popover": "^1.50.0",
+    "@zag-js/progress": "^1.50.0",
     "@zag-js/radio-group": "^1.50.0",
     "@zag-js/select": "^1.50.0",
     "@zag-js/solid": "^1.50.0",

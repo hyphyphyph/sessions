@@ -3,17 +3,22 @@ import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import type { Limits } from '../../protocol/index.ts'
 import type { Adapter, Outcome, RunContext, Running } from './types.ts'
 
 const row = (id: string, name: string, about: string, efforts = ['low', 'high']) => ({ id, name, about, efforts })
 const LIST = [row('sim-small', 'Sim Small 2', 'Fastest for quick answers'), row('sim-large', 'Sim Large 2', 'For complex work and everyday tasks', ['low', 'high', 'xhigh']), { ...row('sim-large-1', 'Sim Large 1', 'For complex work and everyday tasks'), older: true }, { ...row('sim-small-1', 'Sim Small 1', 'Fastest for quick answers', []), older: true }]
 const OFFER = { models: LIST.map((m) => m.id), efforts: ['low', 'high', 'xhigh'], modelInfo: LIST, defaultModel: LIST[0]! }
 
+const HOUR = 3_600_000
+/** One account that is nearly used up, one with room, and one that reports nothing about its week. */
+const used = (id: string): Limits => ({ at: Date.now(), account: id, plan: id === 'codex' ? 'plus' : 'max', windows: id === 'work' ? [{ label: '5 hours', percent: 62, resetsAt: Date.now() + 2 * HOUR }, { label: 'Week', percent: 93, resetsAt: Date.now() + 50 * HOUR }, { label: 'Week, Sim Large', percent: 100, resetsAt: Date.now() + 50 * HOUR, model: true }] : id === 'codex' ? [{ label: '5 hours', percent: 0, resetsAt: null }] : [{ label: '5 hours', percent: 12, resetsAt: Date.now() + 3 * HOUR }, { label: 'Week', percent: 41, resetsAt: Date.now() + 90 * HOUR }] })
+
 /** Obeys "!" lines in the user's message: !say, !sleep, !write, !run, !shot, !limit, !env. Anything else is echoed. Commands really run after approval. */
 export const simulated: Adapter = {
   async check(p) {
     if (existsSync(join(p.configDir, 'signed-out'))) return { status: 'signed_out', version: 'simulated', fix: `Run: sessions login ${p.id}`, ...OFFER }
-    return { status: 'ready', version: 'simulated', ...OFFER }
+    return { status: 'ready', version: 'simulated', ...OFFER, limits: used(p.id) }
   },
   start(c: RunContext): Running {
     let cancelled = false, wake = () => {}, planning = c.mode === 'plan'

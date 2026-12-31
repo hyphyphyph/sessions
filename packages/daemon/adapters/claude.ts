@@ -3,9 +3,10 @@ import { existsSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Query, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
-import { LIMITS, type FileDiff } from '../../protocol/index.ts'
+import { LIMITS, type FileDiff, type Limits } from '../../protocol/index.ts'
 import type { LocalProfile } from '../config.ts'
 import { exec, profileEnv } from '../env.ts'
+import { accountKey, limitsFromClaude } from './limits.ts'
 import { fromClaude } from './models.ts'
 import { bound, clean } from '../redact.ts'
 import type { Adapter, Outcome, RunContext, Running } from './types.ts'
@@ -41,14 +42,17 @@ export function projectAuthOverride(cwd: string) {
 }
 
 /** The last list of each login, so that one failed attempt does not take a chosen model away. */
-const lists = new Map<string, ReturnType<typeof fromClaude>>()
-/** Claude Code reports the models of the account when it starts. No message is sent, so this costs nothing. */
-async function list(p: LocalProfile, env: Record<string, string>) {
+const lists = new Map<string, { offer?: ReturnType<typeof fromClaude>; limits?: Limits }>()
+/** Claude Code reports the models and used limits of the account when it starts. No message is sent, so this costs nothing. */
+async function list(p: LocalProfile, env: Record<string, string>, account?: string) {
   const sdk = await import('@anthropic-ai/claude-agent-sdk'), stop = new AbortController(), t = setTimeout(() => stop.abort(), 15_000), over = new Promise<never>((_, no) => stop.signal.addEventListener('abort', () => no(new Error('Claude Code did not answer.'))))
   over.catch(() => {})
   try {
     const q = sdk.query({ prompt: (async function* (): AsyncGenerator<SDKUserMessage> { await over.catch(() => {}) })(), options: { abortController: stop, cwd: tmpdir(), env, pathToClaudeCodeExecutable: p.command, settingSources: [], persistSession: false } })
-    const r = fromClaude(await Promise.race([q.supportedModels(), over])); return r.models.length ? r : null
+    const r = fromClaude(await Promise.race([q.supportedModels(), over])), offer = r.models.length ? r : undefined
+    // Named as unstable, and missing from older versions.
+    const limits = await Promise.race([Promise.resolve(q.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET?.({ skipBehaviors: true })), over]).then((u) => limitsFromClaude(u, account), () => null)
+    return { offer, limits: limits ?? undefined }
   } finally { clearTimeout(t); stop.abort() }
 }
 
@@ -60,8 +64,9 @@ export const claude: Adapter = {
     let s: any; try { s = JSON.parse(a.out) } catch { /* treated as signed out */ }
     if (!s?.loggedIn) return { status: 'signed_out', version, fix: `Run: sessions login ${p.id}`, models: MODELS, efforts: EFFORTS }
     if (p.auth === 'subscription' && s.authMethod !== 'claude.ai') return { status: 'error', version, fix: `This login uses ${String(s.authMethod).slice(0, 40)}, not a subscription. Run: sessions login ${p.id}`, models: MODELS, efforts: EFFORTS }
-    const known = await list(p, env).catch(() => null) ?? lists.get(p.id); if (known) lists.set(p.id, known)
-    return { status: 'ready', version, ...(known ?? { models: MODELS, efforts: EFFORTS }) }
+    const account = accountKey(s.email, s.orgId), old = lists.get(p.id), now = await list(p, env, account).catch(() => null), known = { offer: now?.offer ?? old?.offer, limits: now?.limits ?? (old?.limits?.account === account ? old?.limits : undefined) }
+    lists.set(p.id, known)
+    return { status: 'ready', version, ...(known.offer ?? { models: MODELS, efforts: EFFORTS }), limits: known.limits }
   },
   start(c: RunContext): Running {
     let cancelled = false, end = () => {}, planning = c.mode === 'plan' || (!c.permission() && c.profile.permission === 'plan')

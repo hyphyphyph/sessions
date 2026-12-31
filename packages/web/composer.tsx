@@ -48,7 +48,7 @@ function Tuning(p: { profile: Profile; model: string; effort: string; onModel: (
       <button class="primary phone-only" onClick={() => pop().setOpen(false)}>Done</button></div></div></Portal></Show></div>
 }
 
-export type Place = { name: string; value: string; items: { value: string; label: string; note?: string }[]; onChange: (v: string) => void }
+export type Place = { name: string; value: string; items: { value: string; label: string; note?: string; /** Percent of its limit. */ used?: number }[]; onChange: (v: string) => void }
 /** Where a new session will run: the line under the composer, which opens a menu to change it. */
 export function Destination(p: { parts: string[]; dot: string; places: Place[] }) {
   const id = createUniqueId(); let box: HTMLDivElement | undefined
@@ -56,7 +56,7 @@ export function Destination(p: { parts: string[]; dot: string; places: Place[] }
   return <><button {...pop().getTriggerProps()} class="target" aria-label={`Destination: ${p.parts.join(', ')}. Change`}><span class={'dot ' + p.dot} /><span class="clip">{p.parts[0]}<For each={p.parts.slice(1)}>{(x) => <i>{x}</i>}</For></span><Icon n="chevd" /></button>
     <Show when={pop().open}><Portal><div {...pop().getPositionerProps()} class="over"><div {...pop().getContentProps()} ref={box} class="pop sheetlet places" onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); pop().setOpen(false) } }}>
       <h2 {...pop().getTitleProps()} class="phone-only">Where it runs</h2>
-      <div class="tune"><For each={p.places}>{(g) => <Radios label={g.name} value={g.value} items={g.items} onChange={g.onChange}>{(x, on) => <><span class="clip" title={x.label}>{x.label}<Show when={x.note}><small> · {x.note}</small></Show></span><Show when={on()}><Icon n="check" /></Show></>}</Radios>}</For></div>
+      <div class="tune"><For each={p.places}>{(g) => <Radios label={g.name} value={g.value} items={g.items} onChange={g.onChange}>{(x, on) => <><span class="clip" title={x.label}>{x.label}<Show when={x.note}><small> · {x.note}</small></Show></span><Show when={x.used !== undefined}><small class={'used' + (x.used! >= 90 ? ' warn-t' : '')} title="Used of its plan limit">{Math.floor(x.used!)}%<span class="sr"> used</span></small></Show><Show when={on()}><Icon n="check" /></Show></>}</Radios>}</For></div>
       <button class="primary phone-only" onClick={() => pop().setOpen(false)}>Done</button></div></div></Portal></Show></>
 }
 
