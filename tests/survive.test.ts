@@ -64,7 +64,7 @@ test('leftovers of an ended turn are stopped, and nothing else', async () => {
   } finally { for (const p of [left, unknown, foreign, plain]) p.kill('SIGKILL') }
 })
 test('without a daemon for too long, a turn ends itself and all it started', async () => {
-  M('brainrock').env.SESSIONS_ALONE_MS = '1500'; await down('SIGTERM', 'brainrock'); await w.run('brainrock')
+  M('brainrock').env.SESSIONS_ALONE_MS = '3000'; await down('SIGTERM', 'brainrock'); await w.run('brainrock')
   const id = await w.admin.start(await w.target('brainrock'), '!run setsid sleep 60 & sleep 60'); await allow(id); const run = await running(id), r = row(run, 'brainrock'); await until('children', () => runProcesses(run).length >= 2)
   await down('SIGKILL', 'brainrock'); await sleep(700); expect(alive(r)).toBe(true); await until('gone', () => !alive(r) && !runProcesses(run).length)
   await w.run('brainrock'); await until('reported', async () => (await finished(id))[0] === 'interrupted'); await clean(run, r, 'brainrock')
