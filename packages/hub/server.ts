@@ -1,6 +1,7 @@
 import { serve } from '@hono/node-server'
 import { Hono, type Context } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
+import { compress } from 'hono/compress'
 import { HTTPException } from 'hono/http-exception'
 import { WebSocketServer } from 'ws'
 import type { IncomingMessage, Server } from 'node:http'
@@ -49,6 +50,8 @@ export async function startHub(cfg: Config) {
     c.header('content-security-policy', `default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ${cfg.origin.replace(/^http/, 'ws')}; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`)
     if (c.req.path.startsWith('/api') || c.req.path.startsWith('/auth')) c.header('cache-control', 'no-store')
   })
+  // Not the downloads: machines compare those with a checksum.
+  const packed = compress(); app.use((c, next) => c.req.path.startsWith('/download/') ? next() : packed(c, next))
   const small = bodyLimit({ maxSize: 1_000_000, onError: () => fail(413, 'That is too large to send.') }), image = bodyLimit({ maxSize: LIMITS.imageBytes, onError: () => fail(413, 'Images can be up to 4 MB.') })
   app.use((c, next) => (c.req.path === '/api/attachments' ? image : small)(c, next))
 
@@ -111,6 +114,8 @@ export async function startHub(cfg: Config) {
   api.delete('/threads/:id', async (c) => { await svc.remove(c.get('user'), uuid(c)); return c.json({ ok: true }) })
   api.get('/threads/:id/events', async (c) => {
     const t = await svc.thread(c.get('user').id, uuid(c))
+    const before = Number(c.req.query('before'))
+    if (Number.isSafeInteger(before) && before > 0 && before < 2 ** 31) return c.json(await svc.earlier(t.id, before))
     return c.json({ events: await svc.events(t.id, Number(c.req.query('after')) || 0, 1000) })
   })
   api.post('/threads/:id/messages', async (c) => {
@@ -245,7 +250,7 @@ export async function startHub(cfg: Config) {
   })
 
   // ----- sockets -----
-  const wsDaemon = new WebSocketServer({ noServer: true, maxPayload: LIMITS.frame }), wsBrowser = new WebSocketServer({ noServer: true, maxPayload: 64_000 })
+  const wsDaemon = new WebSocketServer({ noServer: true, maxPayload: LIMITS.frame }), wsBrowser = new WebSocketServer({ noServer: true, maxPayload: 64_000, perMessageDeflate: { threshold: 1024, zlibDeflateOptions: { level: 3 } } })
   const server = await new Promise<Server>((ok) => { const s = serve({ fetch: app.fetch, port: cfg.PORT, hostname: cfg.HOST }, () => ok(s)) as Server })
   server.on('upgrade', async (req: IncomingMessage, socket, head) => {
     const deny = (s: string) => socket.end(`HTTP/1.1 ${s}\r\nconnection: close\r\ncontent-length: 0\r\n\r\n`)
@@ -273,7 +278,7 @@ export async function startHub(cfg: Config) {
             try { m = FromBrowser.parse(JSON.parse(raw.toString())) } catch { return ws.close(4400, 'invalid') }
             if (!Uuid.safeParse(m.threadId).success) return svc.send(cl, { t: 'removed', threadId: m.threadId })
             if (m.t === 'unsubscribe') cl.subs.delete(m.threadId)
-            else if (cl.subs.size < 20) svc.subscribe(cl, m.threadId, m.after).catch((e) => { console.error('subscribe:', e.message); ws.close(1011) })
+            else if (cl.subs.size < 20) svc.subscribe(cl, m.threadId, m.after, m.recent).catch((e) => { console.error('subscribe:', e.message); ws.close(1011) })
           })
           svc.send(cl, { t: 'state' })
         })

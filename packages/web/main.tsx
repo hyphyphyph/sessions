@@ -8,7 +8,7 @@ import { render } from 'solid-js/web'
 import './style.css'
 import { HOME } from '../protocol/index.ts'
 import type { Checkout, Folder, MachineView, Permission, ProjectView, Target, ThreadSummary } from '../protocol/index.ts'
-import { ago, api, auth, connectHub, hub, linked, local, log, refresh, removed, signedOut, type State } from './api.ts'
+import { ago, api, auth, connectHub, hub, linked, local, log, preload, refresh, removed, signedOut, type State } from './api.ts'
 import { Composer, Destination, Queued, type ComposerHandle, type Option, type Payload } from './composer.tsx'
 import { canNotify, mod, notifying, Palette, setNotify, Shortcuts, watchNotices, type Action } from './palette.tsx'
 import { Branches } from './branches.tsx'
@@ -115,7 +115,7 @@ function Open() {
 
 /** Beside the conversation on desktop. On phones the same element is a dialog that slides over it. */
 function Sidebar(p: { s: State; many: boolean }) {
-  const [old, setOld] = createSignal(false)
+  const go = useGo(), [old, setOld] = createSignal(false)
   const service = useMachine(dialog.machine, () => ({ id: 'sidebar', open: drawer(), 'aria-label': 'Sessions', preventScroll: false, onOpenChange: (e: { open: boolean }) => setDrawer(e.open) })), box = createMemo(() => dialog.connect(service, normalizeProps))
   const content = createMemo(() => { const x = box().getContentProps(); return box().open ? x : { id: x.id, 'aria-label': 'Sessions' } })
   const groups = createMemo(() => { const m = Map.groupBy(p.s.threads.filter((t) => !t.archived), (t) => t.pinned ? 'Pinned' : t.projectId ?? HOME), gone = p.s.threads.filter((t) => t.archived); if (old() && gone.length) m.set('Archived', gone); return m })
@@ -124,7 +124,17 @@ function Sidebar(p: { s: State; many: boolean }) {
   const order = createMemo(() => { const at = (x: ProjectView | null) => Math.max(live().get(x?.id ?? HOME) ?? 0, x?.empty ? x.createdAt : 0); return [...p.s.projects.filter((x) => x.empty || live().has(x.id)), ...(live().has(HOME) ? [null] : [])].sort((a, b) => at(b) - at(a)) })
   const open = (x: 'machines' | 'usage' | 'user' | 'find') => { setDrawer(false); setSheet(x) }
   const List = (g: { of: string }) => <For each={groups().get(g.of)}>{(t) => <Item t={t} s={p.s} many={p.many} />}</For>
-  return <><Show when={drawer()}><div {...box().getBackdropProps()} class="scrim" /></Show><aside {...content()}>
+  // With a mouse, a page opens when the button goes down, and resting on a session fetches it. The click that follows has nothing left to do.
+  let went: Element | null = null, rest = 0
+  const link = (e: Event) => (e.target as Element).closest<HTMLAnchorElement>('a[href]')
+  const quick = (el: HTMLElement) => {
+    el.addEventListener('pointerdown', (e) => { went = null; const a = link(e); if (!a || e.pointerType !== 'mouse' || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return; went = a; go(a.getAttribute('href')!) })
+    el.addEventListener('mousedown', (e) => { if (went) e.preventDefault() }) // the new page decides where the focus goes
+    el.addEventListener('click', (e) => { if (went && link(e) === went) e.preventDefault(); went = null })
+    el.addEventListener('pointerover', (e) => { clearTimeout(rest); const id = link(e)?.pathname.match(/^\/s\/(.+)/)?.[1]; if (id) rest = window.setTimeout(() => void preload(id), 50) })
+    el.addEventListener('pointerleave', () => clearTimeout(rest)); onCleanup(() => clearTimeout(rest))
+  }
+  return <><Show when={drawer()}><div {...box().getBackdropProps()} class="scrim" /></Show><aside {...content()} ref={quick}>
     <div class="row brand">Sessions<button class="icon push desk" aria-label="Hide sidebar" title="Hide sidebar" onClick={() => { setFolded(true); local.set('folded', '1') }}><Icon n="panel" /></button></div>
     <A class="btn item" href="/new" onClick={() => setDrawer(false)}><Icon n="plus" />New session</A>
     <A class="btn item" href="/new-project" onClick={() => setDrawer(false)}><Icon n="folder" />New project</A>

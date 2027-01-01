@@ -95,18 +95,30 @@ export class Service {
   private pokeMachine(id: string) {
     void this.db.rows('select user_id from machine_access where machine_id=$1 union select id from users where is_admin', [id]).then((r) => r.forEach((u) => this.poke(u.user_id))).catch(() => {})
   }
-  async subscribe(c: Client, threadId: string, after: number) {
+  /** Where the recent part of a thread starts, always at a message: a few turns, and more while they are short. Zero is the beginning. */
+  private async recent(threadId: string, before: number) {
+    const starts = (await this.db.rows<{ seq: number }>(`select seq from events where thread_id=$1 and seq<$2 and body->>'type'='user_message' order by seq desc limit 30`, [threadId, before])).map((r) => r.seq)
+    const at = starts.findIndex((s, i) => i >= 3 && before - s > 800), n = at < 0 ? starts.length - 1 : at - 1
+    return at < 0 && starts.length < 30 ? 0 : starts[n]!
+  }
+  /** The part before `before`, for someone who scrolls up. */
+  async earlier(threadId: string, before: number) {
+    const from = await this.recent(threadId, before)
+    return { events: await this.db.rows<ThreadEvent>('select id, seq, run_id as "runId", at, body from events where thread_id=$1 and seq>=$2 and seq<$3 order by seq', [threadId, from, before]), more: from > 1 }
+  }
+  async subscribe(c: Client, threadId: string, after: number, recent = false) {
     const sub = { busy: true, buffer: [] as ThreadEvent[] }
     c.subs.set(threadId, sub)
     try { await this.thread(c.user.id, threadId) } catch { c.subs.delete(threadId); return this.send(c, { t: 'removed', threadId }) }
-    let at = after
+    let at = after, more = false
+    if (recent && !after) { const { seq } = (await this.db.one('select seq from threads where id=$1', [threadId]))!; const from = await this.recent(threadId, seq + 1); more = from > 1; at = Math.max(0, from - 1) }
     for (;;) {
       const ev = await this.events(threadId, at, 500)
       if (c.subs.get(threadId) !== sub) return
       if (ev.length) { this.send(c, { t: 'events', threadId, events: ev }); at = ev.at(-1)!.seq }
       if (ev.length < 500) break
     }
-    this.send(c, { t: 'events', threadId, events: sub.buffer.filter((e) => e.seq > at), caughtUp: true })
+    this.send(c, { t: 'events', threadId, events: sub.buffer.filter((e) => e.seq > at), caughtUp: true, more })
     sub.busy = false
   }
   async events(threadId: string, after = 0, limit = 100_000): Promise<ThreadEvent[]> {

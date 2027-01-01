@@ -11,7 +11,8 @@ const ended = (w: LimitWindow) => !!w.resetsAt && w.resetsAt <= now()
 export const tightest = (l?: Limits) => l?.windows.filter((w) => !w.model && !ended(w)).sort((a, b) => b.percent - a.percent)[0]
 type Account = { key: string; name: string; machines: string[]; ids: string[]; /** Machine and login, as `machine:login`. */ logins: string[]; p: Profile; limits?: Limits }
 /** Each account once, with every machine it is signed in on and the newest numbers. */
-export function accounts(): Account[] {
+export const accounts = createRoot(() => createMemo(list))
+function list(): Account[] {
   const all = new Map<string, Account & { labels: Set<string> }>()
   for (const m of hub.state?.machines ?? []) if (m.granted && !m.revoked) for (const p of m.inventory?.profiles ?? []) {
     const key = p.limits?.account ? `${p.adapter}:${p.limits.account}` : `${m.id}:${p.id}`, x = all.get(key) ?? { key, name: '', machines: [], ids: [], logins: [], p, limits: p.limits, labels: new Set<string>() }
@@ -53,9 +54,9 @@ const slots = createRoot(() => createMemo((old: Record<string, number>) => {
 }, stored()))
 function stored(): Record<string, number> { try { return Object.fromEntries(Object.entries(JSON.parse(local.get('colors') || '{}')).filter((x): x is [string, number] => Number.isInteger(x[1]) && (x[1] as number) >= 0 && (x[1] as number) < COLORS)) } catch { return {} } }
 const colorOf = (key?: string) => { const n = key === undefined ? undefined : slots()[key]; return n === undefined ? 'var(--mut)' : `var(--a${n + 1})` }
-const accountOf = (machine: string, login: string) => accounts().find((a) => a.logins.includes(`${machine}:${login}`))
+const owners = createRoot(() => createMemo(() => new Map(accounts().flatMap((a) => a.logins.map((l) => [l, a.key])))))
 /** The color of the account behind a login. */
-export const loginColor = (machine: string, login: string) => colorOf(accountOf(machine, login)?.key)
+export const loginColor = (machine: string, login: string) => colorOf(owners().get(`${machine}:${login}`))
 export const Swatch = (p: { color: string }) => <span class="swatch" style={{ background: p.color }} aria-hidden="true" />
 
 /** One line: the limit that will stop this account first. Its name is in the tooltip. */

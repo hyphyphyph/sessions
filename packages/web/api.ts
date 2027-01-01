@@ -27,8 +27,9 @@ export const local = {
   clear: () => { for (const k of Object.keys(localStorage)) if (k.startsWith(PREFIX) && k !== PREFIX + 'theme') localStorage.removeItem(k) },
 }
 
-export type Log = { events: ThreadEvent[]; ready: boolean }
-const EMPTY: Log = { events: [], ready: false }
+/** `more`: older events are still on the hub. */
+export type Log = { events: ThreadEvent[]; ready: boolean; more: boolean }
+const EMPTY: Log = { events: [], ready: false, more: false }
 
 // One hub connection per page, so its state lives here rather than in a component. `hub.state` is patched in
 // place by id: an object such as a thread keeps its identity across refreshes and only changed fields update.
@@ -59,10 +60,10 @@ async function load() {
   } catch (e: any) { if (e.status === 401) signedOut(); else setAuth((a) => a === 'loading' ? 'unreachable' : a) } finally { loading = null }
 }
 
-const subscribe = (id: string) => { if (ws?.readyState === 1) ws.send(JSON.stringify({ t: 'subscribe', threadId: id, after: logs.get(id)?.events.at(-1)?.seq ?? 0 })) }
+const subscribe = (id: string) => { if (ws?.readyState === 1) ws.send(JSON.stringify({ t: 'subscribe', threadId: id, after: logs.get(id)?.events.at(-1)?.seq ?? 0, recent: true })) }
 function view(id: string | null) {
   if (open && open !== id && ws?.readyState === 1) ws.send(JSON.stringify({ t: 'unsubscribe', threadId: open }))
-  open = id
+  open = id; clearTimeout(drawing); drawing = 0
   batch(() => { setRemoved(null); setShown({ ...((id && logs.get(id)) || EMPTY), ready: false, id }) })
   if (id) subscribe(id)
 }
@@ -76,10 +77,35 @@ function receive(m: ToBrowser) {
   } else {
     const l = logs.get(m.threadId) ?? EMPTY, last = l.events.at(-1)?.seq ?? 0
     const add = m.events.filter((x) => x.seq > last) // replay after a reconnect may overlap
-    const n = { events: add.length ? [...l.events, ...add] : l.events, ready: l.ready || !!m.caughtUp }
+    const n = { events: add.length ? [...l.events, ...add] : l.events, ready: l.ready || !!m.caughtUp, more: l.more || !!m.more }
     logs.set(m.threadId, n)
-    if (open === m.threadId) setShown((p) => ({ events: n.events, ready: p.ready || !!m.caughtUp, id: open }))
+    // While catching up nothing is drawn until all of it is here. After that, quick successions are drawn together.
+    if (open === m.threadId) { if (m.caughtUp) show(); else if (shown().ready && !drawing) drawing = window.setTimeout(show, Math.max(0, 50 - (performance.now() - drawn))) }
   }
+}
+let drawing = 0, drawn = 0
+function show() {
+  clearTimeout(drawing); drawing = 0; drawn = performance.now()
+  const l = open && logs.get(open); if (l) setShown({ ...l, ready: true, id: open })
+}
+const asked = new Set<string>()
+/** Fetches the part before what is here. */
+export async function earlier(id: string) {
+  const first = logs.get(id)?.events[0]?.seq
+  if (!first || !logs.get(id)!.more || asked.has(id)) return
+  asked.add(id)
+  try {
+    const r = await api<{ events: ThreadEvent[]; more: boolean }>('GET', `/api/threads/${id}/events?before=${first}`), l = logs.get(id)
+    if (l?.events[0]?.seq !== first) return
+    logs.set(id, { ...l, events: [...r.events, ...l.events], more: r.more && r.events.length > 0 })
+    if (open === id) setShown((p) => ({ ...logs.get(id)!, ready: p.ready, id }))
+  } finally { asked.delete(id) }
+}
+/** Fetches the recent part of a thread that is likely to be opened next, so that it is here by then. */
+export async function preload(id: string) {
+  if (logs.has(id) || asked.has(id) || auth() !== 'in') return
+  asked.add(id)
+  try { const r = await api<{ events: ThreadEvent[]; more: boolean }>('GET', `/api/threads/${id}/events?before=${2 ** 31 - 1}`); if (!logs.has(id) && auth() === 'in') logs.set(id, { ...r, ready: false }) } catch { /* opening it says what is wrong */ } finally { asked.delete(id) }
 }
 /** Loads the state and keeps the live connection for as long as the owner exists and the user is signed in. `id` is the thread to follow. */
 export function connectHub(id: () => string | null) {

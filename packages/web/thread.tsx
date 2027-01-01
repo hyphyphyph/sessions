@@ -1,7 +1,7 @@
-import { createComputed, createEffect, createMemo, createSignal, For, Index, Match, on, onCleanup, onMount, Show, Switch } from 'solid-js'
+import { createComputed, createEffect, createMemo, createSignal, For, Index, Match, on, onCleanup, onMount, Show, Switch, untrack } from 'solid-js'
 import { createStore, reconcile, unwrap } from 'solid-js/store'
 import type { Attachment, FileDiff, ThreadSummary } from '../protocol/index.ts'
-import { api, ago, local, log, now } from './api.ts'
+import { api, ago, earlier, local, log, now } from './api.ts'
 import { Md } from './markdown.tsx'
 import { Shot, type OnImage } from './shot.tsx'
 import { answerText, changed, duration, group, kind, summarize, turns, type Ask as AskItem, type Block, type Tool, type Turn } from './turns.ts'
@@ -90,23 +90,28 @@ function TurnView(p: TurnProps) {
 }
 
 const day = (n: number) => { const d = new Date(n), x = new Date(), y = new Date(Date.now() - 864e5); return d.toDateString() === x.toDateString() ? 'Today' : d.toDateString() === y.toDateString() ? 'Yesterday' : d.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' }) }
+/** Turns drawn before anything can be seen, at most, in each step after that, and at most while the reader is at the end. */
+const FIRST = 3, STEP = 3, MOST = 24
+/** Where to begin so that the screen is about full: one long answer does that alone. */
+const begin = (l: Turn[]) => { let i = l.length, text = 0; while (i > 0 && l.length - i < FIRST && text < 2500) for (const x of l[--i]!.items) if (x.k === 'text') text += x.text.length; return i }
 export const seenKey = (id: string) => 'seen:' + id
 
 /** A turn as it is shown: `who` wrote it, `head` names them again, `day` and `fresh` put a line above it. */
 type Row = Omit<Turn, 'items'> & { blocks: Block[]; files: ReturnType<typeof changed>; text: string; who: string; head: boolean; day: string; fresh: boolean; last: boolean; live: boolean }
 /** Rows in `old` that are still right are returned as they are, which lets `reconcile` skip them. */
-function view(all: Turn[], t: ThreadSummary, max: number, unread: number, opened: number, old: Row[]): Row[] {
+function view(all: Turn[], t: ThreadSummary, start: number, unread: number, opened: number, old: Row[]): Row[] {
   const had = new Map(old.map((x) => [x.id, x]))
   // Which agent wrote each turn, taken from the boundaries, so old turns keep their original label.
   const first = all.find((x) => x.boundary)?.boundary
   let who = labelText(first ? first.from : t.label), prevDay = day(Date.now()), prevWho = '', prevModel: string | null | undefined, marked = !unread || unread >= opened
-  for (const x of all.slice(0, -max)) if (x.boundary) who = labelText(x.boundary.to)
-  return all.slice(-max).map(({ items, ...x }) => {
+  // Every turn is walked, also those not drawn: what is above a turn must not change how it looks, or it would move when they appear.
+  return all.flatMap(({ items, ...x }, i) => {
     if (x.boundary) who = labelText(x.boundary.to)
     const d = day(x.at), sep = d !== prevDay ? d : ''; prevDay = d
     const fresh = !marked && x.rev > unread && x.rev <= opened; if (fresh) marked = true
     const last = x.id === all.at(-1)!.id, model = x.model ?? prevModel, head = !x.boundary && (who !== prevWho || model !== prevModel) // named again only when it changes
     if (!x.boundary && (items.length || x.plan)) { prevWho = who; prevModel = model }
+    if (i < start) return []
     const live = last && !!t.run && !x.end, o = had.get(x.id)
     if (o && o.rev === x.rev && o.who === who && o.head === head && o.day === sep && o.fresh === fresh && o.last === last && o.live === live) return o
     return { ...x, blocks: group(items), files: changed(items), text: answerText({ items }), who, head, day: sep, fresh, last, live }
@@ -115,16 +120,40 @@ function view(all: Turn[], t: ThreadSummary, max: number, unread: number, opened
 
 export function Transcript(p: { t: ThreadSummary; online: boolean; onMove: () => void; onReuse: (s: string) => void; onQuote: (s: string) => void; onDiff: () => void }) {
   const t = p.t, unread = Number(local.get(seenKey(t.id))) || 0, all = createMemo(() => turns(log(t.id).events))
-  const [away, setAway] = createSignal(false), [max, setMax] = createSignal(40), [img, setImg] = createSignal<Attachment | null>(null), [quote, setQuote] = createSignal<{ x: number; y: number; text: string } | null>(null), [askOff, setAskOff] = createSignal(false)
+  const [away, setAway] = createSignal(false), [from, setFrom] = createSignal<number | null>(null), [img, setImg] = createSignal<Attachment | null>(null), [quote, setQuote] = createSignal<{ x: number; y: number; text: string } | null>(null), [askOff, setAskOff] = createSignal(false)
   const opened = createMemo<number>((was) => was || (log(t.id).ready && log(t.id).events.at(-1)?.seq) || 0, 0) // what existed when the thread was opened
+  // Only the last turns are drawn at first. More follow before the reader gets to them, from here or from the hub.
+  const start = createMemo(() => { const l = all(), f = from(), i = f === null ? begin(l) : l.findIndex((x) => x.seq >= f); return f !== null && i < 0 ? l.length : Math.max(0, i) }), max = () => all().length - start(), older = () => start() > 0 || log(t.id).more
+  createComputed(() => { if (from() === null && log(t.id).ready) setFrom(untrack(() => all()[start()]?.seq ?? 0)) })
+  const grow = () => {
+    if (!log(t.id).ready) return
+    if (start() > 0) {
+      // The turn at the top of the view keeps its place. The height of the page would not do: turns out of sight only have an estimated one.
+      const top = box.getBoundingClientRect().top, below = (x: Element) => x.getBoundingClientRect().bottom > top, turn = stick ? undefined : [...box.querySelectorAll('.turn')].find(below), e = turn && ([...turn.children].find((x) => !x.matches('.who') && below(x)) ?? turn)
+      hold = e ? { e, y: e.getBoundingClientRect().top } : null; setFrom(all()[Math.max(0, start() - STEP)]!.seq) }
+    else if (log(t.id).more) void earlier(t.id).catch(() => {})
+  }
   // Patched in place by id, so new events change only what they touch and everything opened or typed below stays.
   const [rows, setRows] = createStore<{ list: Row[] }>({ list: [] })
-  createComputed(() => setRows('list', reconcile(view(all(), t, max(), unread, opened(), unwrap(rows).list))))
+  createComputed(() => setRows('list', reconcile(view(all(), t, start(), unread, opened(), unwrap(rows).list))))
 
-  let box!: HTMLDivElement, stick = true, hold: number | null = null
+  let box!: HTMLDivElement, stick = true, hold: { e: Element; y: number } | null = null
   const bottom = () => { box.scrollTop = box.scrollHeight }, pending = createMemo(() => !!t.run && t.waiting)
   const scan = () => { const a = box.querySelector('.approve')?.getBoundingClientRect(), r = box.getBoundingClientRect(); setAskOff(!!a && (a.top > r.bottom - 60 || a.bottom < r.top + 60)) }
-  createEffect(on([all, max, pending], () => { if (hold != null) { box.scrollTop = box.scrollHeight - hold; hold = null } else if (stick) bottom(); scan() }))
+  createEffect(on([all, start, pending], () => {
+    if (hold) {
+      // The new turns are laid out in full once, so that their real height counts and is remembered.
+      const fresh = [...box.querySelectorAll<HTMLElement>('.turn')].filter((x) => hold!.e.compareDocumentPosition(x) === Node.DOCUMENT_POSITION_PRECEDING).slice(0, STEP)
+      for (const x of fresh) x.style.contentVisibility = 'visible'
+      requestAnimationFrame(() => requestAnimationFrame(() => { for (const x of fresh) x.style.contentVisibility = '' }))
+      box.scrollTop += hold.e.getBoundingClientRect().top - hold.y; hold = null
+    }
+    else if (stick) { if (max() > MOST) setFrom(all().at(-STEP)!.seq); bottom() } // a page left open does not grow for ever
+    scan(); near()
+  }))
+  // After the page has been painted, so that each step is short.
+  let soon = 0
+  const near = () => { if (!soon && older() && box.scrollTop < 1.5 * box.clientHeight) soon = requestAnimationFrame(() => { soon = window.setTimeout(() => { soon = 0; if (box.isConnected && box.scrollTop < 1.5 * box.clientHeight) grow() }) }) }
   const seen = () => { const s = log(t.id).events.at(-1)?.seq; if (s && document.visibilityState === 'visible') local.set(seenKey(t.id), String(s)) }
   createEffect(seen)
   const select = () => {
@@ -143,9 +172,9 @@ export function Transcript(p: { t: ThreadSummary; online: boolean; onMove: () =>
     const i = dir < 0 ? at.findLastIndex((y) => y < -4) : at.findIndex((y) => y > 30)
     if (i >= 0) { stick = false; box.scrollTop += at[i]! - 14 } else if (dir > 0) { stick = true; bottom() }
   }
-  return <><div class="scroll" ref={box} onScroll={() => { const near = box.scrollHeight - box.scrollTop - box.clientHeight < 60; stick = near; setAway(!near); setQuote(null); scan() }}>
+  return <><div class="scroll" ref={box} onScroll={() => { const end = box.scrollHeight - box.scrollTop - box.clientHeight < 60; stick = end; setAway(!end); setQuote(null); scan(); near() }}>
     <div class="content" role="log" aria-label="Conversation" aria-live="off">
-      <Show when={all().length > max()}><button class="line" style={{ width: '100%' }} onClick={() => { stick = false; hold = box.scrollHeight - box.scrollTop; setMax(max() + 40) }}>Show {Math.min(40, all().length - max())} earlier turns</button></Show>
+      <Show when={older()}><button class="line" style={{ width: '100%' }} onClick={() => { stick = false; grow() }}>Show earlier turns</button></Show>
       <Show when={!all().length}><Show when={log(t.id).ready} fallback={<div class="skeleton" role="status"><span class="sr">Loading conversation</span><i /><i /><i /></div>}><p class="mut">No activity yet.</p></Show></Show>
       <For each={rows.list}>{(x) => <div><Show when={x.day}><div class="day"><span>{x.day}</span></div></Show><Show when={x.fresh}><div class="day new"><span>New since your last visit</span></div></Show>
         {x.boundary ? <Boundary b={x.boundary} /> : <TurnView t={x} online={p.online} machine={t.label.machine} onReuse={p.onReuse} onMove={p.onMove} onDiff={p.onDiff} onImage={setImg} />}</div>}</For>
