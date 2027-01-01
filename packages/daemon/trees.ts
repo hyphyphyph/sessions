@@ -1,7 +1,7 @@
 import { losesWork, type TreeInfo, type TreeList, type WorktreeDelete } from '../protocol/index.ts'
 import { existsSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { basename, join } from 'node:path'
-import { condition, count, deleteBranch, merged, read, refresh, removeTree, view, type Busy, type Repo, type Tree } from './branches.ts'
+import { condition, count, deleteBranch, elsewhere, merged, read, refresh, removeTree, view, type Busy, type Repo, type Tree } from './branches.ts'
 import { GitError, maybe } from './git.ts'
 import { each } from './projects.ts'
 import { clean } from './redact.ts'
@@ -29,7 +29,7 @@ async function repositories(places: Place[]) {
 }
 
 async function info(repo: string, project: string, r: Repo, t: Tree, late: () => boolean, busy: Busy): Promise<TreeInfo> {
-  const own = { repo, project, path: t.path, base: r.base, branch: t.branch, head: t.head, missing: !existsSync(t.path) }
+  const own = { repo, project, path: t.path, base: r.base, branch: t.branch, head: t.head, missing: !existsSync(t.path), worked: existsSync(t.path) && await worked(t.path) }
   if (t.branch && r.local.has(t.branch)) {
     const b = await view(repo, r, t.branch, late, busy), lost = r.used.get(t.branch) === t.path && b.tree ? b.tree : await condition(r, t, busy)
     return { ...own, ...lost, isBase: b.base, subject: r.local.get(t.branch)!.subject, at: r.local.get(t.branch)!.at, merged: b.local!.merged, ...b.base ? { ahead: 0, behind: 0 } : await apart(repo, r, t.head), loses: !b.base && losesWork(b, true, false) }
@@ -39,8 +39,8 @@ async function info(repo: string, project: string, r: Repo, t: Tree, late: () =>
   return { ...own, ...await condition(r, t, busy), isBase: false, subject: clean(subject ?? '').slice(0, 300), at: Number(at || 0) * 1000, merged: how, ...await apart(repo, r, t.head), loses: how === 'no' && !(await elsewhere(repo, t.head)) }
 }
 const apart = async (repo: string, r: Repo, head: string) => r.bases[0] ? count(repo, r.bases[0], head).catch(() => ({ ahead: 0, behind: 0 })) : { ahead: 0, behind: 0 }
-/** Whether a branch or tag has the commit. */
-const elsewhere = async (repo: string, head: string) => !!(await maybe(repo, ['for-each-ref', '--count=1', '--format=%(refname)', '--contains', head]))
+/** From the log Git keeps for each worktree. */
+const worked = async (path: string) => /^(commit|cherry-pick|rebase)/m.test((await maybe(path, ['reflog', 'show', '--format=%gs', 'HEAD', '--'])) ?? '')
 
 /** Every worktree of these repositories, except the folders of the repositories themselves. */
 export async function listTrees(places: Place[], fetch: boolean, busy: Busy): Promise<TreeList> {

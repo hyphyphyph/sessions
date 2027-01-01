@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { WebSocket } from 'ws'
 import { effortsOf, HOME, imageType, isImage, LIMITS, type Attachment, type ImageType, type Pending, type Checkout, type Mode, type Permission, type Profile } from '../protocol/index.ts'
-import type { DaemonEvent, EventBody, FromBrowser, HandoffPreview, Inspection, Inventory, MachineView, ProjectView, RunOutcome, ScheduleEdit, ScheduleRun, ScheduleTarget, ScheduleView, Target, TargetLabel, ThreadEvent, ThreadSummary, ToBrowser, ToHub, WorktreeDelete, WorktreeList } from '../protocol/index.ts'
+import type { BranchDelete, DaemonEvent, EventBody, FromBrowser, HandoffPreview, Inspection, Inventory, MachineView, Made, ProjectView, RunOutcome, ScheduleEdit, ScheduleRun, ScheduleTarget, ScheduleView, Target, TargetLabel, ThreadEvent, ThreadSummary, ToBrowser, ToHub, WorktreeDelete, WorktreeList } from '../protocol/index.ts'
 import type { Config } from './config.ts'
 import type { Db, Q } from './db.ts'
 import { Links, RemoteError, UncertainError } from './links.ts'
@@ -210,6 +210,10 @@ export class Service {
           await q.query('update runs set background=$2 where id=$1', [r.id, body.tasks && JSON.stringify(body.tasks)])
           const out: Out = byThread.get(t.id) ?? { owner: t.owner, events: [], state: false }; byThread.set(t.id, out); out.state = true; if (body.tasks) out.takes = true; continue
         }
+        if (body.type === 'agents') {
+          await q.query('update runs set agents=$2 where id=$1', [r.id, JSON.stringify(body.agents)])
+          const out: Out = byThread.get(t.id) ?? { owner: t.owner, events: [], state: false }; byThread.set(t.id, out); out.state = true; continue
+        }
         if (body.type === 'said') {
           const had = await this.db.one(`delete from queued where thread_id=$1 and message->>'actionId'=$2 returning message`, [t.id, body.actionId], q)
           if (had) await q.query('update segments set model=$2 where id=$1', [r.segment_id, had.message.model ?? null])
@@ -285,15 +289,17 @@ export class Service {
   async machines(user: User): Promise<MachineView[]> {
     const rows = await this.db.rows(`select m.*, exists(select 1 from machine_access a where a.user_id=$1 and a.machine_id=m.id) as granted from machines m
       where ($2 and m.revoked_at is null) or exists(select 1 from machine_access a where a.user_id=$1 and a.machine_id=m.id) order by m.name`, [user.id, user.isAdmin])
+    // Which session made something is shown only to its owner.
+    const made = [...new Set(rows.flatMap((m) => m.granted ? (m.inventory as Inventory | null)?.made?.map((x) => x.thread) ?? [] : []))], own = new Set(made.length ? (await this.db.rows('select id from threads where owner=$1 and id::text=any($2)', [user.id, made])).map((x) => x.id) : [])
     return rows.map((m) => ({
       id: m.id, name: m.name, online: this.links.online(m.id), revoked: !!m.revoked_at, lastSeen: m.last_seen, fingerprint: m.fingerprint, granted: m.granted, update: this.updateOf(this.links.online(m.id), m.inventory),
-      inventory: m.granted ? m.inventory : m.inventory && { ...m.inventory, checkouts: [], profiles: m.inventory.profiles.map(({ limits: _, ...p }: Profile) => p) },
+      inventory: m.granted ? m.inventory?.made ? { ...m.inventory, made: m.inventory.made.filter((x: Made) => own.has(x.thread)) } : m.inventory : m.inventory && { ...m.inventory, checkouts: [], profiles: m.inventory.profiles.map(({ limits: _, ...p }: Profile) => p) },
     }))
   }
   async threads(user: string, search = '', id?: string): Promise<ThreadSummary[]> {
     const rows = await this.db.rows(`select t.*, p.name as project, s.machine_id, s.checkout_id, s.profile_id, s.profile_label, s.adapter, s.simulated, s.model, s.permission, s.path, s.branch, s.worktree, s.pending_context is not null as ctx, m.name as machine,
         (select json_agg(json_build_object('id',qd.message->'actionId','text',qd.message->'text','attachments',qd.message->'files','paused',qd.paused,'given',coalesce(qd.given=r.id,false)) order by qd.id) from queued qd where qd.thread_id=t.id) as pending,
-        r.id as run_id, r.status as run_status, r.resume, r.started_at, r.background, exists(select 1 from approvals a where a.thread_id=t.id and a.status='pending' and a.expires_at>now()) as waiting, exists(select 1 from schedule_runs sr where sr.thread_id=t.id) as scheduled, me.parent_id, me.clean,
+        r.id as run_id, r.status as run_status, r.resume, r.started_at, r.background, r.agents, exists(select 1 from approvals a where a.thread_id=t.id and a.status='pending' and a.expires_at>now()) as waiting, exists(select 1 from schedule_runs sr where sr.thread_id=t.id) as scheduled, me.parent_id, me.clean,
         (select json_agg(json_build_object('id',x.id,'name',x.name,'threadId',x.thread_id,'status',x.status,'note',x.note,'told',x.told) order by x.position) from subs x where x.parent_id=t.id) as subs
       from threads t left join projects p on p.id=t.parent join segments s on s.id=t.segment_id join machines m on m.id=s.machine_id
       left join subs me on me.thread_id=t.id
@@ -306,7 +312,7 @@ export class Service {
         id: t.id, title: t.title, project: t.project, projectId: t.parent, pinned: t.pinned, archived: t.archived, updatedAt: t.updated_at, path: t.path, branch: t.branch, worktree: t.worktree, permission: t.permission,
         target: { machineId: t.machine_id, checkoutId: t.checkout_id, profileId: t.profile_id, model: t.model },
         label: { machine: t.machine, adapter: t.adapter, profile: t.profile_label, model: t.model, simulated: t.simulated },
-        run: active ? { id: t.run_id, status: t.run_status, startedAt: t.started_at, background: t.background } : null, waiting: active && t.waiting, lastStatus: t.run_status, contextPending: t.ctx, seq: t.seq, resumes: t.resume ?? false, scheduled: t.scheduled, parentId: t.parent_id, subs: t.subs ?? [], tidied: !!t.clean,
+        run: active ? { id: t.run_id, status: t.run_status, startedAt: t.started_at, background: t.background, agents: t.agents ?? [] } : null, waiting: active && t.waiting, lastStatus: t.run_status, contextPending: t.ctx, seq: t.seq, resumes: t.resume ?? false, scheduled: t.scheduled, parentId: t.parent_id, subs: t.subs ?? [], tidied: !!t.clean,
         pending: (t.pending ?? []).map((x: Pending) => ({ ...x, given: active && x.given })),
       }
     })
@@ -370,9 +376,10 @@ export class Service {
     await this.repo(user, id) // access can be removed while the machine is answering
     return r
   }
-  async deleteBranch(user: User, id: string, b: { name: string; local: string | null; remote: string | null; force: boolean }) {
+  async deleteBranch(user: User, id: string, b: BranchDelete) {
     const p = await this.repo(user, id), r = await this.remote(this.links.call(p.machineId, 'branches.delete', { checkoutId: p.checkoutId, ...b }, 120_000))
     await this.audit(user.id, 'branch.deleted', id, { ...b, error: r.error })
+    if (b.local && b.worktree) { const inv = (await this.db.one('select inventory from machines where id=$1', [p.machineId]))?.inventory as Inventory | null; if (!inv?.checkouts.some((c) => c.path === b.worktree!.path)) await this.retire(user, p.machineId, b.worktree.path) }
     return r
   }
 
@@ -390,14 +397,36 @@ export class Service {
     await this.withTrees(user, id); const r = await this.remote(this.links.call(id, 'worktrees.list', { fetch }, 180_000))
     await this.withTrees(user, id) // access can be removed while the machine is answering
     const paths = r.trees.map((t) => t.path), fixed = await this.startsIn(id, paths)
+    const made = ((await this.db.one('select inventory from machines where id=$1', [id]))?.inventory as Inventory | null)?.made?.filter((m) => m.path) ?? []
+    const makers = made.length ? await this.db.rows(`select t.id, t.title, t.archived, (${VISIBLE}) as mine from threads t join segments s on s.id=t.segment_id where t.id::text=any($2)`, [user.id, made.map((m) => m.thread)]) : []
     const rows = await this.db.rows(`select t.id, t.title, t.archived, s.path, (${VISIBLE}) as mine from threads t join segments s on s.id=t.segment_id where s.machine_id=$2 and s.path=any($3) order by t.updated_at desc`, [user.id, id, paths]), at = Map.groupBy(rows, (x) => x.path as string)
-    return { ...r, trees: r.trees.map((t) => { const l = at.get(t.path) ?? []; return { ...t, why: t.why ?? (fixed.has(t.path) ? FIXED : null), sessions: l.filter((x) => x.mine).map((x) => ({ id: x.id, title: x.title, archived: x.archived })), others: l.filter((x) => !x.mine && !x.archived).length } }) }
+    return { ...r, trees: r.trees.map((t) => { const l = at.get(t.path) ?? [], by = made.filter((m) => m.path === t.path).flatMap((m) => makers.filter((x) => x.id === m.thread && !l.some((y) => y.id === x.id)).map((x) => ({ ...x, made: true }))); l.push(...by); return { ...t, why: t.why ?? (fixed.has(t.path) ? FIXED : null), sessions: l.filter((x) => x.mine).map((x) => ({ id: x.id, title: x.title, archived: x.archived, made: x.made })), others: l.filter((x) => !x.mine && !x.archived).length } }) }
   }
   async deleteWorktree(user: User, id: string, b: WorktreeDelete) {
     await this.withTrees(user, id); if ((await this.startsIn(id, [b.path])).size) return fail(409, `This worktree cannot be deleted: ${FIXED}.`)
     const r = await this.remote(this.links.call(id, 'worktrees.delete', b, 120_000))
     await this.audit(user.id, 'worktree.deleted', id, { ...b, error: r.error })
+    await this.retire(user, id, b.path)
     return r
+  }
+  async renameWorktree(user: User, id: string, path: string, name: string) {
+    await this.withTrees(user, id); await this.remote(this.links.call(id, 'worktrees.rename', { path, name }))
+    await this.audit(user.id, 'worktree.renamed', id, { path, name })
+  }
+  /** Archives the user's sessions that worked in a deleted worktree. */
+  private async retire(user: User, machineId: string, path: string) {
+    await this.db.rows('update threads t set archived=true from segments s where s.id=t.segment_id and t.owner=$1 and s.machine_id=$2 and s.path=$3', [user.id, machineId, path]); this.poke(user.id)
+  }
+  /** A session whose worktree was deleted gets it back: from its branch if that was kept, or else from what the project folder has now. */
+  private async revive(user: string, threadId: string) {
+    const s = await this.db.one('select s.*, t.title, t.parent, m.inventory from threads t join segments s on s.id=t.segment_id join machines m on m.id=s.machine_id join machine_access a on a.machine_id=m.id and a.user_id=$2 where t.id=$1 and s.worktree and m.revoked_at is null', [threadId, user])
+    const inv = s?.inventory as Inventory | null; if (!s || !inv?.worktrees || inv.checkouts.some((c) => c.id === s.checkout_id) || !this.links.online(s.machine_id)) return
+    const p = (await this.projects(user)).find((p) => p.id === s.parent), c = p && inv.checkouts.find((c) => p.machineId === s.machine_id ? c.id === p.checkoutId : !c.worktree && c.projectId === p.key)
+    if (!c) return // said when the message is sent
+    const l = await this.remote(this.links.call(s.machine_id, 'worktree.look', { checkoutId: c.id }, 90_000)); if (l.why) return fail(409, l.why)
+    await this.remote(this.links.call(s.machine_id, 'worktree.create', { id: s.checkout_id, checkoutId: c.id, name: s.title.slice(0, 200), again: true, from: l.branches.includes(s.branch) ? s.branch : null, setup: setupFor(p) }, 330_000))
+    const now = ((await this.db.one('select inventory from machines where id=$1', [s.machine_id]))!.inventory as Inventory).checkouts.find((c) => c.id === s.checkout_id)
+    await this.db.rows('update segments set branch=$2, path=coalesce($3,path) where id=$1', [s.id, now?.branch ?? null, now?.path ?? null])
   }
 
   // ---------- schedules ----------
@@ -510,7 +539,7 @@ export class Service {
     return s.id as string
   }
 
-  async create(user: { id: string }, target: Target, msg: Draft, permission: Permission | null = null, projectId?: string | null, name?: string, /** Works in a new worktree of the folder, from a branch or from what the folder is at. */ tree?: { from: string | null } | null, /** The sub-session that this becomes. */ sub?: string) {
+  async create(user: { id: string }, target: Target, msg: Draft, permission: Permission | null = null, projectId?: string | null, name?: string, /** Works in a new worktree of the folder, from a branch or from what the folder is at. */ tree?: { from: string | null; /** What to call it. */ name?: string } | null, /** The sub-session that this becomes. */ sub?: string) {
     const again = await this.db.one('select thread_id from runs where owner=$1 and client_action_id=$2', [user.id, msg.actionId])
     if (again) return again.thread_id as string
     const base = await this.resolveTarget(user.id, target, true, undefined, msg.effort)
@@ -518,7 +547,7 @@ export class Service {
     if (projectId) await this.project(user.id, projectId)
     const first = msg.text.trim() ? null : await this.db.one('select name, mime from attachments where id=$1 and owner=$2', [msg.attachments[0] ?? null, user.id])
     const line = first && !isImage(first) ? first.name as string : msg.text.trim().split('\n')[0]!, title = name ?? ((line.length > 80 ? line.slice(0, 79).trimEnd() + '…' : line) || 'Image')
-    const made = tree ? await this.addWorktree(user.id, base, target, msg.actionId, title, tree.from, projectId) : null
+    const made = tree ? await this.addWorktree(user.id, base, target, msg.actionId, title, tree, projectId) : null
     const run = await this.guard(async () => { const r = made ? await this.resolveTarget(user.id, { ...target, checkoutId: made }, true, undefined, msg.effort) : base; return this.db.tx(async (q) => {
       const t = (await this.db.one('insert into threads(owner,title,parent) values ($1,$2,$3) returning id', [user.id, title, target.checkoutId === HOME ? null : projectId ?? await this.projectFor(q, user.id, base.m.id, base.c, target)], q))!
       if (sub && !(await this.db.one(`update subs set thread_id=$2, status='running', note=null where id=$1 and status='queued' returning id`, [sub, t.id], q))) return fail(409, 'This was stopped before it started.')
@@ -536,11 +565,11 @@ export class Service {
     return run.threadId
   }
   /** The id comes from the message, so sending it again after a lost answer finds the worktree that was made. */
-  private async addWorktree(user: string, base: Awaited<ReturnType<Service['resolveTarget']>>, target: Target, actionId: string, name: string, from: string | null, projectId?: string | null) {
+  private async addWorktree(user: string, base: Awaited<ReturnType<Service['resolveTarget']>>, target: Target, actionId: string, name: string, tree: { from: string | null; name?: string }, projectId?: string | null) {
     if (base.c.id === HOME) return fail(400, 'Only projects can have worktrees.')
     if (!(base.m.inventory as Inventory).worktrees) return fail(409, `Update the daemon on ${base.m.name} to start in a new worktree.`)
     const mine = await this.projects(user), p = mine.find((p) => projectId ? p.id === projectId : p.machineId === target.machineId && p.checkoutId === target.checkoutId) ?? mine.find((p) => p.key === base.c.projectId)
-    return (await this.remote(this.links.call(base.m.id, 'worktree.create', { id: 'wt-' + sha(`${user} ${actionId}`).slice(0, 32), checkoutId: base.c.id, name: name.slice(0, 200), from, setup: setupFor(p) }, 330_000))).checkoutId
+    return (await this.remote(this.links.call(base.m.id, 'worktree.create', { id: 'wt-' + sha(`${user} ${actionId}`).slice(0, 32), checkoutId: base.c.id, name: name.slice(0, 200), label: tree.name, from: tree.from, setup: setupFor(p) }, 330_000))).checkoutId
   }
   async setupOf(user: string, project: string | null) { return setupFor((await this.projects(user)).find((p) => p.id === project)) }
   async lookWorktree(user: User, machineId: string, checkoutId: string) {
@@ -554,7 +583,7 @@ export class Service {
   async message(user: { id: string }, threadId: string, msg: Draft, queued = false) {
     await this.thread(user.id, threadId)
     if (await this.db.one('select 1 from runs where owner=$1 and client_action_id=$2', [user.id, msg.actionId])) return
-    await this.subs.restore(user.id, threadId)
+    await this.subs.restore(user.id, threadId); await this.revive(user.id, threadId)
     const s = (await this.db.one('select s.* from threads t join segments s on s.id=t.segment_id where t.id=$1', [threadId]))!
     await this.resolveTarget(user.id, { machineId: s.machine_id, checkoutId: s.checkout_id, profileId: s.profile_id, model: msg.model }, true, undefined, msg.effort)
     const run = await this.guard(() => this.db.tx(async (q) => {
@@ -765,11 +794,14 @@ export class Service {
   async remote<T>(p: Promise<T>): Promise<T> {
     try { return await p } catch (e: any) { if (e instanceof RemoteError || e instanceof UncertainError) return fail(502, e.message); throw e }
   }
-  async diff(user: User, threadId: string) {
+  async diff(user: User, threadId: string, tree?: string) {
     await this.thread(user.id, threadId)
     const s = (await this.db.one('select s.* from threads t join segments s on s.id=t.segment_id where t.id=$1', [threadId]))!
     if (await this.db.one('select 1 from subs where thread_id=$1 and clean', [threadId])) return fail(409, 'Its worktree was deleted, because nothing in it was left to merge. The changes are in the session that started this one.')
-    const d = await this.remote(this.links.call(s.machine_id, 'checkout.diff', { checkoutId: s.checkout_id }))
+    const inv = (await this.db.one('select inventory from machines where id=$1', [s.machine_id]))?.inventory as Inventory | null
+    if (s.worktree && !tree && inv && !inv.checkouts.some((c) => c.id === s.checkout_id)) return fail(409, 'The worktree of this session was deleted. Your next message makes a new one.')
+    if (tree && !inv?.made?.some((m) => m.thread === threadId && m.path === tree)) return fail(404, 'This worktree does not exist any more.')
+    const d = await this.remote(this.links.call(s.machine_id, 'checkout.diff', { checkoutId: s.checkout_id, tree }))
     await this.thread(user.id, threadId) // access can be removed while the machine is answering
     return d
   }

@@ -1,12 +1,13 @@
 import { losesWork, type BranchCopy, type BranchList, type BranchView } from '../protocol/index.ts'
-import { existsSync, realpathSync, renameSync } from 'node:fs'
-import { rm } from 'node:fs/promises'
-import { sep } from 'node:path'
+import { existsSync, readdirSync, realpathSync, renameSync, rmdirSync } from 'node:fs'
+import { chmod, readdir, rm } from 'node:fs/promises'
+import { dirname, join, sep } from 'node:path'
+import { DATA_DIR } from './config.ts'
 import { git, GitError, maybe, run, text } from './git.ts'
 import { each } from './projects.ts'
 import { clean } from './redact.ts'
 
-const MAX = 300, NET = 30_000, CLEAR = 45_000, PATIENCE = 20_000
+const MAX = 300, NET = 30_000, CLEAR = 10_000, COMPARE = 10_000, PATIENCE = 20_000
 type Ref = { sha: string; at: number; author: string; subject: string }
 /** `bases` are the commits a branch may be merged into: the default branch on the remote, then here. */
 export type Repo = { remote: string | null; base: string | null; bases: string[]; local: Map<string, Ref>; there: Map<string, Ref>; used: Map<string, string>; trees: Tree[] }
@@ -44,29 +45,56 @@ export async function condition(r: Repo, t: Tree, busy: Busy): Promise<{ changed
   const s = await run(t.path, ['status', '--porcelain', '-z', '--no-renames', '--untracked-files=normal', '--ignore-submodules=none']).catch(() => null)
   return s && !s.code ? { changed: s.out.toString().split('\0').filter(Boolean).length, why: null } : { changed: 0, why: 'its worktree could not be checked for changes' }
 }
+/** Also what is in folders without write permission, which some package caches have. */
+async function wipe(path: string) {
+  const open = async (dir: string): Promise<void> => { await chmod(dir, 0o700); for (const e of await readdir(dir, { withFileTypes: true })) if (e.isDirectory()) await open(join(dir, e.name)) }
+  try { await rm(path, { recursive: true, force: true, maxRetries: 2 }) } catch (e: any) { if (!['EACCES', 'EPERM'].includes(e.code)) throw e; await open(path); await rm(path, { recursive: true, force: true, maxRetries: 2 }) }
+  // The folder made for it, unless something is left in it. Others are not ours to delete.
+  if (dirname(dirname(path)) === real(join(DATA_DIR, 'worktrees'))) try { rmdirSync(dirname(path)) } catch { /* not empty */ }
+}
+const ASIDE = /\.deleted-[0-9a-z]+$/
+/** Finishes deleting what was moved aside when the daemon was stopped. `used` are the worktrees there are. */
+export async function sweep(used: string[]) {
+  const root = real(join(DATA_DIR, 'worktrees')); if (!existsSync(root)) return
+  for (const d of readdirSync(root, { withFileTypes: true })) if (d.isDirectory()) for (const e of readdirSync(join(root, d.name), { withFileTypes: true })) {
+    const path = join(root, d.name, e.name); if (e.isDirectory() && ASIDE.test(e.name) && !used.includes(path)) await wipe(path).catch((e) => console.error(`${path} could not be deleted:`, e.message))
+  }
+}
 /** Moved aside first, so that it is gone at once or not at all. Returns what could not be deleted. */
 export async function removeTree(cwd: string, path: string): Promise<string | null> {
   const aside = `${path}.deleted-${Date.now().toString(36)}`, there = existsSync(path)
   if (there) renameSync(path, aside)
   try { await git(cwd, ['worktree', 'remove', '--force', '--', path]) } catch (e) { if (there) renameSync(aside, path); throw e }
   if (!there) return null
-  const gone = rm(aside, { recursive: true, force: true, maxRetries: 2 }).then(() => null, (e) => `The worktree is removed, but some of its files could not be deleted from ${aside}: ${e.code ?? e.message}`)
+  const gone = wipe(aside).then(() => null, (e) => `The worktree is removed, but some of its files could not be deleted from ${aside}: ${e.code ?? e.message}`)
   // A very large one goes on being deleted after the answer.
   let t: NodeJS.Timeout; return Promise.race([gone, new Promise<null>((ok) => { t = setTimeout(() => ok(null), CLEAR) })]).finally(() => clearTimeout(t))
 }
 export const count = async (cwd: string, a: string, b: string) => { const [x, y] = (await text(cwd, ['rev-list', '--left-right', '--count', `${a}...${b}`])).split(/\s+/).map(Number); return { behind: x!, ahead: y! } }
-/** "content": squashed or rebased, so the commits differ, but merging the branch again would change nothing. */
+/** Whether a commit of `base` made the same changes as all of `sha` together, or each commit of `sha` has its equal there. Also true when those lines were changed again since. */
+async function landed(cwd: string, base: string, sha: string) {
+  const from = await maybe(cwd, ['merge-base', base, sha]), tree = await maybe(cwd, ['rev-parse', sha + '^{tree}']); if (!from || !tree) return false
+  const same = async (c: string) => { const r = await run(cwd, ['cherry', base, c], undefined, undefined, COMPARE), l = r.out.toString().split('\n').filter(Boolean); return !r.code && l.length > 0 && l.every((x) => x.startsWith('- ')) }
+  // What a squash would look like. Always the same bytes, so looking again adds nothing to the repository.
+  const who = 'JibJarb <sessions@localhost> 0 +0000', squash = (await git(cwd, ['hash-object', '-t', 'commit', '-w', '--stdin'], Buffer.from(`tree ${tree}\nparent ${from}\nauthor ${who}\ncommitter ${who}\n\nsquash\n`))).toString().trim()
+  // A merge can hold changes of its own, which comparing commits leaves out.
+  return await same(squash) || await maybe(cwd, ['rev-list', '--count', '--merges', `${from}..${sha}`]) === '0' && await same(sha)
+}
+/** "content": squashed or rebased, so the commits differ, but the changes are there. */
 export async function merged(cwd: string, bases: string[], sha: string, late = () => false): Promise<BranchCopy['merged']> {
   for (const b of bases) if ((await run(cwd, ['merge-base', '--is-ancestor', sha, b])).code === 0) return 'yes'
   for (const b of bases) { if (late()) break; const r = await run(cwd, ['merge-tree', '--write-tree', b, sha]); if (r.code === 0 && r.out.toString().trim() === await maybe(cwd, ['rev-parse', b + '^{tree}'])) return 'content' } // older versions of Git fail here, and the branch counts as not merged
+  for (const b of bases) { if (late()) break; if (await landed(cwd, b, sha).catch(() => false)) return 'content' }
   return 'no'
 }
+/** Whether a branch other than this one, or a tag, has the commit. */
+export const elsewhere = async (cwd: string, sha: string, but?: string) => ((await maybe(cwd, ['for-each-ref', '--count=2', '--format=%(refname)', '--contains', sha, 'refs/heads/', 'refs/tags/'])) ?? '').split('\n').some((r) => r && r !== `refs/heads/${but}`)
 export async function view(cwd: string, r: Repo, name: string, late?: () => boolean, busy: Busy = () => false): Promise<BranchView> {
   const l = r.local.get(name), t = r.there.get(name), top = l && t ? (l.at >= t.at ? l : t) : (l ?? t)!, isBase = name === r.base
   const copy = async (x?: Ref): Promise<BranchCopy | null> => x ? { sha: x.sha, merged: isBase ? 'yes' : await merged(cwd, r.bases, x.sha, late) } : null
   const [local, same] = [await copy(l), l && t && l.sha === t.sha], there = same ? local : await copy(t)
   const apart = l && t && !same ? await count(cwd, t.sha, l.sha) : { ahead: 0, behind: 0 }, off = r.bases[0] && !isBase ? await count(cwd, r.bases[0], top.sha) : { ahead: 0, behind: 0 }
-  return { name, base: isBase, local, remote: there, at: top.at, author: top.author, subject: top.subject, ...off, unpushed: apart.ahead, unpulled: apart.behind, usedIn: r.used.get(name) ?? null, tree: await worktree(cwd, r, name, busy) }
+  return { name, base: isBase, local, remote: there, at: top.at, author: top.author, subject: top.subject, ...off, unpushed: apart.ahead, unpulled: apart.behind, usedIn: r.used.get(name) ?? null, tree: await worktree(cwd, r, name, busy), kept: local?.merged === 'no' && await elsewhere(cwd, local.sha, name) }
 }
 
 const fetching = new Map<string, Promise<string | null>>()

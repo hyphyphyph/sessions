@@ -5,8 +5,9 @@ import { HOME, Rpc, type Checkout, type Inventory, type RpcName, type RpcParams,
 import { DATA_DIR, loadConfig, saveConfig, VERSION, type Config, type LocalProject } from './config.ts'
 import { Store } from './store.ts'
 import { clean } from './redact.ts'
-import { deleteBranch, listBranches } from './branches.ts'
+import { deleteBranch, listBranches, removeTree } from './branches.ts'
 import * as git from './git.ts'
+import { choose, friendly } from './names.ts'
 import { merge, tidy } from './subs.ts'
 import { Terminals, terminalSupport } from './terminals.ts'
 import { deleteTree, listTrees } from './trees.ts'
@@ -15,13 +16,15 @@ import { activeAt, create, createFolder, discover, each, homeFolder, list, proje
 import { adapterFor, usable } from './adapters/index.ts'
 import type { Checked } from './adapters/types.ts'
 import { Turns } from './turns.ts'
+import { Watch } from './watch.ts'
 
 const MAX_CHECKOUTS = 500 // the protocol's limit
 export class Runner {
   store = new Store()
   health = new Map<string, Checked>()
   onEvent = () => {}
-  turns = new Turns(this.store, () => this.onEvent(), () => this.onInventory())
+  turns = new Turns(this.store, () => this.onEvent(), () => { void this.watch.check().then(() => this.onInventory()) })
+  watch = new Watch(this.store, { places: () => this.checkouts().map((c) => c.path), changed: () => this.onInventory(), ours: (x) => x.kind === 'tree' ? x.name.startsWith(this.root() + '/') : x.name.startsWith('sessions/') && this.store.folder(x.name.slice(9)) })
   /** Requests being answered, so a restart does not cut one short. */
   calls = 0
   closing = false
@@ -65,10 +68,10 @@ export class Runner {
   /** One at a time, so an older answer never arrives after a newer one. */
   inventory(): Promise<Inventory> { const next = this.last.then(() => this.read()); this.last = next.catch(() => {}); return next }
   private async read(): Promise<Inventory> {
-    const checkouts = await each(this.checkouts().filter((c) => existsSync(c.path)).slice(0, MAX_CHECKOUTS), async (c): Promise<Checkout> => ({ id: c.id, projectId: c.projectId, project: c.label, path: c.path, branch: await git.branch(c.path), worktree: c.worktree, activeAt: activeAt(c.path) }))
+    const checkouts = await each(this.checkouts().filter((c) => existsSync(c.path)).slice(0, MAX_CHECKOUTS), async (c): Promise<Checkout> => ({ id: c.id, projectId: c.projectId, project: c.label, path: c.path, branch: await git.branch(c.path), worktree: c.worktree, name: c.worktree ? this.store.named(c.id)?.name : undefined, activeAt: activeAt(c.path) }))
     return {
       folder: projectsFolder(this.cfg.folder) ?? undefined, home: homeFolder(),
-      hostname: hostname(), osUser: userInfo().username, daemonVersion: VERSION, branches: true, worktrees: true, trees: true, subs: true, files: true, carry: true, terminal: homeFolder() ? terminalSupport() : undefined, ...this.self(), checkouts,
+      hostname: hostname(), osUser: userInfo().username, daemonVersion: VERSION, branches: true, worktrees: true, trees: true, named: true, made: this.watch.made(), subs: true, files: true, carry: true, terminal: homeFolder() ? terminalSupport() : undefined, ...this.self(), checkouts,
       profiles: this.cfg.profiles.filter(usable).map((p) => ({ id: p.id, label: p.label, adapter: p.adapter, simulated: p.simulated, permission: p.permission === 'acceptEdits' ? 'edits' as const : 'ask' as const, ...(this.health.get(p.id) ?? { status: 'checking' as const, models: [], efforts: [] }) })),
     }
   }
@@ -101,7 +104,9 @@ export class Runner {
       if (!profile) throw new Error('That login is not configured on this machine.')
       const c = this.checkout(p.checkoutId)
       if (c.id !== HOME && this.store.paths().includes(c.path)) throw new Error('Another turn is still using this checkout.')
+      if (c.id !== HOME) await this.watch.before(c.path)
       if (!(await this.turns.start(p, profile, c))) throw new Error('This turn is stale and was not started.')
+      if (c.id !== HOME) this.watch.started(p.runId, p.threadId, c.path)
       if (c.worktree) this.store.db.prepare('update worktrees set used=1 where id=?').run(c.id)
       return { accepted: true }
     },
@@ -112,7 +117,7 @@ export class Runner {
     'approval.resolve': (p) => this.turns.order('approval.resolve', p),
     // The home directory is not treated as a repository, even if it is one: listing and comparing all of it would take very long.
     'files.search': async (p) => ({ files: p.checkoutId === HOME ? [] : await git.searchFiles(this.checkout(p.checkoutId).path, p.query) }),
-    'checkout.diff': (p) => p.checkoutId === HOME ? { files: [], truncated: false, branch: null, head: null } : git.checkoutDiff(this.checkout(p.checkoutId).path),
+    'checkout.diff': (p) => p.checkoutId === HOME ? { files: [], truncated: false, branch: null, head: null } : git.checkoutDiff(p.tree ? this.madeTree(p.tree) : this.checkout(p.checkoutId).path),
     'handoff.inspect': (p) => { if (p.checkoutId === HOME) return { projectId: HOME, head: null, branch: null, files: [], untracked: [], blockers: [], patchBytes: 0, digest: HOME }; const c = this.checkout(p.checkoutId); return git.inspect(c.path, c.projectId) },
     'handoff.check': async (p) => { const r = await this.project(p.projectId); return r ? { blockers: await git.checkBase(this.checkout(r.id).path, p.base), checkoutId: r.id } : { blockers: [`This project was not found on the destination. Clone it there${this.cfg.folder ? ` into ${this.cfg.folder}` : ', in the home directory'}.`], checkoutId: null } },
     'handoff.export': (p) => { const c = this.checkout(p.checkoutId); if (this.store.paths().includes(c.path)) throw new Error('The source checkout is still in use.'); return git.exportBundle(c.path, c.projectId, p.digest, p.untracked) },
@@ -121,7 +126,7 @@ export class Runner {
       if (had) return { checkoutId: had.id }
       const r = await this.project(bundle.projectId)
       if (!r) throw new Error('This project was not found on the destination.')
-      const repo = this.checkout(r.id).path, path = join(realpathSync(DATA_DIR), 'worktrees', handoffId.slice(0, 13), git.projectName(repo)), branch = `sessions/${handoffId.slice(0, 13)}`
+      const repo = this.checkout(r.id).path, name = await this.place(handoffId, repo), path = join(this.root(), name, git.projectName(repo)), branch = `sessions/${name}`
       const digest = await git.prepareWorktree(repo, path, branch, bundle)
       this.store.db.prepare('insert into worktrees(id,project,projectId,label,path,repo,branch,digest) values (?,?,?,?,?,?,?,?)').run(handoffId, r.id, r.projectId, r.label, path, repo, branch, digest)
       this.onInventory(await this.inventory())
@@ -145,7 +150,11 @@ export class Runner {
       if (!tree) return deleteBranch(cwd, p, this.busy)
       return this.remove(tree, () => deleteBranch(cwd, p, this.busy))
     },
-    'worktrees.list': (p) => listTrees(this.places(), p.fetch, this.busy),
+    'worktrees.list': async (p) => { const l = await listTrees(this.places(), p.fetch, this.busy), ids = new Map(this.store.worktrees().map((w) => [w.path, w.id])); return { ...l, trees: l.trees.map((t) => { const id = ids.get(t.path); return { ...t, name: id && this.store.named(id)?.name } }) } },
+    'worktrees.rename': async (p) => {
+      const w = this.store.worktrees().find((w) => w.path === p.path); if (!w) throw new Error('This worktree was not made by JibJarb, or it was deleted.')
+      this.store.rename(w.id, p.name); this.onInventory(await this.inventory()); return { ok: true }
+    },
     'worktrees.delete': (p) => this.remove(p.path, () => deleteTree(this.places(), p, this.busy)),
     'sub.merge': (p) => this.hold([p.child, p.into], (child, into) => merge(child, p.merge ? into : null, into, p.name)),
     'sub.tidy': (p) => this.hold([p.child, p.into], async (child, into) => {
@@ -194,14 +203,25 @@ export class Runner {
   }
   /** Every folder that may belong to a repository with worktrees. */
   private places() { return [...this.checkouts().filter((c) => !c.worktree), ...this.store.worktrees().map((w) => ({ path: w.repo, label: w.label }))] }
-  private busy = (path: string) => this.store.paths().some((p) => p === path || p.startsWith(path + '/'))
+  private busy = (path: string) => this.store.paths().some((p) => p === path || p.startsWith(path + '/')) || this.store.made().some((m) => m.kind === 'tree' && m.name === path && this.store.running().some((r) => r.thread === m.thread))
+  /** Only a worktree that a session made, never just any folder. */
+  private madeTree(path: string) { if (!this.store.made().some((m) => m.kind === 'tree' && m.name === path && m.thread) || !existsSync(path) || realpathSync(path) !== path) throw new Error('This worktree does not exist any more.'); return path }
+  private root() { return join(realpathSync(DATA_DIR), 'worktrees') }
+  /** The folder and branch name of a worktree: the one it had, the one the user wants, or a friendly one. */
+  private async place(id: string, repo: string, wanted?: string) {
+    return this.store.named(id)?.folder ?? choose(this.root(), wanted, async (n) => !!(await git.maybe(repo, ['rev-parse', '--verify', '-q', `refs/heads/sessions/${n}`])), (folder, name) => this.store.take(id, folder, name))
+  }
   private adding: Promise<unknown> = Promise.resolve()
   /** One at a time, so that asking twice for the same one makes it once. */
   private addWorktree(p: RpcParams<'worktree.create'>): Promise<{ checkoutId: string }> {
     const next = this.adding.then(async () => {
-      if (this.store.worktrees().some((w) => w.id === p.id)) return { checkoutId: p.id }
-      const c = this.checkout(p.checkoutId), from = this.store.worktrees().find((w) => w.id === c.id), repo = from?.repo ?? c.path, key = p.id.replace(/[^A-Za-z0-9]/g, '').slice(-12)
-      const path = join(realpathSync(DATA_DIR), 'worktrees', key, git.projectName(repo)), branch = await worktrees.add(repo, c.path, path, p.name, key.slice(-5).toLowerCase(), p.from)
+      const had = this.store.worktrees().find((w) => w.id === p.id)
+      if (had && existsSync(had.path)) return { checkoutId: p.id }
+      if (had) { await removeTree(had.repo, had.path).catch(() => {}); this.store.db.prepare('delete from worktrees where id=?').run(had.id) } // deleted by hand
+      const c = this.checkout(p.checkoutId), from = this.store.worktrees().find((w) => w.id === c.id), repo = from?.repo ?? c.path, old = p.id.startsWith('wt-') ? p.id.slice(-12) : p.id.slice(0, 13)
+      // One that was deleted comes back at the same path, where the agent finds its conversation.
+      if (p.again && !this.store.named(p.id)) this.store.take(p.id, old, friendly()) // deleted before they had names
+      const name = await this.place(p.id, repo, p.label), path = join(this.root(), name, git.projectName(repo)), branch = await worktrees.add(repo, c.path, path, name, p.from, p.again)
       try { this.store.db.prepare('insert into worktrees(id,project,projectId,label,path,repo,branch,digest,setup) values (?,?,?,?,?,?,?,?,?)').run(p.id, from?.project ?? c.id, c.projectId, c.label, path, repo, branch, '', p.setup.command.trim() || p.setup.copy.length ? JSON.stringify({ ...p.setup, from: c.path }) : null) } catch (e) { await git.removeWorktree(repo, path, branch); throw e }
       this.onInventory(await this.inventory())
       return { checkoutId: p.id }

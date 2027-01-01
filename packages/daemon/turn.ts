@@ -13,6 +13,7 @@ import { serveTools } from './tools.ts'
 import * as worktrees from './worktrees.ts'
 import { closeFiles, filesOf, keepFiles, openFiles } from './files.ts'
 import { ImageRefs, readImage, sniff } from './images.ts'
+import { hint } from './watch.ts'
 import { adapterFor } from './adapters/index.ts'
 import type { Answer, Approval, Running } from './adapters/types.ts'
 import { lines, socketAt, tell, type FromTurn, type Hub, type Orders, type Spec, type ToTurn } from './wire.ts'
@@ -86,7 +87,7 @@ class Turn {
   // ---------- the work ----------
   private wrap(body: DaemonBody) { return { id: randomUUID(), runId: this.runId, threadId: this.row.thread, generation: this.row.generation, at: Date.now(), body } }
   private news = false
-  private emit(body: DaemonBody) { this.store.put(this.wrap(body)); if (!this.news) { this.news = true; setImmediate(() => { this.news = false; this.tell({ t: 'new' }) }) } }
+  private emit(body: DaemonBody) { const h = body.type === 'tool_started' ? hint(body.summary) : body.type === 'tool_finished' && /worktree(Path|Branch)/.test(body.output ?? '') ? body.output!.slice(-4000) : body.type === 'agents' ? body.agents.map((a) => `agent-${a.id} agent-${a.id.slice(0, 8)}`).join(' ') : ''; if (h) this.store.hint(this.runId, h); this.store.put(this.wrap(body)); if (!this.news) { this.news = true; setImmediate(() => { this.news = false; this.tell({ t: 'new' }) }) } }
 
   /** What an agent asked for with a tool. Starting others is asked about like a command, because of what it uses up. */
   private async useTool(mode: string, ask: (q: Approval) => Promise<Answer>, tool: string, input: unknown): Promise<string> {
@@ -146,6 +147,7 @@ class Turn {
       if (p.tools && this.spec.hub.subs && await git.maybe(this.path, ['rev-parse', '--verify', '-q', 'HEAD'])) served = await serveTools((tool, input) => this.useTool(p.mode, ask, tool, input))
       this.running = adapterFor(profile).start({
         background: this.hub.background ? (tasks) => { text.flush(true); this.resting = !!tasks; this.emit({ type: 'background', tasks: tasks && tasks.slice(0, 20).map((t) => clean(t).slice(0, 300)) }) } : undefined,
+        agents: this.hub.agents ? (l) => { text.flush(true); this.emit({ type: 'agents', agents: l.slice(0, 50).map((a) => ({ id: a.id.slice(0, 200), name: clean(a.name).slice(0, 300), kind: a.kind?.slice(0, 100) })) }) } : undefined,
         read: (actionId) => { const t = this.said.get(actionId); if (t == null) return; this.said.set(actionId, null); text.flush(true); this.emit({ type: 'said', actionId, text: t }) },
         tools: served?.tools, nested: this.spec.hub.subs,
         runId: this.runId, prompt, mode: p.mode, effort: p.effort, images: p.images, scratch, files: this.files, cwd: this.path, home, model: p.model, nativeId: p.nativeId, carried: this.spec.carried, profile, env: { ...profileEnv(profile, this.runId), ...OWNED }, permission: () => this.permission,

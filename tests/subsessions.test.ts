@@ -21,7 +21,7 @@ test('the work of sub-sessions is merged into the branch of the parent, which is
   expect(text).toMatch(/## Alpha\n\nMerged into your branch, 1 file\.[\s\S]*## Beta[\s\S]*## Look\n\nIt changed no files/); expect(text).toContain('with the tests')
   expect(readFileSync(join(t.path, 'a.txt'), 'utf8')).toContain('one'); expect(existsSync(join(t.path, 'b.txt'))).toBe(true)
   expect(git(w.machines.forge!.repo, 'rev-parse', 'main')).toBe(main); expect(git(t.path, 'status', '--porcelain')).toBe('')
-  const a = of('Alpha'); expect(a).toMatchObject({ title: 'Alpha', parentId: id, worktree: true, permission: 'all', tidied: true }); expect(a.branch).toMatch(/^sessions\/alpha-/); expect(a.subs).toEqual([])
+  const a = of('Alpha'); expect(a).toMatchObject({ title: 'Alpha', parentId: id, worktree: true, permission: 'all', tidied: true }); expect(a.branch).toBe('sessions/alpha'); expect(a.subs).toEqual([])
   expect(existsSync(a.path)).toBe(false); expect(git(w.machines.forge!.repo, 'branch', '--list', 'sessions/alpha*')).toBe('')
   expect((await w.admin.events(a.id))[0]!.body).toMatchObject({ type: 'user_message', from: 'parent' })
   expect((await w.admin.req('GET', `/api/threads/${a.id}/diff`)).body.error).toContain('left to merge')
@@ -36,7 +36,7 @@ test('the work of sub-sessions is merged into the branch of the parent, which is
 
 test('a conflict leaves the parent as it was, and its branch goes once the parent has merged it', async () => {
   const id = await open(start(['One', '!write same.txt one'], ['Two', '!write same.txt two'])), text = await results(id), { t, subs, of } = await kids(id)
-  expect(subs.map((s) => s.status)).toEqual(['merged', 'conflict']); expect(text).toMatch(/NOT merged: conflicts in same\.txt\. Its work is committed on branch `sessions\/two-/); expect(text).toContain('git merge <branch>')
+  expect(subs.map((s) => s.status)).toEqual(['merged', 'conflict']); expect(text).toMatch(/NOT merged: conflicts in same\.txt\. Its work is committed on branch `sessions\/two`/); expect(text).toContain('git merge <branch>')
   expect(git(t.path, 'status', '--porcelain')).toBe(''); const two = of('Two'); expect(existsSync(two.path)).toBe(true)
   git(t.path, 'merge', '-q', '-X', 'ours', two.branch)
   await w.admin.say(id, 'Resolved.'); await until('gone', () => !existsSync(two.path)); await until('merged', async () => (await kids(id)).subs[1].status === 'merged')

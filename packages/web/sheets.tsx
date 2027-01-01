@@ -62,10 +62,10 @@ export function MoveSheet(p: { t: ThreadSummary; draft: string; onClose: () => v
   </Show></Sheet>
 }
 
-export function DiffSheet(p: { t: ThreadSummary; onClose: () => void }) {
+export function DiffSheet(p: { t: ThreadSummary; /** A worktree its agent made, instead of where the session works. */ tree?: string; onClose: () => void }) {
   const [d, setD] = createSignal<any>(null), [err, setErr] = createSignal('')
-  api('GET', `/api/threads/${p.t.id}/diff`).then(setD, (e) => setErr(e.message))
-  return <Sheet title="Changes" onClose={p.onClose} side><small class="path" title={p.t.path}><bdi>{p.t.label.machine}:{p.t.path}</bdi></small><Err m={err()} />
+  api('GET', `/api/threads/${p.t.id}/diff${p.tree ? '?tree=' + encodeURIComponent(p.tree) : ''}`).then(setD, (e) => setErr(e.message))
+  return <Sheet title="Changes" onClose={p.onClose} side><small class="path" title={p.tree ?? p.t.path}><bdi>{p.t.label.machine}:{p.tree ?? p.t.path}</bdi></small><Err m={err()} />
     <Show when={d()} fallback={<Show when={!err()}><p class="mut">Reading the checkout…</p></Show>}><Show when={!d().files.length}><p class="mut">{d().head ? 'No uncommitted changes.' : 'No Git history to compare with.'}</p></Show>
       <div><For each={d().files}>{(f: FileDiff) => <Diff f={f} open={d().files.length < 6} />}</For></div><Show when={d().truncated}><p class="mut">Some of this diff is too large to show here.</p></Show></Show></Sheet>
 }

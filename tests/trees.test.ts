@@ -1,7 +1,7 @@
 // All worktrees on all machines: what is merged and used, and deleting only what is safe or confirmed.
 import { afterAll, beforeAll, expect, test } from 'vitest'
 import { chromium, type Browser } from 'playwright'
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { deleteTree, listTrees } from '../packages/daemon/trees.ts'
 import type { TreeInfo } from '../packages/protocol/index.ts'
@@ -45,10 +45,28 @@ test('nothing is lost without force, and only what was shown is deleted', async 
   await del(s, r.merged!, true); expect(has(s.repo, 'refs/heads/merged')).toBe(''); await del(s, r.gone!, true); await del(s, r.draft!, true, true); await del(s, r.loose!, false, true); expect(Object.keys(await rows(s))).toEqual(['squashed'])
 })
 
+test('work that landed another way counts, and what another branch keeps is not lost', async () => {
+  const s = setup(), edit = (d: string, text: string) => { writeFileSync(join(d, 'README.md'), text); git(d, 'commit', '-qam', 'Edit') }, add = (x: string) => { git(s.repo, 'worktree', 'add', '-q', '-b', x, s.at(x)); return s.at(x) }
+  // Squashed or picked, and main has changed the same lines since.
+  const a = add('squash-old'); edit(a, 'one\n'); edit(a, 'two\n'); git(s.repo, 'merge', '-q', '--squash', 'squash-old'); git(s.repo, 'commit', '-qm', 'Squash'); edit(s.repo, 'later\n')
+  const c = add('picked'); commit(c, 'p1'); commit(c, 'p2'); commit(s.repo, 'between'); git(s.repo, 'cherry-pick', 'picked~1', 'picked'); writeFileSync(join(s.repo, 'p1'), 'later\n'); git(s.repo, 'commit', '-qam', 'Later')
+  // Only a part of it is there.
+  const h = add('half'); commit(h, 'h1'); commit(h, 'h2'); commit(s.repo, 'more'); git(s.repo, 'cherry-pick', 'half~1')
+  const k = add('kept'); commit(k, 'k1'); git(s.repo, 'branch', 'integration', 'kept')
+  const objects = () => git(s.repo, 'count-objects'), r = await rows(s), n = objects(); await rows(s); expect(objects()).toBe(n)
+  expect(r['squash-old']).toMatchObject({ merged: 'content', loses: false, worked: true }); expect(r.picked).toMatchObject({ merged: 'content', loses: false }); expect(r.half).toMatchObject({ merged: 'no', loses: true }); expect(r.kept).toMatchObject({ merged: 'no', loses: false }); expect(r.draft).toMatchObject({ worked: false })
+  await del(s, r['squash-old']!, true); await del(s, r.kept!, true); expect(has(s.repo, 'refs/heads/integration')).toBe(r.kept!.head); await expect(del(s, r.half!, true)).rejects.toThrow(/nowhere else/)
+  // A folder without write permission, as in some package caches.
+  writeFileSync(join(s.repo, '.git/info/exclude'), 'cache\n'); mkdirSync(join(c, 'cache/in'), { recursive: true }); writeFileSync(join(c, 'cache/in/f'), 'x'); chmodSync(join(c, 'cache/in'), 0o555); chmodSync(join(c, 'cache'), 0o555)
+  expect(await del(s, r.picked!, true)).toEqual({ error: null }); expect(readdirSync(join(s.repo, '..')).filter((x) => x.startsWith('picked'))).toEqual([])
+})
+
 const message = (text: string) => ({ text, attachments: [], model: null, effort: null, mode: 'default', actionId: crypto.randomUUID() })
 test('across machines, with their sessions: shown in the session, and cleaned up', async () => {
   const start = async (machine: string, text: string) => { const target = await w.target(machine), id = (await w.admin.ok('POST', '/api/threads', { ...message(text), target, worktree: { from: null } })).id as string; await w.admin.idle(id); return (await w.admin.thread(id))! }
   const open = await start('snotrock', 'Still open'), old = await start('snotrock', 'Long done'), far = await start('dunlin', 'On the other one'), left = await start('dunlin', 'Left something\n!write src/new.c int x;')
+  // Its work is merged, so it is ready although its session is open.
+  const done = await start('snotrock', 'All done'); commit(done.path, 'done.c'); git(w.machines.snotrock!.repo, 'merge', '-q', '--no-ff', '-m', 'Merge', done.branch)
   for (const t of [old, far, left]) await w.admin.ok('PATCH', `/api/threads/${t.id}`, { archived: true })
   const own = w.machines.snotrock!, url = `/api/machines/${own.id}/worktrees`, l = await w.admin.ok('POST', url, { fetch: false }), t = l.trees.find((t: any) => t.path === old.path)
   expect(t).toMatchObject({ project: 'Outboard', branch: old.branch, merged: 'yes', others: 0, sessions: [{ id: old.id, title: 'Long done', archived: true }] })
@@ -57,6 +75,13 @@ test('across machines, with their sessions: shown in the session, and cleaned up
   // Someone else on the machine sees that it is used, but not by what.
   const me = (await w.admin.ok('GET', `/api/machines/${own.id}/access`)).users.find((u: any) => u.name === 'Sam Ito').id; await w.admin.ok('POST', `/api/machines/${own.id}/access`, { userId: me, allow: true })
   expect((await sam.ok('POST', url, { fetch: false })).trees.find((t: any) => t.path === open.path)).toMatchObject({ sessions: [], others: 1 })
+  // Names: friendly unless chosen, never used twice, and changed without moving anything.
+  const call = async (name: string) => { const id = (await w.admin.ok('POST', '/api/threads', { ...message('Called'), target: await w.target('snotrock'), worktree: { from: null, name } })).id; await w.admin.idle(id); return (await w.admin.thread(id))! }, nameOf = async (path: string) => (await w.admin.state()).machines.find((m: any) => m.id === own.id).inventory.checkouts.find((c: any) => c.path === path)?.name
+  const a = await call('Über Menü!'), a2 = await call('Über Menü!'); expect([a.branch, a2.branch]).toEqual(['sessions/uber-menu', 'sessions/uber-menu-2']); expect(a.path).toMatch(/\/worktrees\/uber-menu\/outboard$/); expect(await nameOf(a.path)).toBe('Über Menü!')
+  const rename = (who: Client, path: string, name: string) => who.req('POST', url + '/rename', { path, name }); expect((await rename(await new Client(w.origin).login('alex'), a.path, 'x')).status).toBe(404); expect((await rename(w.admin, own.repo, 'x')).status).toBe(502); expect((await rename(w.admin, a.path, ' ')).status).toBe(400); expect((await rename(w.admin, a.path, 'Menu')).status).toBe(200); expect(await nameOf(a.path)).toBe('Menu'); expect((await w.admin.thread(a.id))!.path).toBe(a.path)
+  for (const x of [a, a2]) { const l = (await w.admin.ok('POST', url, { fetch: false })).trees.find((t: any) => t.path === x.path); await w.admin.ok('POST', url + '/delete', { repo: l.repo, path: l.path, branch: l.branch, head: l.head, changed: 0, withBranch: true, force: false }) }
+  const a3 = await call('Uber menu'); expect(a3.branch).toBe('sessions/uber-menu-3'); await w.admin.say(a.id, 'Back'); await w.admin.idle(a.id); expect(await w.admin.thread(a.id)).toMatchObject({ path: a.path, branch: a.branch, lastStatus: 'completed' }); expect(await nameOf(a.path)).toBe('Menu')
+  for (const x of [a, a3]) { const l = (await w.admin.ok('POST', url, { fetch: false })).trees.find((t: any) => t.path === x.path); await w.admin.ok('POST', url + '/delete', { repo: l.repo, path: l.path, branch: l.branch, head: l.head, changed: 0, withBranch: true, force: false }) }
   // A folder in which a project starts its sessions stays.
   const p = (await sam.ok('POST', '/api/projects', { machineId: own.id, checkoutId: old.target.checkoutId })).id; expect((await w.admin.ok('POST', url, { fetch: false })).trees.find((t: any) => t.path === old.path).why).toMatch(/a project starts/); expect((await w.admin.req('POST', url + '/delete', body)).status).toBe(409); await sam.ok('DELETE', '/api/projects/' + p)
 
@@ -64,13 +89,16 @@ test('across machines, with their sessions: shown in the session, and cleaned up
     expect(await q.locator('.where-at .clip').evaluateAll((l) => l.every((e) => e.scrollWidth <= e.clientWidth))).toBe(true)
     await q.locator('header').getByRole('link', { name: /^Worktree / }).click(); await q.waitForURL(/\/worktrees\?session=/); await q.locator('.branch.here', { hasText: open.branch! }).waitFor(); await q.getByText(far.branch!).waitFor(); await q.getByRole('button', { name: 'Check again' }).waitFor(); await sleep(150); await q.screenshot({ path: join(shots, phone ? '163-worktrees-phone.png' : '162-worktrees.png') }); expect(await q.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true); return q }
   const m = await visit(true); await m.context().close(); const q = await visit(false), d = q.getByRole('dialog'), group = (name: string) => q.getByRole('region', { name })
-  await group('Ready to clean up').getByText(old.branch!).waitFor(); await group('Ready to clean up').getByText(far.branch!).waitFor(); await group('Unused, with something left').getByText(left.branch!).waitFor(); await group('In use').getByText(open.branch!).waitFor()
+  await group('Ready to clean up').getByText(old.branch!).waitFor(); await group('Ready to clean up').getByText(done.branch!).waitFor(); await group('Ready to clean up').getByText(far.branch!).waitFor(); await group('Unused, with something left').getByText(left.branch!).waitFor(); await group('In use').getByText(open.branch!).waitFor()
+  await q.getByRole('button', { name: 'Rename the worktree ' + open.branch!.slice(9) }).click(); await d.getByLabel('Name').fill('My own name'); await sleep(150); await q.screenshot({ path: join(shots, '167-rename.png') }); await d.getByRole('button', { name: 'Save' }).click(); await d.waitFor({ state: 'detached' }); await group('In use').getByText('My own name').waitFor()
   // The branch the agent switched to is what counts.
-  git(open.path, 'switch', '-qc', 'renamed'); await w.admin.say(open.id, 'Again'); await w.admin.idle(open.id); await q.goto(`${w.origin}/s/${open.id}`); await q.locator('header').getByText('renamed', { exact: true }).waitFor(); await q.goto(w.origin + '/worktrees'); await q.getByText(far.branch!).waitFor()
-  await q.getByRole('button', { name: 'Clean up…' }).click(); await d.getByRole('button', { name: 'Delete 2' }).waitFor(); expect(await d.getByText(left.branch!).count()).toBe(0); await d.getByText('renamed').waitFor(); await sleep(150); await q.screenshot({ path: join(shots, '164-clean-up.png') })
-  await d.getByRole('button', { name: 'Delete 2' }).click(); await d.waitFor({ state: 'detached' }); await group('Ready to clean up').waitFor({ state: 'detached' }); for (const x of [old, far]) expect(existsSync(join(x.path, '..'))).toBe(false); expect(has(own.repo, 'refs/heads/' + old.branch)).toBe(''); expect(existsSync(open.path)).toBe(true); expect(existsSync(left.path)).toBe(true)
-  expect((await w.admin.ok('GET', '/api/audit')).filter((a: any) => a.action === 'worktree.deleted').map((a: any) => a.detail.path).sort()).toEqual([old.path, far.path].sort())
-  await q.getByRole('button', { name: 'Delete the worktree ' + left.branch }).click(); await d.getByText(/1 uncommitted change will be lost/).waitFor(); await sleep(150); await q.screenshot({ path: join(shots, '165-delete-worktree.png') }); await d.getByRole('button', { name: 'Delete anyway' }).click(); await d.waitFor({ state: 'detached' }); await until('deleted', () => !existsSync(left.path))
+  git(open.path, 'switch', '-qc', 'renamed'); await w.admin.say(open.id, 'Again'); await w.admin.idle(open.id); await q.goto(`${w.origin}/s/${open.id}`); await q.locator('header').getByText('renamed', { exact: true }).waitFor(); await q.locator('header').getByText('My own name').waitFor(); await q.goto(w.origin + '/worktrees'); await q.getByText(far.branch!).waitFor()
+  await q.getByRole('button', { name: 'Clean up 3…' }).click(); await d.getByRole('button', { name: 'Delete 3' }).waitFor(); await d.getByText('“All done” is archived').waitFor(); expect(await d.getByText(left.branch!).count()).toBe(0); expect(await d.getByText('renamed').count()).toBe(0); await sleep(150); await q.screenshot({ path: join(shots, '164-clean-up.png') })
+  await d.getByRole('button', { name: 'Delete 3' }).click(); await d.waitFor({ state: 'detached' }); await group('Ready to clean up').waitFor({ state: 'detached' }); for (const x of [old, far, done]) expect(existsSync(join(x.path, '..'))).toBe(false); expect((await w.admin.thread(done.id)).archived).toBe(true); expect((await w.admin.thread(open.id)).archived).toBe(false); expect(has(own.repo, 'refs/heads/' + old.branch)).toBe(''); expect(existsSync(open.path)).toBe(true); expect(existsSync(left.path)).toBe(true)
+  expect((await w.admin.ok('GET', '/api/audit')).filter((a: any) => a.action === 'worktree.deleted' && !a.detail.path.includes('uber')).map((a: any) => a.detail.path).sort()).toEqual([old.path, far.path, done.path].sort())
+  await q.getByRole('button', { name: 'Delete the worktree ' + left.branch!.slice(9) }).click(); await d.getByText(/1 uncommitted change will be lost/).waitFor(); await sleep(150); await q.screenshot({ path: join(shots, '165-delete-worktree.png') }); await d.getByRole('button', { name: 'Delete anyway' }).click(); await d.waitFor({ state: 'detached' }); await until('deleted', () => !existsSync(left.path))
+  // What was being deleted when the daemon stopped is deleted by the next one.
+  const rest = join(far.path, '../outboard.deleted-abc'), other = join(far.path, '../../other/outboard'); mkdirSync(rest, { recursive: true }); writeFileSync(join(rest, 'f'), 'x'); mkdirSync(other, { recursive: true }); w.machines.dunlin!.proc!.kill('SIGINT'); await until('stopped', () => w.machines.dunlin!.proc!.exitCode !== null); await w.run('dunlin'); await until('swept', () => !existsSync(join(rest, '..'))); expect(existsSync(other)).toBe(true)
   // A machine that is offline says so.
   w.machines.dunlin!.proc!.kill('SIGINT'); await q.getByText('dunlin is offline, so its worktrees are not shown.').waitFor({ timeout: 10_000 }); await sleep(150); await q.screenshot({ path: join(shots, '166-offline.png') }); await q.context().close(); expect(errors).toEqual([])
 }, 60_000)

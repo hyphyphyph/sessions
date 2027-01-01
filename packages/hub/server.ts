@@ -9,7 +9,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { extname, join, normalize } from 'node:path'
 import { createHash, randomInt } from 'node:crypto'
 import { z } from 'zod'
-import { BranchDelete, BranchName, ScheduleEdit, Effort, FolderPath, FromBrowser, FILE_TYPE, Id, imageType, isImage, Mode, LIMITS, Model, Permission, ProjectName, Target, WorktreeDelete } from '../protocol/index.ts'
+import { BranchDelete, BranchName, ScheduleEdit, Effort, FolderPath, FromBrowser, FILE_TYPE, Id, imageType, isImage, Mode, LIMITS, Model, Permission, ProjectName, Target, TreeName, WorktreeDelete } from '../protocol/index.ts'
 import type { Config } from './config.ts'
 import { Db } from './db.ts'
 import { Auth, type Env } from './auth.ts'
@@ -88,7 +88,7 @@ export async function startHub(cfg: Config) {
     return c.json({ me: { id: u.id, name: u.name ?? u.email ?? 'You', email: u.email, isAdmin: u.isAdmin, csrf: u.csrf }, contact: cfg.ADMIN_CONTACT, threads: await svc.threads(u.id, (c.req.query('q') ?? '').slice(0, 200)), projects: await svc.projects(u.id), schedules: await svc.schedules(u.id), machines: await svc.machines(u) })
   })
   api.post('/threads', async (c) => {
-    const b = await body(c, z.object({ target: Target, permission: Permission.nullish(), projectId: Uuid.nullish(), worktree: z.object({ from: BranchName.nullable() }).nullish() }).and(Message))
+    const b = await body(c, z.object({ target: Target, permission: Permission.nullish(), projectId: Uuid.nullish(), worktree: z.object({ from: BranchName.nullable(), name: TreeName.optional() }).nullish() }).and(Message))
     return c.json({ id: await svc.create(c.get('user'), b.target, b, b.permission, b.projectId, undefined, b.worktree) })
   })
   api.post('/projects', async (c) => { const b = await body(c, z.object({ machineId: Uuid, checkoutId: Id })); return c.json({ id: await svc.addProject(c.get('user'), b.machineId, b.checkoutId) }) })
@@ -106,6 +106,7 @@ export async function startHub(cfg: Config) {
   api.get('/machines/:id/worktree', async (c) => c.json(await svc.lookWorktree(c.get('user'), uuid(c), Id.catch('-').parse(c.req.query('checkout')))))
   api.post('/machines/:id/worktrees', async (c) => c.json(await svc.worktrees(c.get('user'), uuid(c), (await body(c, z.object({ fetch: z.boolean() }))).fetch)))
   api.post('/machines/:id/worktrees/delete', async (c) => c.json(await svc.deleteWorktree(c.get('user'), uuid(c), await body(c, WorktreeDelete))))
+  api.post('/machines/:id/worktrees/rename', async (c) => { const b = await body(c, z.object({ path: z.string().min(1).max(4096), name: TreeName })); await svc.renameWorktree(c.get('user'), uuid(c), b.path, b.name); return c.json({ ok: true }) })
   api.post('/projects/:id/branches', async (c) => c.json(await svc.branches(c.get('user'), uuid(c), (await body(c, z.object({ fetch: z.boolean() }))).fetch)))
   api.post('/projects/:id/branches/delete', async (c) => c.json(await svc.deleteBranch(c.get('user'), uuid(c), await body(c, BranchDelete))))
   api.patch('/threads/:id', async (c) => {
@@ -153,7 +154,7 @@ export async function startHub(cfg: Config) {
   api.post('/threads/:id/stop', async (c) => c.json(await svc.stop(c.get('user'), uuid(c))))
   api.post('/threads/:id/subs/stop', async (c) => c.json(await svc.subs.stop(c.get('user'), uuid(c), (await body(c, z.object({ id: Uuid.nullish() }))).id ?? null)))
   api.post('/threads/:id/subs/collect', async (c) => { await svc.subs.collect(c.get('user'), uuid(c)); return c.json({ ok: true }) })
-  api.get('/threads/:id/diff', async (c) => c.json(await svc.diff(c.get('user'), uuid(c))))
+  api.get('/threads/:id/diff', async (c) => c.json(await svc.diff(c.get('user'), uuid(c), c.req.query('tree'))))
   api.get('/threads/:id/export', async (c) => {
     const t = await svc.thread(c.get('user').id, uuid(c))
     c.header('content-disposition', `attachment; filename="session-${t.id.slice(0, 8)}.md"`); c.header('content-type', 'text/markdown; charset=utf-8')

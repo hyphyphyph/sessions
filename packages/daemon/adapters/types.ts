@@ -14,6 +14,7 @@ export type RunContext = {
   /** The session's current choice, or null for the login's own setting. It can change during the turn. */
   permission(): Permission | null
   /** Tells that the agent has answered and waits for these tasks, or works again. Without it, a turn lasts until they end. */ background?(tasks: string[] | null): void
+  /** All subagents that work now, also those it does not wait for. */ agents?(l: { id: string; name: string; kind?: string }[]): void
   /** The agent has read a message that `say` accepted. */ read(actionId: string): void
   /** The hub can tell what subagents do from the rest. */ nested?: boolean
   /** Lets the agent start sub-sessions. */ tools?: Tools | null

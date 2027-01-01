@@ -12,7 +12,7 @@ import { ago, api, auth, connectHub, hub, linked, local, log, preload, refresh, 
 import { SubSessions } from './subs.tsx'
 import { Composer, Destination, Queued, type ComposerHandle, type Option, type Payload } from './composer.tsx'
 import { canNotify, commandOf, KEY, notifying, offer, offered, onShiftTwice, Palette, setNotify, Shortcuts, visited, watchNotices, type Action } from './palette.tsx'
-import { Branches } from './branches.tsx'
+import { Branches, n } from './branches.tsx'
 import { treeName, Worktrees } from './worktrees.tsx'
 import { Schedules } from './schedules.tsx'
 import { accounts, Gauges, loginColor, Swatch, tightest, UsageSheet } from './usage.tsx'
@@ -24,7 +24,9 @@ const themes = ['system', 'light', 'dark'] as const
 const applyTheme = (t: string) => { if (t && t !== 'system') document.documentElement.dataset.theme = t; else delete document.documentElement.dataset.theme }
 applyTheme(local.get('theme'))
 
-const [sheet, setSheet] = createSignal<'' | 'machines' | 'usage' | 'enroll' | 'move' | 'diff' | 'thread' | 'user' | 'find' | 'recent' | 'here' | 'keys'>(''), [edited, setEdited] = createSignal(''), [drawer, setDrawer] = createSignal(false), [folded, setFolded] = createSignal(local.get('folded') === '1')
+/** Whose changes are shown, if not those of the folder the session works in. */
+const [diffOf, setDiffOf] = createSignal<string>()
+const [sheet, setSheet] = createSignal<'' | 'machines' | 'usage' | 'enroll' | 'move' | 'diff' | 'real' | 'thread' | 'user' | 'find' | 'recent' | 'here' | 'keys'>(''), [edited, setEdited] = createSignal(''), [drawer, setDrawer] = createSignal(false), [folded, setFolded] = createSignal(local.get('folded') === '1')
 const close = () => setSheet('')
 const ID = /^[0-9a-f-]{36}$/, threads = () => hub.state?.threads ?? [], projects = () => hub.state?.projects ?? []
 /** The open thread's id, and the thread itself unless it is gone or not ours. */
@@ -96,7 +98,7 @@ function Main(p: { s: State; t?: ThreadSummary; children: JSX.Element }) {
     ...projects().map((x) => ({ id: 'in:' + x.id, label: `New session in ${x.name}`, icon: 'plus' as const, quiet: true, run: () => go('/p/' + x.id) })),
     ...projects().map((x) => ({ id: 'br:' + x.id, label: `Branches of ${x.name}`, icon: 'branch' as const, quiet: true, run: () => go(`/p/${x.id}/branches`) })),
     ...usable().filter((m) => m.inventory?.terminal).map((m) => ({ id: 'term:' + m.id, label: `Terminal on ${m.name}`, icon: 'term' as const, quiet: usable().length > 1, run: () => go(`/m/${m.id}/terminal`) })),
-    ...(p.t ? [{ id: 'move', label: 'Continue on another login or machine', icon: 'swap' as const, run: () => setSheet('move') }, ...(p.t.projectId ? [{ id: 'diff', label: 'Show changes', icon: 'diff' as const, run: () => setSheet('diff') }] : []), { id: 'opts', label: 'Session options', icon: 'more' as const, run: () => setSheet('thread') }] : []),
+    ...(p.t ? [{ id: 'move', label: 'Continue on another login or machine', icon: 'swap' as const, run: () => setSheet('move') }, ...(p.t.projectId ? [{ id: 'diff', label: 'Show changes', icon: 'diff' as const, run: () => { setDiffOf(undefined); setSheet('diff') } }] : []), { id: 'opts', label: 'Session options', icon: 'more' as const, run: () => setSheet('thread') }] : []),
     { id: 'worktrees', label: 'Worktrees', icon: 'branch', run: () => go('/worktrees') }, { id: 'schedules', label: 'Schedules', icon: 'clock', run: () => go('/schedules') }, { id: 'usage', label: 'Usage', icon: 'gauge', run: () => setSheet('usage') }, { id: 'machines', label: 'Machines', icon: 'host', run: () => setSheet('machines') }, { id: 'user', label: 'Settings', icon: 'tune', run: () => setSheet('user') }, { id: 'keys', label: 'Keyboard shortcuts', icon: 'cmd', key: KEY.keys, run: () => setSheet('keys') },
   ]
   return <div class={'app' + (drawer() ? ' drawer' : '') + (folded() ? ' folded' : '')}>
@@ -107,7 +109,8 @@ function Main(p: { s: State; t?: ThreadSummary; children: JSX.Element }) {
       <Match when={sheet() === 'usage'}><UsageSheet onClose={close} /></Match>
       <Match when={sheet() === 'enroll'}><Enroll onClose={() => setSheet('machines')} /></Match>
       <Match when={sheet() === 'move' && p.t} keyed>{(t) => <MoveSheet t={t} draft={local.get('draft:' + t.id)} onClose={close} onDone={(sent) => { if (sent) local.set('draft:' + t.id, ''); close() }} />}</Match>
-      <Match when={sheet() === 'diff' && p.t} keyed>{(t) => <DiffSheet t={t} onClose={close} />}</Match>
+      <Match when={sheet() === 'diff' && p.t} keyed>{(t) => <DiffSheet t={t} tree={diffOf()} onClose={close} />}</Match>
+      <Match when={sheet() === 'real' && p.t} keyed>{(t) => <Reality t={t} m={p.s.machines.find((m) => m.id === t.target.machineId)} onDiff={(tree) => { setDiffOf(tree); setSheet('diff') }} onClose={close} />}</Match>
       <Match when={sheet() === 'thread' && p.t} keyed>{(t) => <ThreadMenu t={t} onClose={close} onMove={() => setSheet('move')} onDeleted={() => { close(); go('/new', true) }} />}</Match>
       <Match when={projects().find((x) => x.id === edited())} keyed>{(x) => <ProjectSheet p={x} ms={usable()} onClose={() => setEdited('')} onRemoved={() => { setEdited(''); if (location.pathname.startsWith('/p/' + x.id)) go('/new', true) }} />}</Match>
       <Match when={sheet() === 'user'}><UserMenu s={p.s} onClose={close} onKeys={() => setSheet('keys')} /></Match>
@@ -209,11 +212,11 @@ function Kids(p: { of: ThreadSummary; n: number; children: JSX.Element }) {
 function Item(p: { t: ThreadSummary; s: State; many: boolean; up?: ThreadSummary; kids?: ThreadSummary[] }) {
   const t = p.t, off = () => !p.s.machines.find((m) => m.id === t.target.machineId)?.online, bad = () => ['failed', 'interrupted', 'rejected', 'quarantined'].includes(t.lastStatus ?? '') && !t.run && !t.resumes, params = useParams(), here = () => t.id === params.id
   const hidden = () => spread().has(t.id) ? [] : p.kids ?? [], waiting = () => t.waiting || hidden().some((x) => x.waiting), working = () => hidden().filter((x) => x.run).length, within = () => hidden().some((x) => x.id === params.id)
-  const st = () => waiting() ? 'Needs you' : t.run ? (off() ? 'Offline' : t.run.background ? 'Background' : 'Running') : working() ? off() ? 'Offline' : `${working()} working` : t.resumes ? 'Continues' : bad() ? 'Failed' : off() ? 'Offline' : p.many ? t.label.machine : ago(t.updatedAt).replace(' ago', '').replace('just now', 'now')
+  const st = () => waiting() ? 'Needs you' : t.run ? (off() ? 'Offline' : t.run.agents.length ? n(t.run.agents.length, 'agent') : t.run.background ? 'Background' : 'Running') : working() ? off() ? 'Offline' : `${working()} working` : t.resumes ? 'Continues' : bad() ? 'Failed' : off() ? 'Offline' : p.many ? t.label.machine : ago(t.updatedAt).replace(' ago', '').replace('just now', 'now')
   const unread = createMemo(() => !here() && t.seq > (Number(local.get(seenKey(t.id))) || Infinity)), dot = () => waiting() ? 'wait' : t.run || working() ? (off() ? 'bad' : t.run?.background ? 'on' : 'on pulse') : unread() && !p.up ? 'on' : ''
   const archive = () => { const archived = !t.archived; void api('PATCH', `/api/threads/${t.id}`, { archived }).then(() => tell(!archived ? 'Back in the list.' : 'Archived. “Show archived” brings it back.'), (e) => tell(e.message)) }
   const Dot = () => <Show when={dot()}><span class={'dot ' + dot()} /></Show>
-  return <div class="entry"><A class={'btn item' + (p.up ? ' sub' : '') + (unread() ? ' unread' : '') + (within() ? ' within' : '')} href={'/s/' + t.id} onClick={() => setDrawer(false)} title={`${t.title}\n${t.worktree ? `Worktree on ${t.branch ?? 'no branch'}\n` : ''}${cap(t.label.adapter)} · ${t.label.profile}\n${t.label.machine} · ${ago(t.updatedAt)}${waiting() ? `\n${KEY.waiting} goes to the next one that needs you` : ''}`}>
+  return <div class="entry"><A class={'btn item' + (p.up ? ' sub' : '') + (unread() ? ' unread' : '') + (within() ? ' within' : '')} href={'/s/' + t.id} onClick={() => setDrawer(false)} title={`${t.title}\n${t.worktree ? `Worktree on ${branchNow(t, p.s.machines.find((m) => m.id === t.target.machineId)) ?? 'no branch'}\n` : ''}${cap(t.label.adapter)} · ${t.label.profile}\n${t.label.machine} · ${ago(t.updatedAt)}${waiting() ? `\n${KEY.waiting} goes to the next one that needs you` : ''}`}>
       {/* A sub-session only says what is out of the ordinary: another login than its parent, and that it works, waits or failed. */}
       <Show when={p.up?.target.profileId !== t.target.profileId || p.up?.target.machineId !== t.target.machineId}><Swatch color={loginColor(t.target.machineId, t.target.profileId)} /></Show><Show when={!p.up}><Dot /></Show><Show when={t.scheduled}><Icon n="clock" /></Show><Show when={t.worktree && !p.up}><Icon n="branch" /></Show><span class="clip">{t.title}<Show when={unread()}><span class="sr"> (new activity)</span></Show></span>
       <span class={'meta clip' + (waiting() ? ' warn-t' : bad() && !working() ? ' del-t' : '')}><Show when={p.up && !t.waiting && !bad()} fallback={st()}><Dot /><Show when={t.run}><span class="sr">{st()}</span></Show></Show></span></A>
@@ -221,22 +224,41 @@ function Item(p: { t: ThreadSummary; s: State; many: boolean; up?: ThreadSummary
     <Show when={!t.run && !p.kids?.some((x) => x.run)}><button class="icon" aria-label={`${t.archived ? 'Unarchive' : 'Archive'} ${t.title}`} title={t.archived ? 'Unarchive' : 'Archive'} onClick={archive}><Icon n={t.archived ? 'unarchive' : 'archive'} /></button></Show></div>
 }
 
-/** The branch and the folder a session works in. An agent can switch branches, so what the machine says now counts. */
+/** What the machine says now counts: an agent can switch branches. */
+const checkoutOf = (t: ThreadSummary, m?: MachineView) => m?.inventory?.checkouts.find((c) => c.id === t.target.checkoutId)
+const branchNow = (t: ThreadSummary, m?: MachineView) => { const c = checkoutOf(t, m); return c ? c.branch ?? null : t.branch }
+/** What the agent made by itself and is still there. The branch it is on is shown anyway. */
+const madeBy = (t: ThreadSummary, m?: MachineView) => { const l = m?.inventory?.made?.filter((x) => x.thread === t.id) ?? [], now = branchNow(t, m); return { trees: l.filter((x) => x.path), branches: l.filter((x) => !x.path && x.branch !== now) } }
+/** The branch and the folder a session works in, and what else its agent has started or made. */
 function Where(p: { t: ThreadSummary; m?: MachineView }) {
-  const c = createMemo(() => p.m?.inventory?.checkouts.find((c) => c.id === p.t.target.checkoutId)), branch = () => c() ? c()!.branch : p.t.branch
-  return <span class="where-at"><span class="on-branch" title={branch() ? `Branch ${branch()}` : 'No branch is checked out'}><Icon n="branch" /><span class="sr">Branch </span><span class="clip">{branch() ?? 'No branch'}</span></span>
-    <Show when={p.t.worktree} fallback={<span class="on-branch" title={p.t.path}><Icon n="folder" /><span class="clip">Project folder</span></span>}><A class="on-branch" href={'/worktrees?session=' + p.t.id} title={`${p.t.path}\nShow all worktrees`} aria-label={`Worktree ${treeName(p.t.path)}. Show all worktrees`}><Icon n="folder" /><span class="clip">{treeName(p.t.path)}</span></A></Show></span>
+  const c = createMemo(() => checkoutOf(p.t, p.m)), branch = () => branchNow(p.t, p.m), other = () => p.t.branch !== branch(), made = createMemo(() => madeBy(p.t, p.m)), agents = () => p.t.run?.agents.length ?? 0
+  const more = () => [agents() && n(agents(), 'agent'), made().trees.length && '+' + n(made().trees.length, 'worktree'), made().branches.length && `+${made().branches.length} branch${made().branches.length === 1 ? '' : 'es'}`].filter(Boolean).join(' · ')
+  return <span class="where-at"><Show when={p.t.projectId}><button class="on-branch" classList={{ other: other() }} onClick={() => setSheet('real')} title={(branch() ? `Branch ${branch()}` : 'No branch is checked out') + (other() ? `\nThe session began on ${p.t.branch ?? 'no branch'}` : '')}><Icon n="branch" /><span class="sr">Branch </span><span class="clip">{branch() ?? 'No branch'}</span></button>
+    <Show when={p.t.worktree} fallback={<span class="on-branch" title={p.t.path}><Icon n="folder" /><span class="clip">Project folder</span></span>}><A class="on-branch" href={'/worktrees?session=' + p.t.id} title={`${p.t.path}\nShow all worktrees`} aria-label={`Worktree ${treeName(p.t.path, c()?.name)}. Show all worktrees`}><Icon n="folder" /><span class="clip">{treeName(p.t.path, c()?.name)}</span></A></Show></Show>
+    <Show when={more()}><button class="on-branch more" onClick={() => setSheet('real')} title="What the agent has started and made">{<Icon n={agents() ? 'agent' : 'plus'} />}<span class="clip">{more()}</span></button></Show></span>
+}
+/** What is really there, as Claude Code and Git report it, whatever was asked for. */
+function Reality(p: { t: ThreadSummary; m?: MachineView; onDiff: (tree: string) => void; onClose: () => void }) {
+  const t = p.t, c = () => checkoutOf(t, p.m), branch = () => branchNow(t, p.m), made = createMemo(() => madeBy(t, p.m)), agents = () => t.run?.agents ?? [], looks = () => !!p.m?.inventory?.made
+  return <Sheet title="Agents, worktrees and branches" onClose={p.onClose}><div class="stack real">
+    <Show when={t.projectId}><section aria-label="This session"><h3>This session</h3><ul class="projects"><li class="branch"><Icon n="branch" /><div class="grow"><b class="clip">{branch() ?? 'No branch'}</b><small class="clip mut" title={t.path}>{tilde(t.path)}</small><Show when={branch() !== t.branch}><small class="mut">Began on {t.branch ?? 'no branch'}{c() ? '' : ', and its folder is gone'}</small></Show></div></li></ul></section></Show>
+    <Show when={agents().length}><section aria-label="Agents working now"><h3>Agents working now<span>{agents().length}</span></h3><ul class="projects"><For each={agents()}>{(a) => <li class="branch"><Icon n="agent" /><div class="grow"><b class="clip" title={a.name}>{a.name}</b><Show when={a.kind}><small class="clip mut">{a.kind}</small></Show></div><span class="dot on pulse" /></li>}</For></ul></section></Show>
+    <Show when={made().trees.length}><section aria-label="Worktrees it made"><h3>Worktrees it made<span>{made().trees.length}</span></h3><ul class="projects"><For each={made().trees}>{(x) => <li class="branch"><Icon n="folder" /><div class="grow"><b class="clip">{treeName(x.path!)}</b><small class="clip mut">{x.branch ?? 'No branch'}</small><small class="clip mut" title={x.path!}>{tilde(x.path!)}</small></div><button class="quiet" aria-label={`Show changes in ${treeName(x.path!)}`} disabled={!p.m?.online} onClick={() => p.onDiff(x.path!)}>Changes</button></li>}</For></ul></section></Show>
+    <Show when={made().branches.length}><section aria-label="Branches it made"><h3>Branches it made<span>{made().branches.length}</span></h3><ul class="projects"><For each={made().branches}>{(x) => <li class="branch"><Icon n="branch" /><div class="grow"><b class="clip" title={x.branch!}>{x.branch}</b></div></li>}</For></ul></section></Show>
+    <Show when={t.projectId}><p class="mut">{!looks() ? `The daemon on ${t.label.machine} has to update before it can tell what agents make.` : made().trees.length || made().branches.length ? 'These appeared while the session worked and are still there.' : 'No other worktrees or branches appeared while this session worked.'}{looks() && !p.m?.online ? ` ${t.label.machine} is offline, so this may have changed.` : ''}</p>
+      <div class="actions"><A class="btn line" href={'/worktrees?session=' + t.id} onClick={p.onClose}>All worktrees</A></div></Show></div></Sheet>
 }
 function Thread(p: { s: State; t: ThreadSummary; nav: JSX.Element }) {
-  const t = p.t, m = createMemo(() => p.s.machines.find((x) => x.id === t.target.machineId)), online = () => !!m()?.online, move = () => setSheet('move'), diff = () => setSheet('diff')
+  const t = p.t, m = createMemo(() => p.s.machines.find((x) => x.id === t.target.machineId)), online = () => !!m()?.online, move = () => setSheet('move'), diff = () => { setDiffOf(undefined); setSheet('diff') }
   const up = createMemo(() => t.parentId ? p.s.threads.find((x) => x.id === t.parentId) : undefined)
   let comp: ComposerHandle | undefined
   const last = () => log(t.id).events.at(-1)?.at, reuse = (x: string) => comp?.insert(x, true)
-  return <><header class="top row">{p.nav}<div class="grow"><h1 class="clip" style={{ 'font-size': '14px' }}>{t.title}</h1><small class="clip" style={{ display: 'block' }}><Show when={up()}>{(u) => <><A href={'/s/' + u().id} title="The session that started this one">{u().title}</A> › </>}</Show>{t.project ?? 'No project'} · {t.label.machine}</small></div><Show when={t.projectId}><Where t={t} m={m()} /></Show>
+  return <><header class="top session"><div class="row">{p.nav}<h1 class="clip grow" title={t.title}>{t.title}</h1>
       <Show when={t.label.simulated}><span class="tag warn-t">Simulated</span></Show>
       <Show when={t.projectId}><button class="quiet" aria-label="Show changes" onClick={diff}><span class="phone-only"><Icon n="diff" /></span><span class="desk">Changes</span></button></Show>
       <button class="quiet desk" onClick={move}>Continue on</button>
-      <button class="icon" aria-label="Session options" onClick={() => setSheet('thread')}><Icon n="more" /></button></header>
+      <button class="icon" aria-label="Session options" onClick={() => setSheet('thread')}><Icon n="more" /></button></div>
+      <div class="row at"><small class="clip"><Show when={up()}>{(u) => <><A href={'/s/' + u().id} title="The session that started this one">{u().title}</A> › </>}</Show>{t.project ?? 'No project'} · {t.label.machine}</small><Where t={t} m={m()} /></div></header>
     <Transcript t={t} online={online() && linked()} onMove={move} onReuse={reuse} onQuote={(x) => comp?.insert(x)} onDiff={diff} />
     <footer><UpdateNote m={m()} /><Show when={t.subs.length}><SubSessions t={t} /></Show><RunStatus t={t} online={online()} linked={linked()} lastSeen={m()?.lastSeen ?? null} lastEvent={last()} onStop={() => void api('POST', `/api/threads/${t.id}/stop`, {}).catch((e) => tell(e.message))} /><Queued t={t} onEdit={reuse} />
       {/* Another login or machine has other models and defaults, so it gets a new composer. */}
@@ -250,9 +272,9 @@ function ThreadComposer(p: { handle: (h: ComposerHandle) => void; t: ThreadSumma
     ...(t.parentId && threads().some((x) => x.id === t.parentId) ? [{ id: 'parent', label: 'Go to the parent session', icon: 'up' as const, run: () => go('/s/' + t.parentId) }] : []),
     ...(t.projectId ? [{ id: 'diff', label: 'Show changes', icon: 'diff' as const, run: p.onDiff }, { id: 'in', label: `New session in ${t.project}`, icon: 'plus' as const, run: () => go('/p/' + t.projectId) }, { id: 'branches', label: `Branches of ${t.project}`, icon: 'branch' as const, run: () => go(`/p/${t.projectId}/branches`) }] : []),
     { id: 'move', label: 'Continue on another login or machine', icon: 'swap', run: p.onMove }, { id: 'opts', label: 'Session options', icon: 'more', run: () => setSheet('thread') }])
-  /** Its folder is not there any more. */ const gone = () => t.worktree && !t.tidied && !!p.m?.online && !!p.m.inventory && !p.m.inventory.checkouts.some((c) => c.id === t.target.checkoutId)
-  const blocked = () => { const y = x(); return gone() ? 'The worktree of this session was deleted, so it cannot go on. Start a new session instead.' : y && y.status !== 'ready' && y.status !== 'checking' ? `${y.label} is not ready. ${y.fix ?? ''}` : '' }
-  return <Composer id={t.id} handle={p.handle} placeholder={`Message ${cap(t.label.adapter)}`} profile={x()} initialModel={t.target.model} files={t.projectId ? t.target : null} ready={linked() && log(t.id).ready && !!p.m?.online} running={!!t.run && !t.run.background} history={history()} commands={commands} compact={t.label.adapter === 'claude' && !t.run && history().length > 0}
+  /** Its worktree was deleted. The next message makes it again. */ const gone = () => t.worktree && !t.tidied && !!p.m?.online && !!p.m.inventory && !p.m.inventory.checkouts.some((c) => c.id === t.target.checkoutId)
+  const blocked = () => { const y = x(); return y && y.status !== 'ready' && y.status !== 'checking' ? `${y.label} is not ready. ${y.fix ?? ''}` : '' }
+  return <Composer id={t.id} handle={p.handle} placeholder={`Message ${cap(t.label.adapter)}${gone() ? ' in a new worktree' : ''}`} profile={x()} initialModel={t.target.model} files={t.projectId && !gone() ? t.target : null} ready={linked() && log(t.id).ready && !!p.m?.online} running={!!t.run && !t.run.background} history={history()} commands={commands} compact={t.label.adapter === 'claude' && !t.run && history().length > 0}
     blocked={blocked()} permission={t.permission} onPermission={(permission) => api('PUT', `/api/threads/${t.id}/permission`, { permission })} onSend={(b) => t.run ? api('PUT', `/api/threads/${t.id}/queue`, b) : api('POST', `/api/threads/${t.id}/messages`, b)}
     onStop={stop}
     target={<button class="target" onClick={p.onMove} title={t.path} aria-label={`Destination: ${cap(t.label.adapter)}, ${t.label.profile}, ${t.label.machine}. Change`}><span class={'dot ' + (!linked() ? '' : p.m?.online ? 'on' : 'bad')} /><Swatch color={loginColor(t.target.machineId, t.target.profileId)} /><span class="clip">{cap(t.label.adapter)}<i>{t.label.profile}</i><i>{t.label.machine}</i></span><Icon n="chevd" /></button>} />
@@ -290,7 +312,7 @@ function NewSession(p: { project?: ProjectView; /** Starts without a project. An
   // New defaults from the settings show at once.
   createEffect(on(createMemo(() => home && `${home.machineId} ${home.checkoutId} ${home.profileId}`), () => batch(() => { const to = usable().find((m) => m.id === home!.machineId); if (to) setMid(to.id); setPid(''); setCid(home!.checkoutId) }), { defer: true }))
   // ---- a worktree of its own. What was chosen counts for the folder it was chosen for.
-  const spot = () => `${m().id} ${cid()}`, [apart, setApart] = createSignal<{ at: string; on: boolean; from?: string } | null>(null), [seen, setSeen] = createSignal<{ at: string; l?: WorktreeLook; err?: string } | null>(null)
+  const spot = () => `${m().id} ${cid()}`, [apart, setApart] = createSignal<{ at: string; on: boolean; from?: string } | null>(null), [seen, setSeen] = createSignal<{ at: string; l?: WorktreeLook; err?: string } | null>(null), [called, setCalled] = createSignal('')
   const folder = () => cs().find((x) => x.id === cid()), able = () => !free() && !!c() && !!m().inventory?.worktrees, mine = () => apart()?.at === spot() ? apart()! : null
   const tree = createMemo(() => able() && (mine()?.on ?? (!!(home ?? defaults())?.worktree && !folder()?.worktree))), look = () => seen()?.at === spot() ? seen()! : null
   createEffect(on(createMemo(() => tree() && m().online ? spot() : ''), (at) => { if (at) api<WorktreeLook>('GET', `/api/machines/${m().id}/worktree?checkout=${encodeURIComponent(cid())}`).then((l) => setSeen({ at, l }), (e) => setSeen({ at, err: e.message })) }))
@@ -299,6 +321,7 @@ function NewSession(p: { project?: ProjectView; /** Starts without a project. An
     <Radios class="segment" label="Works in" value={tree() ? 'tree' : 'folder'} items={WORKS_IN} onChange={(v) => setApart({ at: spot(), on: v === 'tree', from: mine()?.from })}>{(x) => x.name}</Radios>
     <Show when={tree()} fallback={<Show when={busy()}>{(t) => <small class="warn-t" role="status">“{t().title}” is working in this folder. Wait for it, or use a new worktree.</small>}</Show>}>
       <Show when={look()?.l?.branches.length}><Select label="Start from" value={from() ?? ''} onChange={(from) => setApart({ at: spot(), on: true, from })} items={[...(look()!.l!.branch ? [] : [{ value: '', label: 'The current commit' }]), ...look()!.l!.branches.map((b) => ({ value: b, label: b }))]} /></Show>
+      <Show when={m().inventory?.named}><label class="f">Worktree name<input type="text" maxLength={60} placeholder="Chosen for you, such as brisk-otter" value={called()} onInput={(e) => setCalled(e.target.value)} /></label></Show>
       <small class="mut">A copy of the files on a branch of its own.{(home ?? defaults())?.setup ? ' The project’s setup command runs first.' : ''}<Show when={look()?.l?.changed}>{(n) => <span class="warn-t"> {n()} uncommitted {n() === 1 ? 'change' : 'changes'} in the folder {n() === 1 ? 'is' : 'are'} not in it.</span>}</Show></small></Show></div></Show>
   let comp: ComposerHandle | undefined
   // Not on phones, where it would raise the keyboard over the list, and not from under an open dialog.
@@ -306,7 +329,7 @@ function NewSession(p: { project?: ProjectView; /** Starts without a project. An
   onMount(write)
   const pick = (id: string) => { setCid(id); setBrowse(false); write() }
   const send = async (b: Payload) => {
-    const target: Target = { machineId: m().id, checkoutId: c()!.id, profileId: x()!.id, model: b.model }, r = await api('POST', '/api/threads', { ...b, target, permission: permission(), projectId: home?.id, worktree: tree() ? { from: from() || null } : null })
+    const target: Target = { machineId: m().id, checkoutId: c()!.id, profileId: x()!.id, model: b.model }, r = await api('POST', '/api/threads', { ...b, target, permission: permission(), projectId: home?.id, worktree: tree() ? { from: from() || null, name: called().trim() || undefined } : null })
     local.set('target:any', JSON.stringify(target)); void refresh().then(() => go('/s/' + r.id))
   }
   // Made once, because choosing here replaces the composer and the menu has to stay open.

@@ -96,7 +96,7 @@ export class Subs {
     for (const x of waiting) {
       if (!online() || (await this.list(id)).filter((y) => y.status === 'running').length >= t.parallel) break
       try {
-        await this.s.create(user, { machineId: t.machine_id, checkoutId: t.checkout_id, profileId: t.profile_id, model: t.model }, { text: x.prompt, actionId: 'sub-' + x.id, model: t.model, mode: 'default', effort: x.effort, attachments: [], from: 'parent' }, t.permission, t.parent, x.name, { from: null }, x.id)
+        await this.s.create(user, { machineId: t.machine_id, checkoutId: t.checkout_id, profileId: t.profile_id, model: t.model }, { text: x.prompt, actionId: 'sub-' + x.id, model: t.model, mode: 'default', effort: x.effort, attachments: [], from: 'parent' }, t.permission, t.parent, x.name, { from: null, name: x.name.trim().slice(0, 60) || undefined }, x.id)
       } catch (e: any) {
         if (!(await this.db.one(`select 1 from subs where id=$1 and status='queued'`, [x.id]))) continue // stopped meanwhile
         const late = x.created_at < Date.now() - PATIENCE, pass = e.status === 409 || !online()
@@ -175,7 +175,7 @@ export class Subs {
     await this.s.thread(user, x.parent_id)
     if (x.pm !== x.machine_id) return fail(409, 'The session that started this one is on another machine now, so this one cannot go on.')
     if (!this.s.links.online(x.machine_id)) return fail(409, 'The machine is offline. Nothing was sent.')
-    await this.s.remote(this.s.links.call(x.machine_id, 'worktree.create', { id: x.checkout_id, checkoutId: x.pc, name: x.name, from: null, setup: await this.s.setupOf(user, x.project) }, 330_000))
+    await this.s.remote(this.s.links.call(x.machine_id, 'worktree.create', { id: x.checkout_id, checkoutId: x.pc, name: x.name, again: true, from: null, setup: await this.s.setupOf(user, x.project) }, 330_000))
     const inv = (await this.db.one('select inventory from machines where id=$1', [x.machine_id]))!.inventory as Inventory, c = inv.checkouts.find((c) => c.id === x.checkout_id)
     await this.db.rows('update segments set branch=$2, path=coalesce($3,path) where id=$1', [x.segment, c?.branch ?? null, c?.path ?? null])
     await this.db.rows('update subs set clean=false where id=$1', [x.id])

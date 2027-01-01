@@ -23,15 +23,15 @@ export async function look(cwd: string): Promise<WorktreeLook> {
   return { why: null, branch: here, branches: [...branches], changed: status && !status.code ? status.out.toString().split('\0').filter(Boolean).length : null }
 }
 
-const slug = (s: string) => s.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40).replace(/^-+|-+$/g, '') || 'session'
-/** A new branch at a commit, in a folder of its own. `from` is a branch here or else on a remote; without it, what the folder is at. */
-export async function add(repo: string, cwd: string, path: string, name: string, tail: string, from: string | null): Promise<string> {
+/** A new branch at a commit, in a folder of its own. `from` is a branch here or else on a remote; without it, what the folder is at. With `again`, that branch itself is used if nothing else has it. */
+export async function add(repo: string, cwd: string, path: string, name: string, from: string | null, again = false): Promise<string> {
   let commit: string | null = null
   for (const ref of from ? [`refs/heads/${from}`, ...(await remotes(cwd)).map((r) => `refs/remotes/${r}/${from}`)] : ['HEAD']) if ((commit = await maybe(cwd, ['rev-parse', '--verify', '-q', ref + '^{commit}']))) break
   if (!commit) throw new GitError(from ? `The branch ${from} no longer exists.` : 'The repository needs a first commit before it can have worktrees.')
   // Never a branch that is already there: a failure below removes the one that was made.
-  let made = `sessions/${slug(name)}-${tail}`; for (let i = 2; await maybe(repo, ['rev-parse', '--verify', '-q', 'refs/heads/' + made]); i++) made = `sessions/${slug(name)}-${tail}-${i}`
+  let made = `sessions/${name}`; for (let i = 2; await maybe(repo, ['rev-parse', '--verify', '-q', 'refs/heads/' + made]); i++) made = `sessions/${name}-${i}`
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+  if (again && from && !(await run(repo, ['worktree', 'add', '--quiet', '--', path, from], undefined, undefined, SLOW)).code) return from
   try { await git(repo, ['worktree', 'add', '--quiet', '--no-track', '-b', made, path, commit], undefined, SLOW) } catch (e) { await removeWorktree(repo, path, made); throw e }
   return made
 }

@@ -6,6 +6,7 @@ import { hostname, tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { parseArgs } from 'node:util'
 import { AdapterName, Id } from '../protocol/index.ts'
+import { sweep } from './branches.ts'
 import { CONFIG_DIR, DATA_DIR, expand, loadConfig, loadCredential, LocalProfile, saveConfig, saveCredential, VERSION, watchConfig } from './config.ts'
 import { baseEnv, exec, profileEnv, quiesce } from './env.ts'
 import { branch, identity, toplevel } from './git.ts'
@@ -126,13 +127,13 @@ async function run() {
     if (next.hub !== cfg.hub || next.machineId !== cfg.machineId) console.log('The enrollment changed. Restart the daemon to use it.')
     r.reload(next)
   })
-  r.store.tidy(); await r.turns.check()
+  r.store.tidy(); await r.turns.check(); void sweep(r.store.worktrees().map((w) => w.path)).catch((e) => console.error('worktrees:', e.message))
   const survive = await r.turns.survive(); if (!survive) console.log('systemd does not give turns a group of their own here, so they end when this daemon does.')
   const link = new Link(r, cfg.hub, `${cfg.machineId}.${secret}`)
   let closing = false
   // Turns go on without the daemon and are found again by the next one, unless someone ends it by hand in a terminal.
   const stop = async (all = !survive) => {
-    if (closing) return; closing = r.closing = true; clearInterval(t); clearInterval(c)
+    if (closing) return; closing = r.closing = true; clearInterval(t); clearInterval(c); r.watch.stop()
     if (all) await r.stopAll('interrupted'); else { r.turns.leave(); await r.terminals.keep([]) }
     await link.stop(all ? 2000 : 300); process.exit(0)
   }
@@ -142,7 +143,7 @@ async function run() {
   })
   r.self = () => ({ build: up.build, selfUpdate: up.able, update: up.state }); r.onUpdate = () => up.retry(); link.onBuild = (b) => up.offer(b)
   await r.scan() // the hub must not see an inventory without them
-  link.connect(); void r.checkProfiles(); void takeOver().catch((e) => console.error('renaming:', e.message))
+  r.watch.start(); link.connect(); void r.checkProfiles(); void takeOver().catch((e) => console.error('renaming:', e.message))
   const t = setInterval(() => void r.checkProfiles(), 5 * 60_000)
   const c = setInterval(() => void r.turns.check().catch((e) => console.error('turns:', e.message)), 60_000)
   process.on('SIGINT', () => void stop(true)); process.on('SIGTERM', () => void stop())

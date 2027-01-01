@@ -6,7 +6,7 @@ import { ago, api, hub, local } from './api.ts'
 import { cap, Icon, Sheet, type IconName } from './ui.tsx'
 
 export type Action = { id: string; label: string; icon: IconName; /** Only listed once something is typed. */ quiet?: boolean; hint?: string; key?: string; run: () => void }
-type Row = { value: string; group: string; label: string; hint: string; key?: string; icon?: IconName; dot?: string; run: () => void }
+type Row = { value: string; group: string; /** The name of the project, when the group is one. */ project?: string; label: string; hint: string; key?: string; icon?: IconName; dot?: string; run: () => void }
 const mac = /Mac|iPhone|iPad/.test(navigator.platform)
 export const mod = mac ? '⌘' : 'Ctrl+'
 /** The shortcuts by name, as they are shown in tooltips, in the search and in the list of shortcuts. */
@@ -49,7 +49,7 @@ function recent(all: ThreadSummary[]) { const at = new Map(visits().map((id, i) 
 const KINDS = { find: ['Search', 'Search sessions and commands'], recent: ['Recent sessions', 'Recent sessions'], here: ['Actions', 'What do you want to do?'] } as const
 /**
  * `find` looks for sessions by title at once and by content through the hub, and runs commands. `recent` lists sessions as they were
- * last opened, with the previous one picked. `here` lists what can be done on this page.
+ * last opened, under their projects, with the previous one picked. `here` lists what can be done on this page.
  */
 export function Palette(p: { kind: keyof typeof KINDS; actions: Action[]; /** The session on the page. */ at?: string; go: (id: string) => void; onClose: () => void }) {
   const [title, hint] = KINDS[p.kind], here = p.kind === 'here'
@@ -59,19 +59,24 @@ export function Palette(p: { kind: keyof typeof KINDS; actions: Action[]; /** Th
     let live = true; const t = setTimeout(() => api('GET', '/api/state?q=' + encodeURIComponent(x)).then((r) => { if (live) setHits({ q: x, l: r.threads }) }, () => { if (live) setHits({ q: x, l: [] }) }), 160)
     onCleanup(() => { live = false; clearTimeout(t) })
   })
+  /** By when they were last opened, which the groups do not show. */
+  const latest = createMemo(() => p.kind === 'recent' ? recent(hub.state?.threads ?? []) : [])
   const rows = createMemo(() => {
-    const row = (t: ThreadSummary, group: string): Row => ({ value: t.id, group, label: t.title, hint: `${t.project ?? 'No project'} · ${t.label.machine} · ${t.waiting ? 'needs you' : t.run ? 'running' : ago(t.updatedAt)}`, dot: t.waiting ? 'wait' : t.run ? 'on' : '', run: () => p.go(t.id) })
-    const all = here ? [] : p.kind === 'recent' ? recent(hub.state?.threads ?? []) : hub.state?.threads ?? [], named = all.filter((t) => w() ? `${t.title} ${t.project ?? 'No project'} ${t.label.machine} ${t.label.profile} ${t.label.adapter}`.toLowerCase().includes(w()) : !t.archived).slice(0, w() ? 20 : p.kind === 'recent' ? 12 : 8), ids = new Set(named.map((t) => t.id))
-    return [...named.map((t) => row(t, 'Sessions')), ...(w().length > 1 && !here && hits().q === w() ? hits().l.filter((t) => !ids.has(t.id)).map((t) => row(t, 'Found in the conversation')) : []),
+    const row = (t: ThreadSummary, group: string, project?: string): Row => ({ value: t.id, group, project, label: t.title, hint: `${project ? '' : `${t.project ?? 'No project'} · `}${t.label.machine} · ${t.waiting ? 'needs you' : t.run ? 'running' : ago(t.updatedAt)}`, dot: t.waiting ? 'wait' : t.run ? 'on' : '', run: () => p.go(t.id) })
+    const all = here ? [] : p.kind === 'recent' ? latest() : hub.state?.threads ?? [], named = all.filter((t) => w() ? `${t.title} ${t.project ?? 'No project'} ${t.label.machine} ${t.label.profile} ${t.label.adapter}`.toLowerCase().includes(w()) : !t.archived).slice(0, w() ? 20 : p.kind === 'recent' ? 12 : 8), ids = new Set(named.map((t) => t.id))
+    // The project used last comes first. The rows are in the order they are shown, which the arrow keys follow.
+    const sessions = p.kind === 'recent' ? [...Map.groupBy(named, (t) => t.projectId ?? '')].flatMap(([id, l]) => l.map((t) => row(t, 'in:' + id, t.project ?? 'No project'))) : named.map((t) => row(t, 'Sessions'))
+    return [...sessions, ...(w().length > 1 && !here && hits().q === w() ? hits().l.filter((t) => !ids.has(t.id)).map((t) => row(t, 'Found in the conversation')) : []),
       ...(p.kind === 'recent' ? [] : p.actions).filter((a) => (w() || !a.quiet) && a.label.toLowerCase().includes(w())).map((a): Row => ({ value: 'do:' + a.id, group: here ? 'Here' : 'Commands', label: a.label, hint: a.hint ?? '', key: a.key, icon: a.icon, run: a.run }))]
   })
   const groups = createMemo(() => [...Map.groupBy(rows(), (r) => r.group)])
   // Something is always picked, so Enter works at once. The first row, until another is chosen.
-  const at = () => rows().some((r) => r.value === pick()) ? pick() : (p.kind === 'recent' && !w() && rows()[0]?.value === p.at && rows()[1] || rows()[0])?.value ?? null
+  const order = createMemo(() => { const l = new Set(rows().map((r) => r.value)); return latest().filter((t) => l.has(t.id)).map((t) => t.id) })
+  const at = () => rows().some((r) => r.value === pick()) ? pick() : (p.kind === 'recent' && !w() ? order()[0] === p.at && order()[1] || order()[0] : rows()[0]?.value) ?? null
   // A key that is still held from opening this must not choose anything. The key that opened the recent sessions goes on to the next one.
   const keys = (e: KeyboardEvent) => {
     if (e.key === 'Enter' && e.repeat) { e.preventDefault(); e.stopPropagation() }
-    else if (p.kind === 'recent' && commandOf(e) === 'recent') { e.preventDefault(); e.stopPropagation(); const l = rows(), i = l.findIndex((r) => r.value === at()); if (l.length) setPick(l[(i + 1) % l.length]!.value) }
+    else if (p.kind === 'recent' && commandOf(e) === 'recent') { e.preventDefault(); e.stopPropagation(); const l = order(), i = l.indexOf(at() ?? ''); if (l.length) setPick(l[(i + 1) % l.length]!) }
   }
   const id = createUniqueId(), items = createMemo(() => combobox.collection({ items: rows() }))
   const service = useMachine(combobox.machine as combobox.Machine<Row>, () => ({
@@ -80,7 +85,7 @@ export function Palette(p: { kind: keyof typeof KINDS; actions: Action[]; /** Th
     onValueChange: (e: { value: string[] }) => { const r = rows().find((r) => r.value === e.value[0]); if (r) { p.onClose(); setTimeout(r.run) } }, // closing gives the focus back first, and then the action may move it
   })), box = createMemo(() => combobox.connect(service, normalizeProps))
   return <Sheet title={title} onClose={p.onClose} bare><div {...box().getRootProps()} ref={(e) => e.addEventListener('keydown', keys, true)}><input {...box().getInputProps()} class="find" aria-label={hint} />
-    <div {...box().getContentProps()} class="found" aria-label="Results"><For each={groups()}>{([g, l]) => <div {...box().getItemGroupProps({ id: g })}><div {...box().getItemGroupLabelProps({ htmlFor: g })} class="label">{g}</div>
+    <div {...box().getContentProps()} class="found" aria-label="Results"><For each={groups()}>{([g, l]) => <div {...box().getItemGroupProps({ id: g })}><div {...box().getItemGroupLabelProps({ htmlFor: g })} class="label" classList={{ 'of-project': !!l[0]!.project }}><Show when={l[0]!.project} fallback={g}>{(name) => <><Icon n={g === 'in:' ? 'host' : 'folder'} /><span class="clip">{name()}</span></>}</Show></div>
       <For each={l}>{(r) => <div {...box().getItemProps({ item: r, persistFocus: true })}><Show when={r.icon} fallback={<Show when={r.dot}><span class={'dot ' + r.dot} /></Show>}><Icon n={r.icon!} /></Show><span class="clip">{r.label}</span><Show when={r.hint}><small class="clip push">{r.hint}</small></Show><Show when={r.key}><kbd class="push">{r.key}</kbd></Show></div>}</For></div>}</For>
       <Show when={!rows().length}><p class="mut pad" role="status">{w().length > 1 && !here && hits().q !== w() ? 'Searching…' : 'Nothing found.'}</p></Show></div></div></Sheet>
 }

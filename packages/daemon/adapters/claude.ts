@@ -4,7 +4,7 @@ import { constants, existsSync, readdirSync, readFileSync } from 'node:fs'
 import { copyFile, cp, mkdir, rename, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { Query, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
+import type { Query, SDKMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
 import { LIMITS, type FileDiff, type Limits } from '../../protocol/index.ts'
 import type { LocalProfile } from '../config.ts'
 import { exec, profileEnv } from '../env.ts'
@@ -102,6 +102,21 @@ export const claude: Adapter = {
     // Commands and agents that go on after the answer. Claude reports back when they end, so the input stays open for that, and for the user.
     let tasks: string[] = [], resting = false, soon: NodeJS.Timeout | undefined
     const works = () => { if (resting) { resting = false; clearTimeout(soon); c.background!(null) } }
+    /** Subagents that work. One in the foreground is over with its tool call, one in the background says so itself. */
+    const agents = new Map<string, { name: string; kind?: string; tool?: string; behind?: boolean; listed?: boolean }>(); let told = '[]'
+    const tellAgents = () => { const l = [...agents].map(([id, a]) => ({ id, name: a.name, kind: a.kind })), s = JSON.stringify(l); if (s !== told) { told = s; c.agents?.(l) } }
+    const isAgent = (t: { task_type?: string; subagent_type?: string; ambient?: boolean }) => !t.ambient && t.subagent_type !== 'main-session' && (t.task_type === 'local_agent' || t.task_type === 'local_workflow')
+    const follow = (m: SDKMessage) => {
+      if (m.type !== 'system') return
+      if (m.subtype === 'task_started' && isAgent(m)) agents.set(m.task_id, { name: m.description, kind: m.task_type === 'local_workflow' ? 'workflow' : m.subagent_type, tool: m.tool_use_id, behind: m.is_backgrounded })
+      else if (m.subtype === 'task_notification') agents.delete(m.task_id)
+      else if (m.subtype === 'task_updated') { const a = agents.get(m.task_id); if (['completed', 'failed', 'killed', 'paused'].includes(m.patch.status ?? '')) agents.delete(m.task_id); else if (a) { a.name = m.patch.description ?? a.name; a.behind = m.patch.is_backgrounded ?? a.behind } }
+      else if (m.subtype === 'background_tasks_changed') {
+        for (const t of m.tasks) if (isAgent(t)) agents.set(t.task_id, { ...agents.get(t.task_id), name: t.description, kind: t.subagent_type ?? agents.get(t.task_id)?.kind, behind: true, listed: true })
+        for (const [id, a] of agents) if (a.listed && !m.tasks.some((t) => t.task_id === id)) agents.delete(id)
+      } else return
+      tellAgents()
+    }
     let q: Query | undefined, result: Outcome | undefined, effort = c.effort ?? null, model = c.model ?? null, mode = c.mode
     /** Messages it has not read yet, by the id under which Claude repeats each one when it reads it. */
     const unread = new Map<string, string>(); let order = Promise.resolve()
@@ -139,6 +154,7 @@ export const claude: Adapter = {
       let context = 0, msg = '', nativeId = c.nativeId ?? undefined
       try {
         for await (const m of q) {
+          follow(m)
           if (m.type === 'system' && m.subtype === 'init') {
             nativeId = m.session_id
             if (c.profile.auth === 'subscription' && m.apiKeySource && m.apiKeySource !== 'none' && (m.apiKeySource as string) !== 'oauth') { cancelled = true; q.close(); return { status: 'failed', nativeId, error: 'Claude reported API-key authentication for a subscription login. The turn was stopped.' } }
@@ -170,6 +186,7 @@ export const claude: Adapter = {
           } else if (m.type === 'user' && Array.isArray(m.message.content)) {
             for (const b of m.message.content) {
               if (b.type !== 'tool_result') continue
+              for (const [id, a] of agents) if (a.tool === b.tool_use_id && !a.behind) { agents.delete(id); tellAgents() }
               const out = clean(typeof b.content === 'string' ? b.content : (b.content ?? []).map((x: any) => x.type === 'text' ? x.text : `[${x.type}]`).join('\n')), r = m.tool_use_result as any
               const code = out.match(/^(?:Error: )?Exit code (\d+)/)?.[1], declined = /user denied this action/i.test(out)
               if (Array.isArray(b.content)) for (const x of b.content) if (x.type === 'image' && x.source.type === 'base64') c.image(b.tool_use_id, { data: x.source.data })

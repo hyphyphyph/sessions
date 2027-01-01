@@ -57,3 +57,15 @@ test('Alt+Enter: deny with a note, copy, and a draft is not sent by it', async (
   expect((await w.admin.thread(two))!.seq).toBe(seq); expect(await p.locator('.composer textarea').inputValue()).toBe('a draft'); await p.locator('.composer textarea').fill('')
   await p.evaluate(() => (document.activeElement as HTMLElement).blur()); await key('?'); await dialog('Keyboard shortcuts').waitFor(); expect(await dialog('Keyboard shortcuts').innerText()).toMatch(/F2/); await p.screenshot({ path: join(shots, '132-shortcuts.png') }); await key('Escape'); expect(errors).toEqual([])
 }, 30_000)
+
+test('recent sessions are under their projects, and the previous one is picked also in another', async () => {
+  const home = { ...(await w.target('snotrock')), checkoutId: 'home' }, free = await w.admin.start(home, 'Without a project'); await w.admin.idle(free)
+  for (const [id, text] of [[one, 'First one'], [free, 'Without a project'], [three, 'Third one']] as const) { await p.goto(`${w.origin}/s/${id}`); await p.locator('.bubble').getByText(text, { exact: true }).first().waitFor() }
+  const names = () => p.locator('.found .label').allInnerTexts(), group = (name: string) => p.locator('.found').getByRole('group', { name, exact: true })
+  await key('Control+e'); await dialog('Recent sessions').waitFor(); expect(await names()).toEqual(['Outboard', 'No project']); expect(await lit()).toMatch(/^Without a project/); await p.screenshot({ path: join(shots, '133-recent-projects.png') })
+  expect(await group('Outboard').getByRole('option').allInnerTexts()).toEqual([expect.stringMatching(/^Third one/), expect.stringMatching(/^First one/), expect.stringMatching(/^Second one/)]); expect(await group('No project').getByRole('option').count()).toBe(1)
+  // The same key goes on by when they were opened; the arrows go through the list as it is shown.
+  await key('Control+e'); expect(await lit()).toMatch(/^First one/); await key('ArrowDown'); expect(await lit()).toMatch(/^Second one/); await key('ArrowDown'); expect(await lit()).toMatch(/^Without a project/)
+  await p.keyboard.type('outboard'); await until('filtered', async () => (await names())[0] === 'Outboard' && !(await names()).includes('No project')); await key('Escape'); await gone('Recent sessions')
+  await p.setViewportSize({ width: 390, height: 780 }); await key('Control+e'); await dialog('Recent sessions').waitFor(); await sleep(150); await p.screenshot({ path: join(shots, '134-recent-phone.png') }); expect(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true); await key('Enter'); await at(free); expect(errors).toEqual([])
+}, 40_000)

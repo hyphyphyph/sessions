@@ -24,7 +24,7 @@ function callTool(t: NonNullable<RunContext['tools']>, name: string, input: obje
   })
 }
 
-/** Obeys "!" lines in the user's message: !say, !sleep, !write, !run, !shot, !limit, !env, !tool, !agent, !bg. Anything else is echoed. Commands really run after approval. */
+/** Obeys "!" lines in the user's message: !say, !sleep, !write, !run, !shot, !limit, !env, !tool, !agent, !agents, !bg. Anything else is echoed. Commands really run after approval. */
 export const simulated: Adapter = {
   async check(p) {
     if (existsSync(join(p.configDir, 'signed-out'))) return { status: 'signed_out', version: 'simulated', fix: `Run: jibjarb login ${p.id}`, ...OFFER }
@@ -65,12 +65,13 @@ export const simulated: Adapter = {
         else if (op === 'propose') { const a = await c.ask({ tool: 'Plan', command: arg.replaceAll('\\n', '\n'), canReply: true }); if (a.decision === 'allow') planning = false; say(a.decision === 'allow' ? 'Plan approved.' : `Plan declined: ${a.message ?? 'no reason'}`) }
         else if (op === 'ask') { const [question, ...options] = arg.split('|'), a = await c.ask({ tool: 'Question', command: question!, questions: [{ question: question!, header: 'Choice', multiSelect: false, options: options.map((label) => ({ label, description: `Use ${label}` })) }] }); say(a.decision === 'allow' ? `You chose ${a.answers?.[question!]}.` : 'Skipped.') }
         else if (op === 'bg') { const [ms, ...name] = arg.split(' '); bg = { end: Date.now() + Number(ms), name: name.join(' ') } }
+        else if (op === 'agents') c.agents?.(arg.split('|').filter(Boolean).map((name, i) => ({ id: 'a' + i, name, kind: 'general-purpose' })))
         else if (op === 'md') c.text('md' + n++, arg.replaceAll('\\n', '\n'))
         else if (op === 'tool') { const at = arg.indexOf(' '); say(`Tool: ${c.tools ? await callTool(c.tools, at < 0 ? arg : arg.slice(0, at), at < 0 ? {} : JSON.parse(arg.slice(at))) : 'none'}\n\n`) }
         else if (op === 'agent') {
-          const parent = c.nested ? item : undefined; c.emit({ type: 'tool_started', item, name: 'Agent', summary: arg })
+          const parent = c.nested ? item : undefined; c.agents?.([{ id: item, name: arg, kind: 'Explore' }]); c.emit({ type: 'tool_started', item, name: 'Agent', summary: arg })
           for (const i of ['a', 'b']) { await sleep(300); c.emit({ type: 'tool_started', item: item + i, name: 'Read', summary: `${i}.c`, parent }); c.emit({ type: 'tool_finished', item: item + i, status: 'completed', output: 'x' }) }
-          if (parent) c.emit({ type: 'text', item: item + 't', delta: 'The subagent looked at **two files**.', parent }); await sleep(600); c.emit({ type: 'tool_finished', item, status: 'completed', output: 'Two files found.' })
+          if (parent) c.emit({ type: 'text', item: item + 't', delta: 'The subagent looked at **two files**.', parent }); await sleep(600); c.agents?.([]); c.emit({ type: 'tool_finished', item, status: 'completed', output: 'Two files found.' })
         }
         else if (op === 'read') { c.emit({ type: 'tool_started', item, name: 'Read', summary: arg }); c.emit({ type: 'tool_finished', item, status: 'completed', output: '1\tcontents' }) }
         else if (op === 'shot') { c.emit({ type: 'tool_started', item, name: 'Screenshot', summary: arg }); c.image(item, { data: readFileSync(join(c.cwd, arg)).toString('base64') }); c.emit({ type: 'tool_finished', item, status: 'completed', output: '[image]' }) }

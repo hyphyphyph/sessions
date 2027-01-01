@@ -65,6 +65,7 @@
     "check:live": "node scripts/build.mjs && tsx tests/live.check.ts",
     "check:live-subs": "node scripts/build.mjs && tsx tests/subsessions.check.ts",
     "check:live-background": "node scripts/build.mjs && tsx tests/background.check.ts",
+    "check:live-reality": "node scripts/build.mjs && tsx tests/reality.check.ts",
     "check:live-restart": "node scripts/build.mjs && tsx tests/survive.check.ts",
     "check:speed": "node scripts/build.mjs && tsx tests/speed.check.ts",
     "check:codex": "tsx tests/codex.check.ts",

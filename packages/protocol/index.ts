@@ -61,6 +61,8 @@ const daemonBodies = [
   }),
   /** The agent has answered and waits for what it left running. Null: it works again. Only a state, not kept in the history. */
   z.object({ type: z.literal('background'), tasks: z.array(z.string().max(300)).max(20).nullable() }),
+  /** All subagents that work now, also in the background. Only a state too. */
+  z.object({ type: z.literal('agents'), agents: z.array(z.object({ id: z.string().max(200), name: z.string().max(300), /** Its type, such as Explore. */ kind: z.string().max(100).optional() })).max(50) }),
   /** A message was given to an agent that waited like that. The hub keeps it as a message of the user. */
   z.object({ type: z.literal('said'), actionId: Id, text: z.string().max(LIMITS.prompt) }),
   z.object({ type: z.literal('approval_resolved'), approvalId: Id, decision: z.enum(['allow', 'deny', 'expired', 'cancelled']), reply: z.string().max(8000).nullish() }),
@@ -115,8 +117,11 @@ export const ProjectName = z.string().trim().max(100).regex(/^[\p{L}\p{N}_][\p{L
 /** A folder inside the projects folder, such as `code/games`. Empty for the projects folder itself. */
 export const FolderPath = z.string().max(4096).refine((p) => !p || p.split('/').every((s) => s && !s.startsWith('.') && !s.includes('\0')), 'Not a folder inside the projects folder.')
 export type Folder = { name: string; /** Already a project, so no other goes inside. */ repo: boolean }
-export const Checkout = z.object({ id: Id, projectId: Id, project: z.string().max(100), path: z.string().max(4096), branch: z.string().max(300).nullish(), worktree: z.boolean(), /** When Git last changed something in it. */ activeAt: z.number().optional() })
+export const Checkout = z.object({ id: Id, projectId: Id, project: z.string().max(100), path: z.string().max(4096), branch: z.string().max(300).nullish(), worktree: z.boolean(), /** What a worktree is called. */ name: z.string().max(100).optional(), /** When Git last changed something in it. */ activeAt: z.number().optional() })
 export type Checkout = z.infer<typeof Checkout>
+/** A branch or a worktree that an agent made by itself, and that is still there. */
+export const Made = z.object({ thread: z.string().max(100), /** Of the worktree. Null for only a branch. */ path: z.string().max(4096).nullable(), branch: z.string().max(300).nullable() })
+export type Made = z.infer<typeof Made>
 /** In place of a checkout: the home directory, for sessions without a project. Any number may work there at once. */
 export const HOME = 'home'
 /** How far a daemon has come with installing the hub's version of itself. */
@@ -129,7 +134,7 @@ export const Inventory = z.object({ hostname: z.string().max(255), osUser: z.str
   /** The home directory. Absent on daemons that cannot run sessions without a project. */
   home: z.string().max(4096).optional(),
   /** SHA-256 of the running client, and whether it can update itself. Absent on daemons that predate updates. */
-  build: Build.optional(), selfUpdate: z.boolean().optional(), /** Can list and delete branches. */ branches: z.boolean().optional(), /** Can make worktrees. */ worktrees: z.boolean().optional(), /** Can list and delete all worktrees on the machine. */ trees: z.boolean().optional(), /** Can open a terminal. `sudo`: whether the daemon may gain privileges at all. */ terminal: z.object({ sudo: z.boolean() }).optional(), /** Can give agents the tools for sub-sessions. */ subs: z.boolean().optional(), /** Takes attached files that are not images. */ files: z.boolean().optional(), /** Can take a whole conversation along to another login. */ carry: z.boolean().optional(), update: UpdateState.optional() })
+  build: Build.optional(), selfUpdate: z.boolean().optional(), /** Can list and delete branches. */ branches: z.boolean().optional(), /** Can make worktrees. */ worktrees: z.boolean().optional(), /** Can list and delete all worktrees on the machine. */ trees: z.boolean().optional(), /** Worktrees have names, which can be chosen and changed. */ named: z.boolean().optional(), /** What sessions made by themselves. Absent on daemons that do not look for it. */ made: z.array(Made).max(500).optional(), /** Can open a terminal. `sudo`: whether the daemon may gain privileges at all. */ terminal: z.object({ sudo: z.boolean() }).optional(), /** Can give agents the tools for sub-sessions. */ subs: z.boolean().optional(), /** Takes attached files that are not images. */ files: z.boolean().optional(), /** Can take a whole conversation along to another login. */ carry: z.boolean().optional(), update: UpdateState.optional() })
 export type Inventory = z.infer<typeof Inventory>
 
 // ---- git transfer ----
@@ -152,30 +157,33 @@ const Sha = z.string().regex(/^[0-9a-f]{40,64}$/)
 export const BranchName = z.string().max(250).regex(/^[^-\x00-\x20\x7f~^:?*[\\][^\x00-\x20\x7f~^:?*[\\]*$/)
 /** The commits are those the user saw. Null leaves that copy alone. */
 export const BranchDelete = z.object({ name: BranchName, local: Sha.nullable(), remote: Sha.nullable(), force: z.boolean(), /** The worktree that goes with the local branch, as the user saw it. */ worktree: z.object({ path: z.string().max(4096), changed: z.number().int().min(0) }).nullish() })
+export type BranchDelete = z.infer<typeof BranchDelete>
 export type BranchCopy = { sha: string; /** "content": the changes are in the default branch, but as other commits. */ merged: 'yes' | 'content' | 'no' }
 export type BranchView = {
   name: string; /** The default branch. */ base: boolean; local: BranchCopy | null; remote: BranchCopy | null; at: number; author: string; subject: string
   /** Against the default branch. */ ahead: number; behind: number; /** Commits only here, and only on the remote. */ unpushed: number; unpulled: number; /** The folder that has it checked out. */ usedIn: string | null
   /** Set when that folder is a worktree, which is deleted with the branch: its uncommitted changes, and why it has to stay. Missing from older daemons. */ tree?: { changed: number; why: string | null } | null
+  /** Another branch or a tag here has the commits of the local copy. */ kept?: boolean
 }
 export type BranchList = { base: string | null; remote: string | null; /** Why the remote could not be asked. */ error: string | null; /** Older branches left out. */ more: number; branches: BranchView[] }
 /** Whether deleting these copies leaves commits that are neither merged nor in the copy that stays. */
-export const losesWork = (b: Pick<BranchView, 'local' | 'remote' | 'unpushed' | 'unpulled'>, local: boolean, remote: boolean) =>
-  (local && b.local?.merged === 'no' && !(b.remote && !remote && !b.unpushed)) || (remote && b.remote?.merged === 'no' && !(b.local && !local && !b.unpulled))
+export const losesWork = (b: Pick<BranchView, 'local' | 'remote' | 'unpushed' | 'unpulled' | 'kept'>, local: boolean, remote: boolean) =>
+  (local && b.local?.merged === 'no' && !b.kept && !(b.remote && !remote && !b.unpushed)) || (remote && b.remote?.merged === 'no' && !(b.local && !local && !b.unpulled))
 
+export const TreeName = z.string().trim().min(1).max(60).regex(/^[^\p{Cc}]*$/u)
 /** A worktree as the user saw it. `repo` and `path` are as listed, and `branch` is null when none is checked out. */
 export const WorktreeDelete = z.object({ repo: z.string().min(1).max(4096), path: z.string().min(1).max(4096), branch: BranchName.nullable(), head: Sha, changed: z.number().int().min(0), /** Delete the branch too. */ withBranch: z.boolean(), /** Needed when commits or uncommitted changes would be lost. */ force: z.boolean() })
 export type WorktreeDelete = z.infer<typeof WorktreeDelete>
 /** A worktree on a machine, in any repository there. The folder of the repository itself is not one. */
 export type TreeInfo = {
-  /** The Git directory all worktrees of the repository share. */ repo: string; path: string; project: string; /** The default branch of the repository. */ base: string | null
+  /** The Git directory all worktrees of the repository share. */ repo: string; path: string; /** Missing when it was not made here. */ name?: string; project: string; /** The default branch of the repository. */ base: string | null
   branch: string | null; /** That branch is the default one, which always stays. */ isBase: boolean; head: string; subject: string; /** When the last commit was made. */ at: number
   merged: BranchCopy['merged']; /** Against the default branch. */ ahead: number; behind: number; /** Commits that are nowhere else once it is deleted, with its branch if it has one. */ loses: boolean
-  /** Uncommitted files. */ changed: number; /** Why it cannot be deleted. */ why: string | null; /** The folder was deleted by hand, and only Git still lists it. */ missing: boolean
+  /** Uncommitted files. */ changed: number; /** Why it cannot be deleted. */ why: string | null; /** The folder was deleted by hand, and only Git still lists it. */ missing: boolean; /** Commits were made in it. Without any, being merged says nothing about whether the work is done. Missing from older daemons. */ worked?: boolean
 }
 export type TreeList = { trees: TreeInfo[]; /** Left out, because there are too many. */ more: number; /** What could not be read or asked. */ errors: string[] }
 /** With the sessions that work in it. `others` counts those of other people which are not archived. */
-export type WorktreeView = TreeInfo & { sessions: { id: string; title: string; archived: boolean }[]; others: number }
+export type WorktreeView = TreeInfo & { sessions: { id: string; title: string; archived: boolean; /** Its agent made this worktree, but the session itself is somewhere else. */ made?: boolean }[]; others: number }
 export type WorktreeList = Omit<TreeList, 'trees'> & { trees: WorktreeView[] }
 
 /** How a new worktree is made ready: ignored files to bring along, and a command to run. */
@@ -213,7 +221,8 @@ export const Rpc = {
   'runs.status': z.object({ runIds: z.array(Id).max(1000) }),
   'approval.resolve': z.object({ runId: Id, generation: z.number(), approvalId: Id, decision: z.enum(['allow', 'deny']), message: z.string().max(4000).nullish(), answers: z.record(z.string(), z.string().max(4000)).nullish() }),
   'files.search': z.object({ checkoutId: Id, query: z.string().max(200) }),
-  'checkout.diff': z.object({ checkoutId: Id }),
+  /** `tree`: of a worktree that a session made by itself, instead. */
+  'checkout.diff': z.object({ checkoutId: Id, tree: z.string().max(4096).optional() }),
   'handoff.inspect': z.object({ checkoutId: Id }),
   'handoff.check': z.object({ projectId: Id, base: z.string() }),
   'handoff.export': z.object({ checkoutId: Id, digest: z.string(), untracked: z.array(z.string()).max(LIMITS.files) }),
@@ -228,8 +237,10 @@ export const Rpc = {
   /** All worktrees on the machine. `fetch` asks the remotes first. */
   'worktrees.list': z.object({ fetch: z.boolean() }),
   'worktrees.delete': WorktreeDelete,
+  /** Only what it is called: its folder and branch stay, because the agent finds its conversation by the folder. */
+  'worktrees.rename': z.object({ path: z.string().min(1).max(4096), name: TreeName }),
   /** The same id gives the same worktree again. It is made ready by the first turn in it. `handoff.discard` takes back one that was never used. */
-  'worktree.create': z.object({ id: Id, checkoutId: Id, name: z.string().max(200), from: BranchName.nullable(), setup: WorktreeSetup }),
+  'worktree.create': z.object({ id: Id, checkoutId: Id, name: z.string().max(200), /** What to call it. Without one it gets a friendly name. */ label: TreeName.optional(), /** It was deleted and comes back. */ again: z.boolean().optional(), from: BranchName.nullable(), setup: WorktreeSetup }),
   /** Commits the work in `child` and merges it into the checkout `into`. Without `merge` it only commits. */
   'sub.merge': z.object({ child: Id, into: Id, merge: z.boolean(), name: z.string().max(200) }),
   /** Deletes the worktree and branch of `child` if everything in it is in `into`. */
@@ -268,6 +279,7 @@ export type RpcResult = {
   'worktree.look': WorktreeLook
   'worktrees.list': TreeList
   'worktrees.delete': { error: string | null }
+  'worktrees.rename': { ok: true }
   'worktree.create': { checkoutId: string }
   'sub.merge': SubMerge
   'sub.tidy': { gone: boolean; /** Why it stays, or what is left of it. */ why: string | null }
@@ -294,7 +306,7 @@ export const ToHub = z.discriminatedUnion('t', [
 ])
 export type ToHub = z.infer<typeof ToHub>
 export const ToDaemon = z.discriminatedUnion('t', [
-  z.object({ t: z.literal('welcome'), protocol: z.number(), machineId: Id, build: Build.optional(), /** This hub accepts image events. */ images: z.boolean().optional(), /** This hub knows sub-sessions. */ subs: z.boolean().optional(), /** And `background`. */ background: z.boolean().optional() }),
+  z.object({ t: z.literal('welcome'), protocol: z.number(), machineId: Id, build: Build.optional(), /** This hub accepts image events. */ images: z.boolean().optional(), /** This hub knows sub-sessions. */ subs: z.boolean().optional(), /** And `background`. */ background: z.boolean().optional(), /** And `agents`. */ agents: z.boolean().optional() }),
   z.object({ t: z.literal('answer'), id: Id, ok: z.boolean(), text: z.string().max(200_000) }),
   z.object({ t: z.literal('ack'), upTo: z.number() }),
   z.object({ t: z.literal('term_in'), owner: Id, data: TermIn }),
@@ -339,7 +351,7 @@ export type SubView = { id: string; name: string; threadId: string | null; statu
 export type ThreadSummary = {
   id: string; title: string; /** Null without a project. */ project: string | null; projectId: string | null; pinned: boolean; archived: boolean; updatedAt: number
   target: Target; label: TargetLabel; path: string; branch: string | null; /** Works in a worktree. */ worktree: boolean; permission: Permission | null
-  run: { id: string; status: RunStatus; startedAt: number; /** It has answered, and waits for these. */ background: string[] | null } | null; waiting: boolean; lastStatus: RunStatus | null; contextPending: boolean; seq: number; /** The last turn was cut short by a restart and goes on by itself. */ resumes: boolean; /** Started by a schedule. */ scheduled: boolean; /** The session that started this one. */ parentId: string | null; subs: SubView[]; /** Its worktree was deleted after merging, and comes back with the next message. */ tidied: boolean
+  run: { id: string; status: RunStatus; startedAt: number; /** It has answered, and waits for these. */ background: string[] | null; /** Subagents that work now. */ agents: { id: string; name: string; kind?: string }[] } | null; waiting: boolean; lastStatus: RunStatus | null; contextPending: boolean; seq: number; /** The last turn was cut short by a restart and goes on by itself. */ resumes: boolean; /** Started by a schedule. */ scheduled: boolean; /** The session that started this one. */ parentId: string | null; subs: SubView[]; /** Its worktree was deleted after merging, and comes back with the next message. */ tidied: boolean
   /** Follow-ups the agent has not read. */ pending: Pending[]
 }
 export type MachineView = { id: string; name: string; online: boolean; revoked: boolean; lastSeen: number | null; fingerprint: string; inventory: Inventory | null; granted: boolean

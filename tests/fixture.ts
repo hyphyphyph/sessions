@@ -104,7 +104,7 @@ export async function world(opts: { machines?: string[]; approvalTtl?: number; h
     async addMachine(name: string, o: { seed?: string; approve?: (code: string, terminal: string) => Promise<void> } = {}) {
       const d = join(dir, name), repo = join(d, 'outboard')
       mkdirSync(d, { recursive: true }); git(d, 'clone', '-q', o.seed ?? seed, repo)
-      const env = { PATH: process.env.PATH, HOME: d, USER: 'agent', LANG: 'C.UTF-8', SESSIONS_SIMULATE: '1', SESSIONS_CONFIG_DIR: join(d, 'config'), SESSIONS_DATA_DIR: join(d, 'data'), SESSIONS_APPROVAL_TTL_MS: String(opts.approvalTtl ?? 600_000), SESSIONS_ALONE_MS: '20000', ANTHROPIC_API_KEY: 'sk-ant-should-never-reach-a-child-0000', CLAUDE_CONFIG_DIR: '/nonexistent/inherited' }
+      const env = { PATH: process.env.PATH, HOME: d, USER: 'agent', LANG: 'C.UTF-8', SESSIONS_SIMULATE: '1', SESSIONS_CONFIG_DIR: join(d, 'config'), SESSIONS_DATA_DIR: join(d, 'data'), SESSIONS_APPROVAL_TTL_MS: String(opts.approvalTtl ?? 600_000), SESSIONS_ALONE_MS: '20000', SESSIONS_WATCH_MS: '1000', ANTHROPIC_API_KEY: 'sk-ant-should-never-reach-a-child-0000', CLAUDE_CONFIG_DIR: '/nonexistent/inherited' }
       const p = spawn(process.execPath, [cli, 'enroll', origin, '--name', name], { env, stdio: ['ignore', 'pipe', 'pipe'] })
       let out = ''; p.stdout.on('data', (x) => out += x); p.stderr.on('data', (x) => out += x)
       const code = (await until('enrollment code', () => out.match(/^\s+([A-Z2-9]{4} [A-Z2-9]{4})$/m)))[1]!
