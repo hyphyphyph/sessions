@@ -99,7 +99,7 @@ test('the new-session page: pick, search, create, switch machine, send', async (
   expect(await box.inputValue()).toBe('!say from here'); await box.press('Enter'); await p.waitForURL(/\/s\//); await p.locator('.md').getByText('from here').waitFor(); const t = (await w.admin.state()).threads[0]; expect(t).toMatchObject({ project: 'rocket', label: { machine: 'snotrock', profile: 'Work' } })
   await p.getByRole('link', { name: 'New session' }).click(); await until('remembered', async () => (await picked()) === 'rocket'); expect(await projects.getByRole('option').first().innerText()).toContain('rocket')
   // The next one starts where this one went, unless that is gone.
-  await p.getByRole('button', { name: 'New project' }).click(); await p.getByRole('button', { name: /code\/games\. Change$/ }).waitFor(); await p.getByRole('button', { name: 'Back to projects' }).click(); await p.evaluate(() => { for (const k of Object.keys(localStorage)) if (k.includes('place:')) localStorage.setItem(k, '/not/there') }); await p.getByRole('button', { name: 'New project' }).click(); await p.getByRole('button', { name: /snotrock\. Change$/ }).waitFor(); await p.context().close()
+  await p.getByRole('button', { name: 'New project' }).click(); await p.getByRole('button', { name: /code\/games\. Change$/ }).waitFor(); await p.getByRole('button', { name: 'Back to projects' }).click(); await p.evaluate(() => { for (const k of Object.keys(localStorage)) if (k.includes('place:')) localStorage.setItem(k, '/not/there') }); await p.getByRole('button', { name: 'New project' }).click(); await p.getByRole('button', { name: /^Location: .*snotrock\. Change$/ }).waitFor(); await p.context().close()
 }, 40_000)
 
 test('it fits a phone', async () => {
