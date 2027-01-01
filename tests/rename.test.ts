@@ -11,7 +11,10 @@ const able = existsSync(SYSTEMD) && spawnSync('dbus-daemon', ['--version']).stat
 let w: World, own: ChildProcess, env: Record<string, string>, home = '', units = '', served = '', bin = '', lib = ''
 const ctl = (...a: string[]) => { const r = spawnSync('systemctl', ['--user', ...a], { env }); return r.stdout.toString().trim() }
 const hash = (f: string) => createHash('sha256').update(readFileSync(f)).digest('hex'), machine = async () => (await w.admin.state()).machines[0]
-const on = (build: string) => until('online with that build', async () => { const m = await machine(); return m.online && m.inventory.build === build && m.inventory.profiles.every((p: any) => p.status === 'ready') }, 25_000)
+const on = (build: string) => until('online with that build', async () => { const m = await machine(); return m.online && m.inventory.build === build && m.inventory.profiles.every((p: any) => p.status === 'ready') }, 25_000).catch(async (e) => {
+  const m = await machine(), log = (f: string) => existsSync(f) ? readFileSync(f, 'utf8').slice(-3000) : '(none)'
+  throw new Error([e.message, JSON.stringify({ online: m.online, build: m.inventory?.build, want: build, update: m.update, profiles: m.inventory?.profiles?.map((p: any) => p.status) }), ...['sessions', 'jibjarb'].map((u) => ctl('show', u, '-p', 'LoadState,LoadError,ActiveState,SubState,Result,ExecMainStatus,NRestarts')), 'service: ' + log(join(w.dir, 'service.log')), 'systemd: ' + log(join(w.dir, 'systemd.log'))].join('\n'))
+})
 const publish = (client: string) => { cpSync(client, join(served, 'sessions.mjs')); return w.restartHub() }
 let old = ''
 /** As the installer left it before. */
@@ -20,7 +23,7 @@ function before() {
   writeFileSync(join(bin, 'sessions'), `#!/bin/sh\nexec "${process.execPath}" "${lib}" "$@"\n`); chmodSync(join(bin, 'sessions'), 0o755)
   writeFileSync(join(units, 'sessions.service'), `[Unit]\nDescription=Sessions daemon\nAfter=network-online.target\n\n[Service]\nExecStart=${bin}/sessions run\nEnvironment=PATH=${env.PATH}\nRestart=always\nRestartSec=3\nKillMode=mixed\nTimeoutStopSec=25\nNoNewPrivileges=yes\n\n[Install]\nWantedBy=default.target\n`)
   // What someone added to it. The daemon only finds its data with this.
-  mkdirSync(join(units, 'sessions.service.d'), { recursive: true }); writeFileSync(join(units, 'sessions.service.d/mine.conf'), '[Service]\n' + Object.entries(w.machines.snotrock!.env).filter(([k]) => k.startsWith('SESSIONS_')).map(([k, v]) => `Environment=${k}=${v}\n`).join(''))
+  mkdirSync(join(units, 'sessions.service.d'), { recursive: true }); writeFileSync(join(units, 'sessions.service.d/mine.conf'), '[Service]\n' + Object.entries(w.machines.snotrock!.env).filter(([k]) => k.startsWith('SESSIONS_')).map(([k, v]) => `Environment=${k}=${v}\n`).join('') + `StandardOutput=append:${w.dir}/service.log\nStandardError=append:${w.dir}/service.log\n`)
   ctl('daemon-reload')
 }
 function moved() {
@@ -35,7 +38,7 @@ beforeAll(async () => {
   for (const t of ['basic', 'default', 'shutdown']) writeFileSync(join(stubs, t + '.target'), `[Unit]\nDescription=${t}\nDefaultDependencies=no\n`)
   writeFileSync(join(fake, 'npm'), '#!/bin/sh\n'); chmodSync(join(fake, 'npm'), 0o755)
   env = { PATH: `${fake}:${process.env.PATH}`, HOME: home, LANG: 'C.UTF-8', XDG_RUNTIME_DIR: run, SYSTEMD_UNIT_PATH: `${units}:${stubs}` }
-  own = spawn('systemd-run', ['--user', '--scope', '--quiet', '--collect', '-p', 'Delegate=yes', `--unit=${scope}`, 'env', '-i', ...Object.entries(env).map(([k, v]) => `${k}=${v}`), 'sh', '-c', `dbus-daemon --session --nofork --nopidfile --address=unix:path=${run}/bus & exec ${SYSTEMD} --user --unit=default.target`], { stdio: 'ignore' })
+  own = spawn('systemd-run', ['--user', '--scope', '--quiet', '--collect', '-p', 'Delegate=yes', `--unit=${scope}`, 'env', '-i', ...Object.entries(env).map(([k, v]) => `${k}=${v}`), 'sh', '-c', `dbus-daemon --session --nofork --nopidfile --address=unix:path=${run}/bus & exec ${SYSTEMD} --user --unit=default.target --log-target=console > ${w.dir}/systemd.log 2>&1`], { stdio: 'ignore' })
   await until('a systemd of its own', () => ctl('is-system-running') === 'running'); await until('its bus', () => existsSync(join(run, 'bus')))
   old = process.env.OLD_CLIENT ?? join(w.dir, 'old.mjs'); if (!process.env.OLD_CLIENT) { cpSync(join(dist, 'sessions.mjs'), old); appendFileSync(old, '\n// old\n') }
   cpSync(dist, served, { recursive: true }); w.cfg.DOWNLOAD_DIR = served; await publish(old)
