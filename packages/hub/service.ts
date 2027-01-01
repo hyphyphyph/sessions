@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { WebSocket } from 'ws'
-import { effortsOf, HOME, imageType, LIMITS, type Attachment, type Checkout, type Mode, type Permission, type Profile } from '../protocol/index.ts'
+import { effortsOf, HOME, imageType, LIMITS, type Attachment, type Pending, type Checkout, type Mode, type Permission, type Profile } from '../protocol/index.ts'
 import type { DaemonEvent, EventBody, FromBrowser, HandoffPreview, Inspection, Inventory, MachineView, ProjectView, RunOutcome, ScheduleEdit, ScheduleRun, ScheduleTarget, ScheduleView, Target, TargetLabel, ThreadEvent, ThreadSummary, ToBrowser, ToHub } from '../protocol/index.ts'
 import type { Config } from './config.ts'
 import type { Db, Q } from './db.ts'
@@ -191,7 +191,7 @@ export class Service {
   }
 
   private async ingest(machineId: string, batch: DaemonEvent[]) {
-    type Out = { owner: string; events: ThreadEvent[]; state: boolean; /** It waits for background tasks now. */ rests?: boolean }
+    type Out = { owner: string; events: ThreadEvent[]; state: boolean; /** It can take follow-ups now. */ takes?: boolean }
     const byThread = new Map<string, Out>()
     await this.db.tx(async (q) => {
       for (const e of batch) {
@@ -207,7 +207,7 @@ export class Service {
         } else body = e.body
         if (body.type === 'background') {
           await q.query('update runs set background=$2 where id=$1', [r.id, body.tasks && JSON.stringify(body.tasks)])
-          const out: Out = byThread.get(t.id) ?? { owner: t.owner, events: [], state: false }; byThread.set(t.id, out); out.state = true; if (body.tasks) out.rests = true; continue
+          const out: Out = byThread.get(t.id) ?? { owner: t.owner, events: [], state: false }; byThread.set(t.id, out); out.state = true; if (body.tasks) out.takes = true; continue
         }
         if (body.type === 'said') {
           const had = await this.db.one(`delete from queued where thread_id=$1 and message->>'actionId'=$2 returning message`, [t.id, body.actionId], q)
@@ -225,7 +225,7 @@ export class Service {
         if (b.type === 'run_started') {
           await q.query(`update runs set status='running' where id=$1`, [r.id])
           if (b.nativeId) await q.query('update segments set native_id=$2, pending_context=null where id=$1', [r.segment_id, b.nativeId])
-          out.state = true
+          out.state = out.takes = true
         } else if (b.type === 'approval_requested') {
           await q.query(`insert into approvals(id,run_id,thread_id,generation,status,expires_at) values ($1,$2,$3,$4,$5,to_timestamp($6/1000.0)) on conflict do nothing`,
             [b.approvalId, r.id, t.id, e.generation, r.cancel_requested ? 'revoked' : 'pending', b.expiresAt])
@@ -237,7 +237,7 @@ export class Service {
     for (const [id, o] of byThread) {
       this.publish(o.owner, id, o.events); if (o.state) this.poke(o.owner)
       if (o.events.some((e) => e.body.type === 'run_finished')) this.ended(id)
-      else if (o.rests) void this.drain(id).catch((e) => console.error('queue:', e.message))
+      else if (o.takes) void this.drain(id).catch((e) => console.error('queue:', e.message))
     }
   }
   private async closeRun(q: Q, id: string, status: string) {
@@ -290,11 +290,12 @@ export class Service {
     }))
   }
   async threads(user: string, search = '', id?: string): Promise<ThreadSummary[]> {
-    const rows = await this.db.rows(`select t.*, p.name as project, s.machine_id, s.checkout_id, s.profile_id, s.profile_label, s.adapter, s.simulated, s.model, s.permission, s.path, s.branch, s.worktree, s.pending_context is not null as ctx, qd.message as queued, qd.paused, m.name as machine,
+    const rows = await this.db.rows(`select t.*, p.name as project, s.machine_id, s.checkout_id, s.profile_id, s.profile_label, s.adapter, s.simulated, s.model, s.permission, s.path, s.branch, s.worktree, s.pending_context is not null as ctx, m.name as machine,
+        (select json_agg(json_build_object('id',qd.message->'actionId','text',qd.message->'text','attachments',qd.message->'files','paused',qd.paused,'given',coalesce(qd.given=r.id,false)) order by qd.id) from queued qd where qd.thread_id=t.id) as pending,
         r.id as run_id, r.status as run_status, r.resume, r.started_at, r.background, exists(select 1 from approvals a where a.thread_id=t.id and a.status='pending' and a.expires_at>now()) as waiting, exists(select 1 from schedule_runs sr where sr.thread_id=t.id) as scheduled, me.parent_id, me.clean,
         (select json_agg(json_build_object('id',x.id,'name',x.name,'threadId',x.thread_id,'status',x.status,'note',x.note,'told',x.told) order by x.position) from subs x where x.parent_id=t.id) as subs
       from threads t left join projects p on p.id=t.parent join segments s on s.id=t.segment_id join machines m on m.id=s.machine_id
-      left join queued qd on qd.thread_id=t.id left join subs me on me.thread_id=t.id
+      left join subs me on me.thread_id=t.id
       left join lateral (select * from runs where thread_id=t.id order by generation desc limit 1) r on true
       where ${VISIBLE} and ($3::uuid is null or t.id=$3) and ($2='' or t.title ilike $2 or p.name ilike $2 or exists(select 1 from events e where e.thread_id=t.id and e.body->>'type'='user_message' and e.body->>'text' ilike $2))
       order by t.updated_at desc limit 500`, [user, search && '%' + search.replace(/[\\%_]/g, '\\$&') + '%', id ?? null])
@@ -305,7 +306,7 @@ export class Service {
         target: { machineId: t.machine_id, checkoutId: t.checkout_id, profileId: t.profile_id, model: t.model },
         label: { machine: t.machine, adapter: t.adapter, profile: t.profile_label, model: t.model, simulated: t.simulated },
         run: active ? { id: t.run_id, status: t.run_status, startedAt: t.started_at, background: t.background } : null, waiting: active && t.waiting, lastStatus: t.run_status, contextPending: t.ctx, seq: t.seq, resumes: t.resume ?? false, scheduled: t.scheduled, parentId: t.parent_id, subs: t.subs ?? [], tidied: !!t.clean,
-        queued: t.queued && { text: t.queued.text, attachments: t.queued.files, paused: t.paused },
+        pending: (t.pending ?? []).map((x: Pending) => ({ ...x, given: active && x.given })),
       }
     })
   }
@@ -497,10 +498,12 @@ export class Service {
       if (sub && !(await this.db.one(`update subs set thread_id=$2, status='running', note=null where id=$1 and status='queued' returning id`, [sub, t.id], q))) return fail(409, 'This was stopped before it started.')
       await this.addSegment(q, t.id, r, target.model, null, permission)
       if (permission) await this.audit(user.id, 'permission', t.id, { permission }, q)
-      return this.beginRun(q, user.id, t.id, msg)
+      const run = await this.beginRun(q, user.id, t.id, msg)
+      return run.duplicate ? fail(409, 'This message was already sent.') : run // without leaving an empty session behind
     }) }).catch(async (e) => {
-      // Taken back, unless the same message was sent twice and the other one is using it.
-      if (made && !(await this.db.one('select 1 from runs where owner=$1 and client_action_id=$2', [user.id, msg.actionId]))) await this.links.call(base.m.id, 'handoff.discard', { handoffId: made }).catch(() => {})
+      // The same message was sent twice at once: both get the session that the first one has started.
+      const same = await this.db.one('select thread_id from runs where owner=$1 and client_action_id=$2', [user.id, msg.actionId]); if (same) return { duplicate: true as const, threadId: same.thread_id as string }
+      if (made) await this.links.call(base.m.id, 'handoff.discard', { handoffId: made }).catch(() => {})
       throw e
     })
     if (!run.duplicate) await this.dispatch(run)
@@ -604,37 +607,62 @@ export class Service {
     return ids.map((id) => got.find((g) => g.id === id)!)
   }
 
-  // ---------- queued follow-up ----------
+  // ---------- follow-ups ----------
   async queue(user: { id: string }, threadId: string, msg: Draft) {
     await this.db.tx(async (q) => {
       const t = await this.thread(user.id, threadId, q, true)
+      if ((await this.db.one('select count(*)::int as n from queued where thread_id=$1', [threadId], q))!.n >= 20) return fail(409, 'Twenty messages are waiting already.')
       const files = await this.claim(q, user.id, threadId, msg.attachments)
-      await q.query('insert into queued(thread_id,owner,segment_id,message) values ($1,$2,$3,$4) on conflict (thread_id) do update set segment_id=$3, message=$4, paused=null, created_at=now()', [threadId, user.id, t.segment_id, { ...msg, files }])
+      await q.query('insert into queued(thread_id,owner,segment_id,message) values ($1,$2,$3,$4) on conflict do nothing', [threadId, user.id, t.segment_id, { ...msg, files }])
     })
-    this.poke(user.id)
-    await this.drain(threadId) // the turn may have ended while the user was typing
+    // Most are with the agent at once, so they are not shown as waiting first.
+    const sent = this.drain(threadId); sent.catch(() => {})
+    await Promise.race([sent, new Promise((r) => setTimeout(r, 300))]); this.poke(user.id)
+    await sent
   }
-  async unqueue(user: User, threadId: string) { await this.thread(user.id, threadId); await this.db.rows('delete from queued where thread_id=$1', [threadId]); this.poke(user.id) }
-  /** Explicit "send now", also used to resume a paused follow-up on the current destination. */
-  async sendQueued(user: User, threadId: string) {
+  async unqueue(user: User, threadId: string, actionId: string) {
     await this.thread(user.id, threadId)
-    const r = await this.db.one('select message from queued where thread_id=$1', [threadId])
-    if (r) await this.message(user, threadId, r.message, true)
+    await this.db.rows(`delete from queued qd where thread_id=$1 and message->>'actionId'=$2 and not exists (select 1 from runs r where r.id=qd.given and r.status in ${ACTIVE})`, [threadId, actionId])
+    if (await this.db.one(`select 1 from queued where thread_id=$1 and message->>'actionId'=$2`, [threadId, actionId])) return fail(409, 'The agent already has this message.')
+    this.poke(user.id)
   }
-  /** Sends the follow-up only after a completed turn on the destination it was written for. Anything else pauses it for the user. */
-  async drain(threadId: string) {
-    const r = await this.db.one(`select qd.*, t.segment_id as current, r.id as run, r.machine_id, r.generation, r.background, r.resume, r.status as last from queued qd join threads t on t.id=qd.thread_id left join lateral (select * from runs where thread_id=t.id order by generation desc limit 1) r on true where qd.thread_id=$1 and paused is null`, [threadId])
-    if (r?.last === 'running' && r.background && r.current === r.segment_id) {
-      // The agent only waits for background tasks, so it gets the message now. The daemon reports `said`, which takes it out of the queue. If it was too late, the message stays there.
-      await this.thread(r.owner, threadId); const m = r.message as Draft & { files: Attachment[] }
-      return void await this.links.call(r.machine_id, 'run.say', { runId: r.run, generation: r.generation, actionId: m.actionId, text: m.text, model: m.model, mode: m.mode, effort: m.effort, images: await this.images(m.files) }).catch((e) => { if (!(e instanceof RemoteError || e instanceof UncertainError)) throw e })
+  /** Explicit "send now" for those that were paused, on the current destination. The first one starts a turn, which then gets the others. */
+  async sendQueued(user: User, threadId: string) {
+    const t = await this.thread(user.id, threadId), r = await this.db.one('select message from queued where thread_id=$1 order by id limit 1', [threadId]); if (!r) return
+    await this.message(user, threadId, r.message, true)
+    await this.db.rows('update queued set paused=null, segment_id=$2 where thread_id=$1', [threadId, t.segment_id]); await this.drain(threadId)
+  }
+  private draining = new Map<string, Promise<void>>()
+  /** Hands follow-ups to the turn that runs, or starts the next one with the first of them. One at a time per session, which keeps their order. */
+  drain(threadId: string): Promise<void> {
+    const p = (this.draining.get(threadId) ?? Promise.resolve()).catch(() => {}).then(() => this.drainNow(threadId))
+    this.draining.set(threadId, p); const gone = () => { if (this.draining.get(threadId) === p) this.draining.delete(threadId) }; p.then(gone, gone)
+    return p
+  }
+  private async drainNow(threadId: string): Promise<void> {
+    const l = await this.db.rows(`select qd.*, t.segment_id as current, r.id as run, r.machine_id, r.generation, r.resume, r.cancel_requested, r.status as last from queued qd join threads t on t.id=qd.thread_id left join lateral (select * from runs where thread_id=t.id order by generation desc limit 1) r on true where qd.thread_id=$1 and paused is null order by qd.id`, [threadId]), r = l[0]
+    if (!r || r.resume || ['dispatching', 'unknown'].includes(r.last)) return
+    if (r.last === 'running') {
+      if (r.cancel_requested) return
+      await this.thread(r.owner, threadId)
+      // The daemon reports `said` once the agent has read one, which takes it out of here. Until then it stays, and if the turn ends first, it is treated like any other.
+      for (const x of l) {
+        if (x.given === r.run) continue
+        if (x.segment_id !== r.current) return
+        const m = x.message as Draft & { files: Attachment[] }
+        try { await this.links.call(r.machine_id, 'run.say', { runId: r.run, generation: r.generation, actionId: m.actionId, text: m.text, model: m.model, mode: m.mode, effort: m.effort, images: await this.images(m.files) }) } catch (e) {
+          if (e instanceof RemoteError || e instanceof UncertainError) return // it cannot take one now: sent later, or after the turn
+          throw e
+        }
+        if (await this.db.one('update queued set given=$2 where id=$1 returning 1', [x.id, r.run])) this.poke(r.owner)
+      }
+      return
     }
-    if (!r || r.resume || ['dispatching', 'running', 'unknown'].includes(r.last)) return
     let why = r.current !== r.segment_id ? 'The destination changed.' : r.last !== 'completed' ? 'The previous turn did not complete.' : ''
     if (!why) try { return await this.message({ id: r.owner }, threadId, r.message, true) } catch (e: any) { why = e.getResponse ? e.message : 'It could not be sent.' }
-    await this.db.rows(`update queued set paused=$2 where thread_id=$1 and message->>'actionId'=$3`, [threadId, why, r.message.actionId]); this.poke(r.owner)
+    await this.db.rows('update queued set paused=$2 where id=any($1)', [l.map((x) => x.id), why]); this.poke(r.owner)
   }
-  async drainAll() { for (const r of await this.db.rows(`select thread_id from queued qd where paused is null and not exists (select 1 from runs r where r.thread_id=qd.thread_id and r.status in ${ACTIVE} and r.background is null)`)) await this.drain(r.thread_id) }
+  async drainAll() { for (const r of await this.db.rows(`select distinct qd.thread_id from queued qd where paused is null and not exists (select 1 from runs r where r.thread_id=qd.thread_id and (r.status in ('dispatching','unknown') or (r.status='running' and r.id=qd.given)))`)) await this.drain(r.thread_id) }
 
   /** Has the machine look for projects again. Older daemons would drop the connection over an unknown request, so they are not asked. */
   async scanProjects(user: User, machineId: string) { if (await this.findsProjects(user, machineId)) await this.remote(this.links.call(machineId, 'projects.scan', {})) }

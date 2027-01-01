@@ -129,7 +129,7 @@ export async function startHub(cfg: Config) {
   })
   api.put('/threads/:id/permission', async (c) => { await svc.setPermission(c.get('user'), uuid(c), (await body(c, z.object({ permission: Permission }))).permission); return c.json({ ok: true }) })
   api.put('/threads/:id/queue', async (c) => { await svc.queue(c.get('user'), uuid(c), await body(c, Message)); return c.json({ ok: true }) })
-  api.delete('/threads/:id/queue', async (c) => { await svc.unqueue(c.get('user'), uuid(c)); return c.json({ ok: true }) })
+  api.delete('/threads/:id/queue/:action', async (c) => { await svc.unqueue(c.get('user'), uuid(c), c.req.param('action')); return c.json({ ok: true }) })
   api.post('/threads/:id/queue/send', async (c) => { await svc.sendQueued(c.get('user'), uuid(c)); return c.json({ ok: true }) })
   api.post('/attachments', async (c) => {
     const u = c.get('user'), mime = c.req.header('content-type') ?? '', data = Buffer.from(await c.req.arrayBuffer())

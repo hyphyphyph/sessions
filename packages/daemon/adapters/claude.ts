@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -81,7 +82,9 @@ export const claude: Adapter = {
     // Commands and agents that go on after the answer. Claude reports back when they end, so the input stays open for that, and for the user.
     let tasks: string[] = [], resting = false, soon: NodeJS.Timeout | undefined
     const works = () => { if (resting) { resting = false; clearTimeout(soon); c.background!(null) } }
-    let q: Query | undefined, result: Outcome | undefined, effort = c.effort ?? null
+    let q: Query | undefined, result: Outcome | undefined, effort = c.effort ?? null, model = c.model ?? null, mode = c.mode
+    /** Messages it has not read yet, by the id under which Claude repeats each one when it reads it. */
+    const unread = new Map<string, string>(); let order = Promise.resolve()
     const done = (async (): Promise<Outcome> => {
       const over = !c.home && c.profile.auth === 'subscription' && projectAuthOverride(c.cwd)
       if (over) return { status: 'failed', error: `${over} in this repository overrides Claude authentication. Nothing was sent.` }
@@ -96,6 +99,7 @@ export const claude: Adapter = {
           settingSources: c.home ? [] : ['project'], /* there, they would be the user's own settings */ effort: (c.effort as 'low' | null) ?? undefined, permissionMode: planning ? 'plan' : claudeMode(), includePartialMessages: true, forwardSubagentText: c.nested, disallowedTools: DISALLOWED,
           systemPrompt: { type: 'preset', preset: 'claude_code', append: SHOW(c.home) + (c.tools ? '\n\n' + c.tools.about : '') },
           ...(c.tools ? { mcpServers: { sessions: { type: 'stdio' as const, command: c.tools.command, args: c.tools.args, alwaysLoad: true } }, allowedTools: ['mcp__sessions'] /* the daemon asks by itself */ } : {}),
+          extraArgs: { 'replay-user-messages': null },
           spawnClaudeCodeProcess: (o) => spawn(o.command, o.args, { cwd: o.cwd, env: o.env as Record<string, string>, stdio: ['pipe', 'pipe', 'ignore'], signal: o.signal }) as any,
           canUseTool: async (tool, i, o) => {
             if (tool === 'AskUserQuestion') {
@@ -122,7 +126,7 @@ export const claude: Adapter = {
           } else if (m.type === 'stream_event') {
             const e = m.event
             if (m.parent_tool_use_id) continue
-            if (e.type === 'message_start') { works(); msg = e.message.id }
+            if (e.type === 'message_start') { works(); clearTimeout(soon); msg = e.message.id }
             else if (e.type === 'content_block_delta' && e.delta.type === 'text_delta') { streamed.add(msg); c.text(`${msg}:${e.index}`, e.delta.text) }
           } else if (m.type === 'system' && m.subtype === 'background_tasks_changed') {
             tasks = m.tasks.filter((t) => !t.ambient).map((t) => t.description); if (!resting) continue
@@ -141,6 +145,8 @@ export const claude: Adapter = {
               else if (b.type === 'tool_use' && b.name === 'TodoWrite' && !m.parent_tool_use_id) c.emit({ type: 'plan', steps: ((b.input as any).todos ?? []).slice(0, 100).map((t: any) => ({ text: clean(String(t.content)).slice(0, 1000), status: t.status === 'completed' ? 'done' : t.status === 'in_progress' ? 'active' : 'pending' })) })
               else if (b.type === 'tool_use') c.emit({ type: 'tool_started', item: b.id, name: b.name, summary: brief(b.name, b.input, c.cwd), ...(c.nested && m.parent_tool_use_id ? { parent: m.parent_tool_use_id } : {}) })
             }
+          } else if (m.type === 'user' && 'isReplay' in m && m.isReplay) {
+            const id = unread.get(m.uuid); if (id) { unread.delete(m.uuid); clearTimeout(soon); c.read(id) }
           } else if (m.type === 'user' && Array.isArray(m.message.content)) {
             for (const b of m.message.content) {
               if (b.type !== 'tool_result') continue
@@ -157,20 +163,25 @@ export const claude: Adapter = {
             const bad = m.subtype !== 'success' || m.is_error
             const window = Math.max(0, ...Object.values(m.modelUsage ?? {}).map((x) => x.contextWindow ?? 0))
             result = { usage: { contextTokens: context || null, contextWindow: window || null, outputTokens: m.usage?.output_tokens ?? null }, status: cancelled ? 'cancelled' : bad ? 'failed' : 'completed', nativeId, error: cancelled || !bad ? undefined : clean(m.subtype === 'success' ? m.result : m.errors.join('\n')).slice(0, 2000) || m.subtype }
-            if (c.background && tasks.length && !bad && !cancelled) { resting = true; c.background(tasks) } else end()
+            if (bad || cancelled) { end(); if (unread.size) q.close() /* it would go on with those */ }
+            else if (unread.size) { clearTimeout(soon); soon = setTimeout(end, 15_000) } // it came too late for a step of this answer, so Claude reads it now
+            else if (c.background && tasks.length) { resting = true; c.background(tasks) } else end()
           }
         }
       } catch (e: any) { if (!result) result = cancelled ? { status: 'cancelled', nativeId } : { status: 'failed', nativeId, error: clean(e.message).slice(0, 2000) } } finally { end() }
       return result ?? { status: cancelled ? 'cancelled' : 'failed', nativeId, error: cancelled ? undefined : 'Claude exited before finishing the turn.' }
     })()
     return { done, say(m) {
-      if (!resting || over || cancelled || !q) return false
-      resting = false; clearTimeout(soon); result = undefined
-      void (async () => {
-        planning = m.mode === 'plan'
-        await q!.setModel(m.model ?? undefined); await q!.setPermissionMode(planning ? 'plan' : claudeMode())
+      if (over || cancelled || !q) return false
+      if (!resting && m.text.startsWith('/')) return false // a command is a turn of its own
+      const idle = resting, sent = { ...written(m.text, m.images), uuid: randomUUID(), priority: 'next' as const }
+      if (idle) { resting = false; clearTimeout(soon); result = undefined; c.read(m.actionId) } else unread.set(sent.uuid, m.actionId)
+      order = order.then(async () => {
+        if (idle || (m.model ?? null) !== model) { model = m.model ?? null; await q!.setModel(m.model ?? undefined) }
+        // While it works, its mode may have changed by itself, such as after a plan. Only a new choice of the user changes it then.
+        if (idle || m.mode !== mode) { mode = m.mode; planning = m.mode === 'plan'; await q!.setPermissionMode(planning ? 'plan' : claudeMode()) }
         if ((m.effort ?? null) !== effort) { effort = m.effort ?? null; await q!.applyFlagSettings({ effortLevel: effort as 'low' | null }) }
-      })().catch((e) => c.emit({ type: 'notice', level: 'warn', code: 'settings', message: `Claude did not accept the new settings: ${clean(String(e.message)).slice(0, 300)}` })).finally(() => { inbox.push(written(m.text, m.images)); come() })
+      }).catch((e) => c.emit({ type: 'notice', level: 'warn', code: 'settings', message: `Claude did not accept the new settings: ${clean(String(e.message)).slice(0, 300)}` })).finally(() => { inbox.push(sent); come() })
       return true
     }, async permissionChanged() { if (q && !planning && !cancelled) await q.setPermissionMode(claudeMode()) }, cancel() { cancelled = true; if (!q) return end(); if (resting) { end(); return q.close() } q.interrupt().catch(() => {}); setTimeout(() => { end(); q!.close() }, 4000).unref() } }
   },

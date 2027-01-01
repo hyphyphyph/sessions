@@ -100,9 +100,9 @@ type TurnProps = { thread: string; t: Row; online: boolean; machine: string; onR
 function TurnView(p: TurnProps) {
   const t = p.t, agent = () => t.who.split(' · ')[0]!, live = () => t.live, end = () => t.end!, count = (k: 'additions' | 'deletions') => t.files.reduce((n, f) => n + f[k], 0)
   return <section class="turn" aria-label={t.user ? `Turn: ${t.user.text.slice(0, 60)}` : 'Activity'}>
-    <Show when={t.user}><UserMessage t={t} onReuse={p.onReuse} onImage={p.onImage} /></Show>
-    <Show when={t.head && (t.blocks.length > 0 || t.plan || live())}><div class="who row"><b>{agent()}</b><small class="clip">{t.who.split(' · ').slice(1).join(' · ')}{t.model ? ` · ${modelName(t.model)}` : ''}</small></div></Show>
-    <Show when={t.plan}><Steps p={t.plan!} live={live()} /></Show>
+    <Show when={t.user && !t.cut}><UserMessage t={t} onReuse={p.onReuse} onImage={p.onImage} /></Show>
+    <Show when={t.head && !t.cut && (t.blocks.length > 0 || t.plan || live())}><div class="who row"><b>{agent()}</b><small class="clip">{t.who.split(' · ').slice(1).join(' · ')}{t.model ? ` · ${modelName(t.model)}` : ''}</small></div></Show>
+    <Show when={t.plan && !t.cut}><Steps p={t.plan!} live={live()} /></Show>
     <For each={t.blocks}>{(b, i) => b.k === 'text' ? <Md text={b.text} images={b.images} onImage={p.onImage} /> : b.k === 'tools' ? <Tools tools={b.tools} live={live()} last={i() === t.blocks.length - 1} onImage={p.onImage} /> : b.k === 'ask' ? <Ask thread={p.thread} a={b} machine={p.machine} live={live()} online={p.online} agent={agent()} />
       : <div class={'notice ' + b.b.level} role={b.b.level === 'error' && t.last ? 'alert' : undefined}><Icon n={b.b.level === 'info' ? 'fold' : 'hand'} /><div><div>{b.b.message}</div><Show when={b.b.resetsAt}><div class="mut">Resets {new Date(b.b.resetsAt!).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}</div></Show><Show when={b.b.recovery}><div class="mut">{b.b.recovery}</div></Show><Show when={b.b.code === 'limit' && t.last}><button class="line" style={{ 'margin-top': '8px' }} onClick={p.onMove}><Icon n="swap" />Switch login</button></Show></div></div>}</For>
     <Show when={live() && !t.blocks.some((b) => b.k === 'ask' && !b.decision)}><div class="working" aria-hidden="true"><span class="dot on pulse" />{t.blocks.length ? 'Working' : 'Starting'}</div></Show>
@@ -113,16 +113,26 @@ function TurnView(p: TurnProps) {
 }
 
 const day = (n: number) => { const d = new Date(n), x = new Date(), y = new Date(Date.now() - 864e5); return d.toDateString() === x.toDateString() ? 'Today' : d.toDateString() === y.toDateString() ? 'Yesterday' : d.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' }) }
-/** Turns drawn before anything can be seen, at most, in each step after that, and at most while the reader is at the end. */
-const FIRST = 3, STEP = 3, MOST = 24
-/** Where to begin so that the screen is about full: one long answer does that alone. */
-const begin = (l: Turn[]) => { let i = l.length, text = 0; while (i > 0 && l.length - i < FIRST && text < 2500) for (const x of l[--i]!.items) if (x.k === 'text') text += x.text.length; return i }
+/** How much is drawn before anything can be seen, and in each step after that, in `weight`. Turns drawn at most while the reader is at the end. */
+const FIRST = 2600, STEP = 4000, MOST = 24, KEPT = 3
+/** About how much room something takes, in characters of text. */
+const weight = (b: Block) => 200 + (b.k === 'text' ? b.text.length : b.k === 'tools' ? changed(b.tools).length * 400 : 600)
+/** From where on turns are drawn. Turns of agents can be very long, so the first one may be drawn without its first `cut` blocks. */
+type Place = { i: number; cut: number }
+/** Goes back from a place until there is `room` more to see. */
+function back(l: Turn[], { i, cut }: Place, room: number): Place {
+  while (room > 0 && (cut > 0 || i > 0)) {
+    if (!cut) { const x = l[--i]!; cut = group(x.items).length; if (x.user) room -= 200; continue }
+    const b = group(l[i]!.items); while (cut > 0 && room > 0) room -= weight(b[--cut]!)
+  }
+  return { i, cut }
+}
 export const seenKey = (id: string) => 'seen:' + id
 
 /** A turn as it is shown: `who` wrote it, `head` names them again, `day` and `fresh` put a line above it. */
-type Row = Omit<Turn, 'items'> & { blocks: Block[]; files: ReturnType<typeof changed>; text: string; who: string; head: boolean; day: string; fresh: boolean; last: boolean; live: boolean }
+type Row = Omit<Turn, 'items'> & { blocks: Block[]; files: ReturnType<typeof changed>; text: string; /** How many blocks are left out at its beginning. */ cut: number; who: string; head: boolean; day: string; fresh: boolean; last: boolean; live: boolean }
 /** Rows in `old` that are still right are returned as they are, which lets `reconcile` skip them. */
-function view(all: Turn[], t: ThreadSummary, start: number, unread: number, opened: number, old: Row[]): Row[] {
+function view(all: Turn[], t: ThreadSummary, start: Place, unread: number, opened: number, old: Row[]): Row[] {
   const had = new Map(old.map((x) => [x.id, x]))
   // Which agent wrote each turn, taken from the boundaries, so old turns keep their original label.
   const first = all.find((x) => x.boundary)?.boundary
@@ -134,44 +144,46 @@ function view(all: Turn[], t: ThreadSummary, start: number, unread: number, open
     const fresh = !marked && x.rev > unread && x.rev <= opened; if (fresh) marked = true
     const last = x.id === all.at(-1)!.id, model = x.model ?? prevModel, head = !x.boundary && (who !== prevWho || model !== prevModel) // named again only when it changes
     if (!x.boundary && (items.length || x.plan)) { prevWho = who; prevModel = model }
-    if (i < start) return []
+    if (i < start.i) return []
+    const cut = i === start.i ? start.cut : 0
     const live = last && !!t.run && !t.run.background && !x.end, o = had.get(x.id)
-    if (o && o.rev === x.rev && o.who === who && o.head === head && o.day === sep && o.fresh === fresh && o.last === last && o.live === live) return o
-    return { ...x, blocks: group(items), files: changed(items), text: answerText({ items }), who, head, day: sep, fresh, last, live }
+    if (o && o.cut === cut && o.rev === x.rev && o.who === who && o.head === head && o.day === sep && o.fresh === fresh && o.last === last && o.live === live) return o
+    return { ...x, cut, blocks: group(items).slice(cut), files: changed(items), text: answerText({ items }), who, head, day: sep, fresh, last, live }
   })
 }
 
 export function Transcript(p: { t: ThreadSummary; online: boolean; onMove: () => void; onReuse: (s: string) => void; onQuote: (s: string) => void; onDiff: () => void }) {
   const t = p.t, unread = Number(local.get(seenKey(t.id))) || 0, all = createMemo(() => turns(log(t.id).events))
-  const [away, setAway] = createSignal(false), [from, setFrom] = createSignal<number | null>(null), [img, setImg] = createSignal<Attachment | null>(null), [quote, setQuote] = createSignal<{ x: number; y: number; text: string } | null>(null), [askOff, setAskOff] = createSignal(false)
+  const [away, setAway] = createSignal(false), [from, setFrom] = createSignal<{ seq: number; cut: number } | null>(null), [img, setImg] = createSignal<Attachment | null>(null), [quote, setQuote] = createSignal<{ x: number; y: number; text: string } | null>(null), [askOff, setAskOff] = createSignal(false)
   const opened = createMemo<number>((was) => was || (log(t.id).ready && log(t.id).events.at(-1)?.seq) || 0, 0) // what existed when the thread was opened
   // Only the last turns are drawn at first. More follow before the reader gets to them, from here or from the hub.
-  const start = createMemo(() => { const l = all(), f = from(), i = f === null ? begin(l) : l.findIndex((x) => x.seq >= f); return f !== null && i < 0 ? l.length : Math.max(0, i) }), max = () => all().length - start(), older = () => start() > 0 || log(t.id).more
-  createComputed(() => { if (from() === null && log(t.id).ready) setFrom(untrack(() => all()[start()]?.seq ?? 0)) })
+  const start = createMemo((): Place => { const l = all(), f = from(); if (!f) return back(l, { i: l.length, cut: 0 }, FIRST); const i = l.findIndex((x) => x.seq >= f.seq); return i < 0 ? { i: l.length, cut: 0 } : { i, cut: l[i]!.seq === f.seq ? f.cut : 0 } }, undefined, { equals: (a, b) => a.i === b.i && a.cut === b.cut })
+  const max = () => all().length - start().i, hidden = () => start().i > 0 || start().cut > 0, older = () => hidden() || log(t.id).more, at = (x: Place) => ({ seq: all()[x.i]?.seq ?? 0, cut: x.cut })
+  createComputed(() => { if (from() === null && log(t.id).ready) setFrom(untrack(() => at(start()))) })
   const grow = () => {
     if (!log(t.id).ready) return
-    if (start() > 0) {
+    if (hidden()) {
       // The turn at the top of the view keeps its place. The height of the page would not do: turns out of sight only have an estimated one.
-      const top = box.getBoundingClientRect().top, below = (x: Element) => x.getBoundingClientRect().bottom > top, turn = stick ? undefined : [...box.querySelectorAll('.turn')].find(below), e = turn && ([...turn.children].find((x) => !x.matches('.who') && below(x)) ?? turn)
-      hold = e ? { e, y: e.getBoundingClientRect().top } : null; setFrom(all()[Math.max(0, start() - STEP)]!.seq) }
+      const top = box.getBoundingClientRect().top, below = (x: Element) => x.getBoundingClientRect().bottom > top, turn = stick ? undefined : [...box.querySelectorAll('.turn')].find(below), e = turn && ([...turn.children].find((x) => !x.matches('.who') && below(x)) ?? turn.lastElementChild ?? turn)
+      hold = e ? { e, y: e.getBoundingClientRect().top, top: box.querySelector('.turn')! } : null; setFrom(at(back(all(), start(), STEP))) }
     else if (log(t.id).more) void earlier(t.id).catch(() => {})
   }
   // Patched in place by id, so new events change only what they touch and everything opened or typed below stays.
   const [rows, setRows] = createStore<{ list: Row[] }>({ list: [] })
   createComputed(() => setRows('list', reconcile(view(all(), t, start(), unread, opened(), unwrap(rows).list))))
 
-  let box!: HTMLDivElement, stick = true, hold: { e: Element; y: number } | null = null
+  let box!: HTMLDivElement, stick = true, hold: { e: Element; y: number; /** The first turn so far, which may only now be drawn in full. */ top: Element } | null = null
   const bottom = () => { box.scrollTop = box.scrollHeight }, pending = createMemo(() => !!t.run && t.waiting)
   const scan = () => { const a = box.querySelector('.approve')?.getBoundingClientRect(), r = box.getBoundingClientRect(); setAskOff(!!a && (a.top > r.bottom - 60 || a.bottom < r.top + 60)) }
   createEffect(on([all, start, pending], () => {
     if (hold) {
       // The new turns are laid out in full once, so that their real height counts and is remembered.
-      const fresh = [...box.querySelectorAll<HTMLElement>('.turn')].filter((x) => hold!.e.compareDocumentPosition(x) === Node.DOCUMENT_POSITION_PRECEDING).slice(0, STEP)
+      const l = [...box.querySelectorAll<HTMLElement>('.turn')], fresh = l.slice(0, l.indexOf(hold.top as HTMLElement) + 1)
       for (const x of fresh) x.style.contentVisibility = 'visible'
       requestAnimationFrame(() => requestAnimationFrame(() => { for (const x of fresh) x.style.contentVisibility = '' }))
       box.scrollTop += hold.e.getBoundingClientRect().top - hold.y; hold = null
     }
-    else if (stick) { if (max() > MOST) setFrom(all().at(-STEP)!.seq); bottom() } // a page left open does not grow for ever
+    else if (stick) { if (max() > MOST) setFrom(at({ i: all().length - KEPT, cut: 0 })); bottom() } // a page left open does not grow for ever
     scan(); near()
   }))
   createEffect(on([all, pending, sought], () => {
@@ -207,7 +219,7 @@ export function Transcript(p: { t: ThreadSummary; online: boolean; onMove: () =>
   const jump = (dir: 1 | -1) => {
     const top = box.getBoundingClientRect().top, us = [...box.querySelectorAll<HTMLElement>('.user')], at = us.map((u) => u.getBoundingClientRect().top - top)
     const i = dir < 0 ? at.findLastIndex((y) => y < -4) : at.findIndex((y) => y > 30)
-    if (i >= 0) { stick = false; box.scrollTop += at[i]! - 14 } else if (dir > 0) { stick = true; bottom() }
+    if (i >= 0) { stick = false; box.scrollTop += at[i]! - 14 } else if (dir > 0) { stick = true; bottom() } else if (older()) { stick = false; box.scrollTop = 0 } // its beginning may not be drawn yet
   }
   return <><div class="scroll" ref={box} onScroll={() => { const end = box.scrollHeight - box.scrollTop - box.clientHeight < 60; stick = end; setAway(!end); setQuote(null); scan(); near() }}>
     <div class="content" role="log" aria-label="Conversation" aria-live="off">

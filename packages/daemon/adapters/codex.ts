@@ -77,7 +77,7 @@ export const codex: Adapter = {
   },
   start(c: RunContext): Running {
     let thread = c.nativeId ?? '', turn = '', cancelled = false, finish: (o: Outcome) => void = () => {}
-    const ended = new Promise<Outcome>((r) => { finish = r }), streamed = new Set<string>(), usage: NonNullable<Outcome['usage']> = {}, changes = new Map<string, any[]>()
+    const ended = new Promise<Outcome>((r) => { finish = r }), streamed = new Set<string>(), usage: NonNullable<Outcome['usage']> = {}, unread = new Set<string>(), changes = new Map<string, any[]>()
     // The daemon asks the user by itself, and an answer can take a while. JSON strings are valid TOML.
     const own = c.tools ? [`command=${JSON.stringify(c.tools.command)}`, `args=${JSON.stringify(c.tools.args)}`, 'default_tools_approval_mode="approve"', 'tool_timeout_sec=3600'].map((x) => 'mcp_servers.sessions.' + x) : []
     const rpc = new Rpc(c.profile.command, c.env, c.cwd, (m) => void handle(m).catch((e) => finish({ status: 'failed', error: clean(e.message), nativeId: thread })), own)
@@ -103,6 +103,7 @@ export const codex: Adapter = {
       else if (method === 'thread/tokenUsage/updated') { usage.contextTokens = p.tokenUsage.last.totalTokens; usage.contextWindow = p.tokenUsage.modelContextWindow; usage.outputTokens = (usage.outputTokens ?? 0) + p.tokenUsage.last.outputTokens }
       else if (method === 'item/started' || method === 'item/completed') {
         const i = p.item, start = method === 'item/started'
+        if (i.type === 'userMessage' && i.clientId && unread.delete(i.clientId)) return c.read(i.clientId)
         if (i.type === 'agentMessage' && !start && !streamed.has(i.id) && i.text) c.text(i.id, i.text)
         const tool = i.type === 'commandExecution' ? ['Command', i.command] : i.type === 'fileChange' ? ['File change', i.changes.map((x: any) => x.path.replace(c.cwd + '/', '')).join(', ')] : i.type === 'mcpToolCall' ? [`${i.server}/${i.tool}`, JSON.stringify(i.arguments)] : i.type === 'webSearch' ? ['Web search', i.query ?? ''] : i.type === 'imageView' ? ['View image', String(i.path).replace(c.cwd + '/', '')] : i.type === 'imageGeneration' ? ['Generate image', i.revisedPrompt ?? ''] : null
         if (!tool) return
@@ -123,6 +124,8 @@ export const codex: Adapter = {
         finish({ status: t.status === 'completed' ? 'completed' : t.status === 'interrupted' ? 'cancelled' : 'failed', error: e ? clean(e.message).slice(0, 2000) : undefined, nativeId: thread, usage })
       }
     }
+    let shown = 0, begun = () => {}; const started = new Promise<void>((r) => { begun = r })
+    const input = (text: string, images: RunContext['images']) => [...images.map((im) => { const path = join(c.scratch, `${shown++}.${im.mime.split('/')[1]}`); writeFileSync(path, Buffer.from(im.data, 'base64'), { mode: 0o600 }); return { type: 'localImage', path } }), { type: 'text', text, text_elements: [] }]
     const done = (async (): Promise<Outcome> => {
       void rpc.exited.then(() => finish({ status: cancelled ? 'cancelled' : 'failed', error: cancelled ? undefined : 'Codex exited before finishing the turn.', nativeId: thread || undefined }))
       try {
@@ -140,13 +143,17 @@ export const codex: Adapter = {
         thread = t.thread.id
         if (cancelled) return { status: 'cancelled', nativeId: thread }
         c.emit({ type: 'run_started', nativeId: thread, model: t.model ?? c.model })
-        turn = (await rpc.call('turn/start', { threadId: thread, effort: c.effort ?? null, input: [
-          ...c.images.map((im, n) => { const path = join(c.scratch, `${n}.${im.mime.split('/')[1]}`); writeFileSync(path, Buffer.from(im.data, 'base64'), { mode: 0o600 }); return { type: 'localImage', path } }),
-          { type: 'text', text: (c.mode === 'plan' ? 'Plan only: investigate and propose the steps. This turn is read-only, so do not try to change anything.\n\n' : '') + c.prompt, text_elements: [] }] })).turn.id
-        if (cancelled) interrupt()
+        turn = (await rpc.call('turn/start', { threadId: thread, effort: c.effort ?? null, input: input((c.mode === 'plan' ? 'Plan only: investigate and propose the steps. This turn is read-only, so do not try to change anything.\n\n' : '') + c.prompt, c.images) })).turn.id
+        begun(); if (cancelled) interrupt()
         return await ended
-      } catch (e: any) { return { status: cancelled ? 'cancelled' : 'failed', error: clean(e.message).slice(0, 2000), nativeId: thread || undefined } } finally { rpc.close() }
+      } catch (e: any) { return { status: cancelled ? 'cancelled' : 'failed', error: clean(e.message).slice(0, 2000), nativeId: thread || undefined } } finally { begun(); rpc.close() }
     })()
-    return { done, cancel() { cancelled = true; interrupt() } }
+    return { done, async say(m) {
+      // Codex cannot change these during a turn, so such a message waits for the next one.
+      await started
+      if (!turn || cancelled || m.mode !== c.mode || (m.model ?? null) !== (c.model ?? null) || (m.effort ?? null) !== (c.effort ?? null)) return false
+      unread.add(m.actionId) // refused if the turn is just over
+      return rpc.call('turn/steer', { threadId: thread, expectedTurnId: turn, clientUserMessageId: m.actionId, input: input(m.text, m.images) }).then(() => true, () => { unread.delete(m.actionId); return false })
+    }, cancel() { cancelled = true; interrupt() } }
   },
 }

@@ -46,7 +46,8 @@ test('approvals, permissions, replies and Stop still reach it after a restart', 
 test('a daemon that dies at any moment of a start neither loses a turn nor starts it twice', async () => {
   const t = await w.target('brainrock')
   for (const [i, ms] of [0, 15, 40, 80, 150, 250, 400].entries()) {
-    const sent = w.admin.start(t, `!sleep 300\n!write moment-${i}.txt x\n!say done-${i}`, 'moment-' + i); await sleep(ms); await down('SIGKILL', 'brainrock'); const id = await sent; await w.run('brainrock')
+    const sent = w.admin.start(t, `!sleep 300\n!write moment-${i}.txt x\n!say done-${i}`, 'moment-' + i).catch((e) => { if (!/offline\. Nothing was sent/.test(e.message)) throw e }); await sleep(ms); await down('SIGKILL', 'brainrock'); const id = await sent; await w.run('brainrock')
+    if (!id) { expect(count(`moment-${i}.txt`, 'brainrock')).toBe(0); continue } // the hub had already noticed, on a busy machine
     const end = await w.admin.idle(id); expect(await finished(id)).toHaveLength(1); expect(['completed', 'rejected']).toContain(end)
     // Rejected means that it never arrived, so nothing may have happened.
     expect(count(`moment-${i}.txt`, 'brainrock')).toBe(end === 'completed' ? 1 : 0); expect((await w.admin.text(id)).split('done-' + i)).toHaveLength(end === 'completed' ? 2 : 1)

@@ -128,9 +128,11 @@ export function connectHub(id: () => string | null) {
       s.onclose = () => { if (ws !== s) return; batch(() => { setLinked(false); setShown((l) => ({ ...l, ready: false })) }); if (!stop) { timer = window.setTimeout(connect, wait); wait = Math.min(wait * 2, 15_000); void refresh() } }
     }
     connect()
+    // The sessions used last are fetched while nothing else happens, one after the other, so that opening one needs no waiting.
+    const ahead = window.setTimeout(async () => { for (const t of (hub.state?.threads ?? []).filter((t) => !t.archived).sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 8)) { if (stop) return; await new Promise<void>((r) => 'requestIdleCallback' in window ? requestIdleCallback(() => r(), { timeout: 2000 }) : setTimeout(r, 200)); await preload(t.id) } }, 1000)
     const wake = () => { if (document.visibilityState === 'visible' && ws && ws.readyState > 1) { clearTimeout(timer); connect() } }
     document.addEventListener('visibilitychange', wake); window.addEventListener('online', wake)
-    onCleanup(() => { stop = true; clearTimeout(timer); document.removeEventListener('visibilitychange', wake); window.removeEventListener('online', wake); const s = ws; ws = null; setLinked(false); s?.close() })
+    onCleanup(() => { stop = true; clearTimeout(timer); clearTimeout(ahead); document.removeEventListener('visibilitychange', wake); window.removeEventListener('online', wake); const s = ws; ws = null; setLinked(false); s?.close() })
   }))
 }
 

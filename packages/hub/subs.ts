@@ -34,7 +34,6 @@ export class Subs {
         return fail(409, 'It is just starting. Send this again.')
       }
       if (!x.thread_id) return fail(409, 'The user deleted this sub-session.')
-      if (await this.db.one('select 1 from queued where thread_id=$1', [x.thread_id])) return fail(409, 'Another message already waits for the end of its turn.')
       const c = (await this.db.one('select s.model from threads t join segments s on s.id=t.segment_id where t.id=$1', [x.thread_id]))!, msg = { text: a.input.text, actionId: 'parent-' + token(12), model: c.model, mode: 'default' as const, attachments: [], from: 'parent' as const }
       await this.db.rows('update subs set asked=true where id=$1', [x.id])
       if (RUNNING.includes(x.run_status)) await this.s.queue(user, x.thread_id, msg)

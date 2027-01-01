@@ -13,7 +13,10 @@ type Node = RootContent | ElementContent
 type Images = { images?: Record<string, Attachment>; onImage?: OnImage }
 // HTML in the text is kept as a `raw` node, which is shown as text and never parsed.
 const markdown = unified().use(parse).use(gfm).use(rehype, { allowDangerousHtml: true }).use(highlight, { detect: false })
-const tree = (text: string) => markdown.runSync(markdown.parse(text)) as Root
+const parsed = (text: string) => markdown.runSync(markdown.parse(text)) as Root
+/** What was shown lately, for going back to a session. Trees are only read, never changed. */
+const known = new Map<string, Root>(), KNOWN = 400
+function remember(text: string, t: Root) { known.delete(text); known.set(text, t); if (known.size > KNOWN) known.delete(known.keys().next().value!) }
 
 const DATA_IMAGE = /^data:image\/(png|jpeg|webp|gif);base64,/i
 /** Relative addresses and a few known protocols. Anything else, such as javascript:, is dropped. */
@@ -73,8 +76,10 @@ export function Md(p: { text: string } & Images) {
     for (const o of old.slice(next.length)) { drop(o); o.el.remove() }
     return out
   }
-  createRenderEffect(() => { const next = tree(p.text).children as Node[]; untrack(() => { live = patch(box, live, next) }) })
-  onCleanup(() => live.forEach(drop))
+  // Kept when it is taken off the page, so that a growing answer does not leave all its stages behind.
+  let last: { text: string; tree: Root } | null = null
+  createRenderEffect(() => { const text = p.text, t = known.get(text) ?? parsed(text); last = { text, tree: t }; untrack(() => { live = patch(box, live, t.children as Node[]) }) })
+  onCleanup(() => { live.forEach(drop); if (last) remember(last.text, last.tree) })
   return box
 }
 // Images only ever come from the hub or the message itself, so opening a conversation contacts no other server.

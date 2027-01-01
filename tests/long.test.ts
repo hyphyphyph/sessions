@@ -39,10 +39,33 @@ test('reading back through all of it in the browser', async () => {
 test('resting on a session fetches it, and pressing opens it before the button is released', async () => {
   const other = await w.admin.start(await w.target('snotrock'), 'Another one'); await w.admin.idle(other)
   const p = await (await b.newContext({ viewport: { width: 1000, height: 700 } })).newPage(); p.setDefaultTimeout(6000); p.on('pageerror', (e) => errors.push(e.message))
-  await p.goto(w.origin); await p.getByRole('link', { name: /Sign in/ }).click(); await p.getByRole('link', { name: 'Derek McTavish' }).click(); await p.goto(w.origin + '/new'); const item = p.locator(`aside a[href="/s/${id}"]`); await item.waitFor()
-  const fetched = p.waitForResponse((r) => r.url().includes(`/api/threads/${id}/events`)), length = await p.evaluate(() => history.length); await item.hover(); await fetched
+  await p.goto(w.origin); await p.getByRole('link', { name: /Sign in/ }).click(); await p.getByRole('link', { name: 'Derek McTavish' }).click(); const fetched = p.waitForResponse((r) => r.url().includes(`/api/threads/${id}/events`)) // by resting on it, or ahead of time if this machine is slow
+  await p.goto(w.origin + '/new'); const item = p.locator(`aside a[href="/s/${id}"]`); await item.waitFor()
+  const length = await p.evaluate(() => history.length); await item.hover(); await fetched
   await p.mouse.down(); await p.waitForURL('**/s/' + id); await p.locator('.md').last().waitFor(); await p.mouse.up(); await sleep(100); expect(await p.evaluate(() => history.length)).toBe(length + 1); expect(await p.locator('.user .bubble').allTextContents()).toContain('!say brand new')
   // What happens after that still arrives, and the keyboard works as before.
   await w.admin.say(id, '!say after the fetch'); await p.locator('.md').getByText('after the fetch').waitFor()
   await p.locator(`aside a[href="/s/${other}"]`).focus(); await p.keyboard.press('Enter'); await p.waitForURL('**/s/' + other); await p.locator('.bubble').getByText('Another one').waitFor(); await p.goBack(); await p.waitForURL('**/s/' + id); expect(errors).toEqual([])
+}, 30_000)
+
+test('one very long turn: only its end is drawn at first, and all of it is there when scrolling up', async () => {
+  const one = await w.admin.start(await w.target('snotrock'), 'Long work'); await w.admin.idle(one); const run = (await w.hub.db.rows('select id from runs where thread_id=$1', [one]))[0]!.id, last = (await w.admin.events(one)).at(-1)!.seq, N = 200
+  const ev = [{ type: 'user_message', text: 'Do all of it' }, ...Array.from({ length: N }, (_, i) => [{ type: 'text', item: 'p' + i, delta: `Step ${i}. ${'More about it. '.repeat(12)}` }, { type: 'tool_started', item: 't' + i, name: 'Bash', summary: 'make ' + i }, { type: 'tool_finished', item: 't' + i, status: 'completed', exitCode: 0, output: 'fine' }]).flat(), { type: 'run_finished', status: 'completed' }].map((body, i) => ({ id: randomUUID(), seq: last + 1 + i, body }))
+  await w.hub.db.rows(`insert into events(thread_id,seq,id,run_id,at,body) select $1, (x->>'seq')::int, x->>'id', $3, now(), x->'body' from jsonb_array_elements($2::jsonb) x`, [one, JSON.stringify(ev), run]); await w.hub.db.rows('update threads set seq=$2 where id=$1', [one, last + ev.length])
+  const p = await (await b.newContext({ viewport: { width: 1000, height: 700 }, reducedMotion: 'reduce' })).newPage(); p.setDefaultTimeout(6000); p.on('pageerror', (e) => errors.push(e.message)); await p.goto(w.origin); await p.getByRole('link', { name: /Sign in/ }).click(); await p.getByRole('link', { name: 'Derek McTavish' }).click(); await p.getByRole('link', { name: 'New session' }).first().waitFor(); await p.goto(`${w.origin}/s/${one}`)
+  const steps = () => p.locator('.turn .md').allTextContents().then((l) => l.flatMap((x) => x.match(/^Step (\d+)/)?.[1] ?? []).map(Number)); await p.getByText(`Step ${N - 1}.`).waitFor(); await sleep(400)
+  const box = p.locator('.scroll'), first = await steps(); expect(first.length).toBeLessThan(60); expect(first.at(-1)).toBe(N - 1); expect(await p.getByText('Do all of it').count()).toBe(0); expect(await box.evaluate((e) => e.scrollHeight - e.scrollTop - e.clientHeight < 2)).toBe(true)
+  const moved = await box.evaluate(async (e) => { let worst = 0; for (let i = 0; i < 1500 && !(e.querySelector('.user') && e.scrollTop < 5 && [...e.querySelectorAll('.user')].some((u) => u.textContent!.includes('Long work'))); i++) {
+    e.scrollTop -= 250; const top = e.getBoundingClientRect().top, seen = [...e.querySelectorAll<HTMLElement>('.md')].find((u) => u.getBoundingClientRect().top > top); await new Promise((r) => requestAnimationFrame(r)); const y = seen?.getBoundingClientRect().top; await new Promise((r) => setTimeout(r, 25)); if (seen && y !== undefined) worst = Math.max(worst, Math.abs(seen.getBoundingClientRect().top - y)) } return worst })
+  expect(await steps()).toEqual(Array.from({ length: N }, (_, i) => i)); expect(await p.getByText('Do all of it').count()).toBe(1); expect(moved).toBeLessThan(5); expect(errors).toEqual([])
+}, 60_000)
+
+test('a message leaves the box at once, and comes back if it could not be sent', async () => {
+  const one = await w.admin.start(await w.target('snotrock'), 'Sending'); await w.admin.idle(one)
+  const p = await b.newPage(); p.setDefaultTimeout(6000); await p.goto(w.origin); await p.getByRole('link', { name: /Sign in/ }).click(); await p.getByRole('link', { name: 'Derek McTavish' }).click(); await p.getByRole('link', { name: 'New session' }).first().waitFor(); await p.goto(`${w.origin}/s/${one}`); await p.getByText('Heard: Sending').waitFor()
+  const box = p.getByRole('combobox', { name: 'Message' }), draft = () => p.evaluate((id) => localStorage.getItem('sessions:draft:' + id), one); let fail = true, go = () => {}
+  await p.route('**/messages', async (r) => { await new Promise<void>((ok) => { go = ok }); if (fail) await r.abort(); else await r.continue() })
+  await box.fill('!say keep me'); await p.keyboard.press('Control+Enter'); await sleep(150); expect(await box.inputValue()).toBe(''); expect(await draft()).toBe('!say keep me') // still saved, should the page be closed now
+  await box.pressSequentially('and more'); go(); await p.getByText('The hub cannot be reached').waitFor(); expect(await box.inputValue()).toBe('!say keep me\n\nand more')
+  await box.fill('!say again'); fail = false; await p.keyboard.press('Control+Enter'); await sleep(150); go(); await p.locator('.md').getByText('again', { exact: true }).waitFor(); expect(await box.inputValue()).toBe(''); expect(await draft()).toBe(null)
 }, 30_000)
