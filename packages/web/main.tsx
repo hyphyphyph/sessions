@@ -71,7 +71,7 @@ function App(p: RouteSectionProps) {
   })
   return <Switch fallback={<div class="app"><p class="center mut">Loading…</p></div>}>
     <Match when={auth() === 'unreachable'}><div class="app"><div class="center"><h2>The hub cannot be reached</h2><p class="mut">Check your connection. Work already running continues on its machine.</p><button class="primary" onClick={() => location.reload()}>Try again</button></div></div></Match>
-    <Match when={auth() === 'out'}><div class="app"><div class="center"><span class="mark" style={{ width: '42px', height: '42px' }}><Icon n="logo" /></span><h2>Sign in to JibJarb</h2><p class="mut">{location.host}</p><Show when={location.search.includes('error=signin')}><Err m="Sign-in did not complete. Try again." /></Show><a class="btn primary" href="/auth/login">Sign in with your organization</a></div></div></Match>
+    <Match when={auth() === 'out'}><div class="app"><div class="center"><img src="/logo.svg" alt="" width="96" height="96" /><h2>Sign in to JibJarb</h2><p class="mut">{location.host}</p><Show when={location.search.includes('error=signin')}><Err m="Sign-in did not complete. Try again." /></Show><a class="btn primary" href="/auth/login">Sign in with your organization</a></div></div></Match>
     <Match when={hub.state} keyed>{(s) => <Main s={s} t={t()}>{p.children}</Main>}</Match>
   </Switch>
 }
@@ -172,7 +172,7 @@ function Sidebar(p: { s: State; many: boolean }) {
     el.addEventListener('pointerleave', () => clearTimeout(rest)); onCleanup(() => clearTimeout(rest))
   }
   return <><Show when={drawer()}><div {...box().getBackdropProps()} class="scrim" /></Show><aside {...content()} ref={quick}>
-    <div class="row brand">JibJarb<button class="icon push desk" aria-label="Hide sidebar" title="Hide sidebar" onClick={() => { setFolded(true); local.set('folded', '1') }}><Icon n="panel" /></button></div>
+    <div class="row brand"><img src="/favicon.svg" alt="" width="22" height="22" />JibJarb<button class="icon push desk" aria-label="Hide sidebar" title="Hide sidebar" onClick={() => { setFolded(true); local.set('folded', '1') }}><Icon n="panel" /></button></div>
     <A class="btn item" href="/new" onClick={() => setDrawer(false)}><Icon n="plus" />New session</A>
     <A class="btn item" href="/new-project" onClick={() => setDrawer(false)}><Icon n="folder" />New project</A>
     <button class="item" title={`Search (${KEY.find}, or Shift twice)`} onClick={() => open('find')}><Icon n="search" />Search<kbd class="meta desk">{KEY.find}</kbd></button>
@@ -362,7 +362,9 @@ function Folders(p: { machine: string; root: string; value: string; onChange: (p
   const rows = createMemo((): Choice[] => { const w = typed(), l = here() ?? []; return [...l.filter((f) => !f.repo && f.name.toLowerCase().includes(w.toLowerCase())).map((f) => ({ value: inside(f.name), label: f.name })), ...(w && here() && !l.some((f) => f.name === w) ? [{ value: NEW, label: w }] : [])] })
   // Marked only while typing or by the arrow keys, so that Enter never goes somewhere unasked.
   const [mark, setMark] = createSignal<string | null>(null)
-  createEffect(on(rows, (l) => setMark(typed() ? l[0]?.value ?? null : null)))
+  // It stays while the folder is only read again.
+  let asked = ''
+  createEffect(on(rows, (l) => { const w = typed(), same = w === asked; asked = w; if (!same || !l.some((r) => r.value === mark())) setMark(w ? l[0]?.value ?? null : null) }))
   let find: HTMLInputElement | undefined, button: HTMLButtonElement | undefined, moved = false
   const write = () => { if (matchMedia('(pointer:fine)').matches) find?.focus() }
   const to = (path: string) => { moved = true; batch(() => { setQ(''); setErr(''); setMark(null); p.onChange(path) }); write() }
