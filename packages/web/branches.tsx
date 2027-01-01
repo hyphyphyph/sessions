@@ -1,7 +1,8 @@
+import { A } from '@solidjs/router'
 import { batch, createMemo, createSignal, For, onCleanup, onMount, Show } from 'solid-js'
 import { createStore, reconcile } from 'solid-js/store'
 import { losesWork, type BranchList, type BranchView, type MachineView, type ProjectView } from '../protocol/index.ts'
-import { ago, api } from './api.ts'
+import { ago, api, hub } from './api.ts'
 import { tilde } from './sheets.tsx'
 import { Check, Copy, Err, Icon, Sheet } from './ui.tsx'
 
@@ -28,9 +29,11 @@ export function Branches(p: { p: ProjectView; machine?: MachineView }) {
   const open = () => rows().filter((b) => !b.base && !isMerged(b)), merged = () => rows().filter((b) => !b.base && isMerged(b)), ready = () => merged().filter((b) => !b.usedIn)
   const state = (b: BranchView) => b.base ? 'Default branch' : isMerged(b) ? (b.local ?? b.remote)!.merged === 'content' ? 'Changes merged' : b.ahead || b.behind ? 'Merged' : `Same as ${s.l!.base}` : [b.ahead ? `${b.ahead} ahead` : '', b.behind ? `${b.behind} behind` : ''].filter(Boolean).join(', ')
   const detail = (b: BranchView) => [b.unpushed ? `${b.unpushed} not pushed` : '', b.unpulled ? `${b.unpulled} not pulled` : '', b.usedIn ? `checked out in ${tilde(b.usedIn)}` : '', b.subject, ago(b.at)].filter(Boolean).join(' · ')
+  /** The session that works in a folder. */
+  const session = (path: string) => hub.state?.threads.find((t) => t.target.machineId === p.p.machineId && t.path === path)
   const Row = (r: { b: BranchView }) => <li class="branch"><div class="grow"><b class="clip" title={r.b.name}>{r.b.name}</b><small class="clip mut" title={`${r.b.subject}\n${r.b.author}`}>{detail(r.b)}</small></div>
     <span class="state" title={r.b.local?.merged === 'content' || r.b.remote?.merged === 'content' ? `Squashed or rebased: ${s.l!.base} already has these changes` : undefined}>{state(r.b)}</span>
-    <span class="where"><Show when={r.b.local}><span class="tag">Local</span></Show><Show when={r.b.remote}><span class="tag">{remote()}</span></Show></span>
+    <span class="where"><Show when={r.b.usedIn && r.b.usedIn !== p.p.path}><Show when={session(r.b.usedIn!)} fallback={<span class="tag">Worktree</span>}>{(t) => <A class="tag" href={'/s/' + t().id} title={`Open “${t().title}”`}>Worktree</A>}</Show></Show><Show when={r.b.local}><span class="tag">Local</span></Show><Show when={r.b.remote}><span class="tag">{remote()}</span></Show></span>
     <Show when={!r.b.base && (r.b.remote || !r.b.usedIn)} fallback={<span class="spare" />}><button class="icon" aria-label={`Delete ${r.b.name}`} title="Delete" onClick={() => setDel([r.b])}><Icon n="trash" /></button></Show></li>
   const Group = (g: { name: string; list: BranchView[]; all?: BranchView[] }) => <Show when={g.list.length}><section aria-label={g.name}><h3>{g.name}<span>{g.list.length}</span><Show when={g.all?.length}><button class="quiet push" onClick={() => setDel(g.all!)}><Icon n="trash" />Delete merged…</button></Show></h3><ul class="projects">{<For each={g.list}>{(b) => <Row b={b} />}</For>}</ul></section></Show>
   return <><div class="scroll"><div class="content start"><div class="row"><h2>Branches</h2><button class="quiet push" disabled={busy()} onClick={() => void load(true)}><Icon n="retry" />{busy() ? 'Checking…' : 'Check again'}</button></div>

@@ -25,13 +25,14 @@ Every pull request and push to `main` runs the tests, builds the Docker image an
 - Branches with a real remote such as GitHub, over SSH or HTTPS. Tests use a bare repository on disk.
 - The model list and used limits of a real Codex login. Claude Code marks its own call for used limits as experimental; if it changes, the numbers disappear and nothing else is affected. The one of Claude Code was checked once by hand against version 2.1.358.
 - Images, effort, plan mode and step lists with a real Codex model, and the effort setting with real Claude through the hub.
+- Sessions in a new worktree with real Claude or Codex. Tests use simulated agents with real Git. Codex may ask before it commits there, since the repository data is outside the worktree.
 - Two physical hosts, TLS through Caddy, and a physical phone.
 - Real usage-limit responses from either provider.
 
 ## Known limits in 0.1
 
-- Two sessions cannot run in the same checkout at once. The second is refused; register another worktree or clone to work in parallel.
-- Handoff worktrees are not cleaned up automatically.
+- Two sessions cannot run in the same checkout at once. The second is refused; start it in a new worktree to work in parallel.
+- Worktrees are not cleaned up automatically, and schedules cannot use them.
 - Submodules, changed symbolic links, shallow clones and changes over 10 MB cannot move between machines.
 - One follow-up can be queued per session. It is sent only after a turn that completed; otherwise it waits for you.
 - Codex plan mode is a read-only turn. It has no separate plan approval; send the next message without Plan to start the work.

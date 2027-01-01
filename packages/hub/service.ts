@@ -7,7 +7,7 @@ import type { Db, Q } from './db.ts'
 import { Links, RemoteError, UncertainError } from './links.ts'
 import { nextRun, validZone } from './schedule.ts'
 import { buildContext } from './context.ts'
-import { fail } from './util.ts'
+import { fail, sha } from './util.ts'
 import type { User } from './auth.ts'
 
 const ACTIVE = `('dispatching','running','unknown')`
@@ -22,7 +22,7 @@ const PATIENCE = 3_600_000
 /** A folder the machine reports, or its home directory. */
 const placeOf = (inv: Inventory | null, id: string): Checkout | undefined => id !== HOME ? inv?.checkouts.find((x) => x.id === id) : inv?.home ? { id: HOME, projectId: HOME, project: 'Home', path: inv.home, worktree: false } : undefined
 const noHome = (machine: string) => `Update the daemon on ${machine} to work without a project.`
-export type ProjectEdit = Pick<ProjectView, 'name' | 'machineId' | 'checkoutId' | 'profileId' | 'model' | 'permission'>
+export type ProjectEdit = Pick<ProjectView, 'name' | 'machineId' | 'checkoutId' | 'profileId' | 'model' | 'permission'> & /** Left as they are by a page from before worktrees. */ Partial<Pick<ProjectView, 'worktree' | 'setup' | 'copy'>>
 type Client = { ws: WebSocket; user: User; subs: Map<string, { busy: boolean; buffer: ThreadEvent[] }> }
 
 export class Service {
@@ -221,7 +221,7 @@ export class Service {
     }))
   }
   async threads(user: string, search = '', id?: string): Promise<ThreadSummary[]> {
-    const rows = await this.db.rows(`select t.*, p.name as project, s.machine_id, s.checkout_id, s.profile_id, s.profile_label, s.adapter, s.simulated, s.model, s.permission, s.path, s.branch, s.pending_context is not null as ctx, qd.message as queued, qd.paused, m.name as machine,
+    const rows = await this.db.rows(`select t.*, p.name as project, s.machine_id, s.checkout_id, s.profile_id, s.profile_label, s.adapter, s.simulated, s.model, s.permission, s.path, s.branch, s.worktree, s.pending_context is not null as ctx, qd.message as queued, qd.paused, m.name as machine,
         r.id as run_id, r.status as run_status, r.started_at, exists(select 1 from approvals a where a.thread_id=t.id and a.status='pending' and a.expires_at>now()) as waiting, exists(select 1 from schedule_runs sr where sr.thread_id=t.id) as scheduled
       from threads t left join projects p on p.id=t.parent join segments s on s.id=t.segment_id join machines m on m.id=s.machine_id
       left join queued qd on qd.thread_id=t.id
@@ -231,7 +231,7 @@ export class Service {
     return rows.map((t) => {
       const active = ['dispatching', 'running', 'unknown'].includes(t.run_status)
       return {
-        id: t.id, title: t.title, project: t.project, projectId: t.parent, pinned: t.pinned, archived: t.archived, updatedAt: t.updated_at, path: t.path, branch: t.branch, permission: t.permission,
+        id: t.id, title: t.title, project: t.project, projectId: t.parent, pinned: t.pinned, archived: t.archived, updatedAt: t.updated_at, path: t.path, branch: t.branch, worktree: t.worktree, permission: t.permission,
         target: { machineId: t.machine_id, checkoutId: t.checkout_id, profileId: t.profile_id, model: t.model },
         label: { machine: t.machine, adapter: t.adapter, profile: t.profile_label, model: t.model, simulated: t.simulated },
         run: active ? { id: t.run_id, status: t.run_status, startedAt: t.started_at } : null, waiting: active && t.waiting, lastStatus: t.run_status, contextPending: t.ctx, seq: t.seq, scheduled: t.scheduled,
@@ -245,7 +245,7 @@ export class Service {
   async projects(user: string): Promise<ProjectView[]> {
     const rows = await this.db.rows(`select * from (select p.*, exists(select 1 from machine_access a where a.user_id=$1 and a.machine_id=p.machine_id) as granted,
         exists(select 1 from threads t where t.parent=p.id and ${VISIBLE}) as seen, not exists(select 1 from threads t where t.parent=p.id) as empty from projects p where p.owner=$1) x where granted or seen order by name`, [user])
-    return rows.map((p) => ({ id: p.id, name: p.name, key: p.key, createdAt: p.created_at, machineId: p.machine_id, checkoutId: p.checkout_id, path: p.granted ? p.path : '', profileId: p.profile_id, model: p.model, permission: p.permission, empty: p.empty }))
+    return rows.map((p) => ({ id: p.id, name: p.name, key: p.key, createdAt: p.created_at, machineId: p.machine_id, checkoutId: p.checkout_id, path: p.granted ? p.path : '', profileId: p.profile_id, model: p.model, permission: p.permission, worktree: p.worktree, setup: p.setup, copy: p.copy, empty: p.empty }))
   }
   private async project(user: string, id: string) { return (await this.projects(user)).find((p) => p.id === id) ?? fail(404, 'This project does not exist or is no longer available to you.') }
   /** The project a folder belongs to: the one that has it as its default, or one for the same repository on another machine. Otherwise a new one. Without `start` the user asked for a project in this very folder. */
@@ -274,9 +274,10 @@ export class Service {
     if (f && b.profileId && !p) return fail(409, 'That login is no longer configured on the machine.')
     if (b.model && (!b.profileId || (p && !p.models.includes(b.model)))) return fail(400, 'That model is not offered by this login.')
     if (p) this.checkPermission(p, b.permission)
-    await this.db.rows('update projects set name=$2, machine_id=$3, checkout_id=$4, path=coalesce($5,path), key=coalesce($6,key), profile_id=$7, model=$8, permission=$9 where id=$1',
-      [id, b.name, b.machineId, b.checkoutId, f?.c.path ?? null, f?.c.projectId ?? null, b.profileId, b.model, b.permission]).catch((e) => e.code === '23505' ? fail(409, 'Another project already has that folder.') : Promise.reject(e))
+    await this.db.rows('update projects set name=$2, machine_id=$3, checkout_id=$4, path=coalesce($5,path), key=coalesce($6,key), profile_id=$7, model=$8, permission=$9, worktree=coalesce($10,worktree), setup=coalesce($11,setup), copy=coalesce($12,copy) where id=$1',
+      [id, b.name, b.machineId, b.checkoutId, f?.c.path ?? null, f?.c.projectId ?? null, b.profileId, b.model, b.permission, b.worktree ?? null, b.setup ?? null, b.copy ?? null]).catch((e) => e.code === '23505' ? fail(409, 'Another project already has that folder.') : Promise.reject(e))
     if (b.permission !== old.permission) await this.audit(user.id, 'project.permission', id, { permission: b.permission })
+    if (b.setup !== undefined && b.setup !== old.setup) await this.audit(user.id, 'project.setup', id, { setup: b.setup })
     this.poke(user.id)
   }
   /** Only the entry on the hub. The folder on the machine stays. */
@@ -406,28 +407,48 @@ export class Service {
     if (permission && !p.permission) return fail(400, 'Update the daemon on that machine to set permissions.')
   }
   private async addSegment(q: Q, threadId: string, r: Awaited<ReturnType<Service['resolveTarget']>>, model: string | null | undefined, context: string | null, permission: Permission | null = null) {
-    const s = (await this.db.one(`insert into segments(thread_id,machine_id,checkout_id,path,branch,adapter,profile_id,profile_label,simulated,model,pending_context,permission) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) returning id`,
-      [threadId, r.m.id, r.c.id, r.c.path, r.c.branch ?? null, r.p.adapter, r.p.id, r.p.label, r.p.simulated, model ?? null, context, permission], q))!
+    const s = (await this.db.one(`insert into segments(thread_id,machine_id,checkout_id,path,branch,adapter,profile_id,profile_label,simulated,model,pending_context,permission,worktree) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) returning id`,
+      [threadId, r.m.id, r.c.id, r.c.path, r.c.branch ?? null, r.p.adapter, r.p.id, r.p.label, r.p.simulated, model ?? null, context, permission, r.c.worktree], q))!
     await q.query('insert into thread_machines values ($1,$2) on conflict do nothing', [threadId, r.m.id])
     await q.query('update threads set segment_id=$2 where id=$1', [threadId, s.id])
     return s.id as string
   }
 
-  async create(user: { id: string }, target: Target, msg: Draft, permission: Permission | null = null, projectId?: string | null, name?: string) {
+  async create(user: { id: string }, target: Target, msg: Draft, permission: Permission | null = null, projectId?: string | null, name?: string, /** Works in a new worktree of the folder, from a branch or from what the folder is at. */ tree?: { from: string | null } | null) {
     const again = await this.db.one('select thread_id from runs where owner=$1 and client_action_id=$2', [user.id, msg.actionId])
     if (again) return again.thread_id as string
-    const r = await this.resolveTarget(user.id, target, true, undefined, msg.effort)
-    this.checkPermission(r.p, permission)
+    const base = await this.resolveTarget(user.id, target, true, undefined, msg.effort)
+    this.checkPermission(base.p, permission)
     if (projectId) await this.project(user.id, projectId)
-    const run = await this.guard(() => this.db.tx(async (q) => {
-      const line = msg.text.trim().split('\n')[0]!, title = name ?? ((line.length > 80 ? line.slice(0, 79).trimEnd() + '…' : line) || 'Image')
-      const t = (await this.db.one('insert into threads(owner,title,parent) values ($1,$2,$3) returning id', [user.id, title, target.checkoutId === HOME ? null : projectId ?? await this.projectFor(q, user.id, r.m.id, r.c, target)], q))!
+    const line = msg.text.trim().split('\n')[0]!, title = name ?? ((line.length > 80 ? line.slice(0, 79).trimEnd() + '…' : line) || 'Image')
+    const made = tree ? await this.addWorktree(user.id, base, target, msg.actionId, title, tree.from, projectId) : null
+    const run = await this.guard(async () => { const r = made ? await this.resolveTarget(user.id, { ...target, checkoutId: made }, true, undefined, msg.effort) : base; return this.db.tx(async (q) => {
+      const t = (await this.db.one('insert into threads(owner,title,parent) values ($1,$2,$3) returning id', [user.id, title, target.checkoutId === HOME ? null : projectId ?? await this.projectFor(q, user.id, base.m.id, base.c, target)], q))!
       await this.addSegment(q, t.id, r, target.model, null, permission)
       if (permission) await this.audit(user.id, 'permission', t.id, { permission }, q)
       return this.beginRun(q, user.id, t.id, msg)
-    }))
+    }) }).catch(async (e) => {
+      // Taken back, unless the same message was sent twice and the other one is using it.
+      if (made && !(await this.db.one('select 1 from runs where owner=$1 and client_action_id=$2', [user.id, msg.actionId]))) await this.links.call(base.m.id, 'handoff.discard', { handoffId: made }).catch(() => {})
+      throw e
+    })
     if (!run.duplicate) await this.dispatch(run)
     return run.threadId
+  }
+  /** The id comes from the message, so sending it again after a lost answer finds the worktree that was made. */
+  private async addWorktree(user: string, base: Awaited<ReturnType<Service['resolveTarget']>>, target: Target, actionId: string, name: string, from: string | null, projectId?: string | null) {
+    if (base.c.id === HOME) return fail(400, 'Only projects can have worktrees.')
+    if (!(base.m.inventory as Inventory).worktrees) return fail(409, `Update the daemon on ${base.m.name} to start in a new worktree.`)
+    const mine = await this.projects(user), p = mine.find((p) => projectId ? p.id === projectId : p.machineId === target.machineId && p.checkoutId === target.checkoutId) ?? mine.find((p) => p.key === base.c.projectId)
+    const setup = { command: p?.setup ?? '', copy: [...new Set((p?.copy ?? '').split('\n').map((l) => l.trim()).filter(Boolean))].slice(0, 50) }
+    return (await this.remote(this.links.call(base.m.id, 'worktree.create', { id: 'wt-' + sha(`${user} ${actionId}`).slice(0, 32), checkoutId: base.c.id, name: name.slice(0, 200), from, setup }, 330_000))).checkoutId
+  }
+  async lookWorktree(user: User, machineId: string, checkoutId: string) {
+    const { inv, c } = await this.folder(user.id, machineId, checkoutId)
+    if (!inv?.worktrees) return fail(409, 'Update the daemon on this machine to use worktrees.')
+    const r = await this.remote(this.links.call(machineId, 'worktree.look', { checkoutId: c.id }, 90_000))
+    await this.folder(user.id, machineId, checkoutId) // access can be removed while the machine is answering
+    return r
   }
 
   async message(user: { id: string }, threadId: string, msg: Draft, queued = false) {
@@ -466,7 +487,7 @@ export class Service {
   private async guard<T>(fn: () => Promise<T>): Promise<T> {
     try { return await fn() } catch (e: any) {
       if (e.constraint === 'one_writer_per_thread') return fail(409, 'A turn is already running in this session.')
-      if (e.constraint === 'one_writer_per_checkout') return fail(409, 'Another session is working in this checkout. Wait for it, or use a different worktree.')
+      if (e.constraint === 'one_writer_per_checkout') return fail(409, 'Another session is working in this checkout. Wait for it, or start in a new worktree.')
       if (e.constraint === 'runs_owner_client_action_id_key') return fail(409, 'This message was already sent.')
       throw e
     }

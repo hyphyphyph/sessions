@@ -9,7 +9,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { extname, join, normalize } from 'node:path'
 import { createHash, randomInt } from 'node:crypto'
 import { z } from 'zod'
-import { BranchDelete, ScheduleEdit, Effort, FolderPath, FromBrowser, Id, imageType, Mode, LIMITS, Model, Permission, ProjectName, Target } from '../protocol/index.ts'
+import { BranchDelete, BranchName, ScheduleEdit, Effort, FolderPath, FromBrowser, Id, imageType, Mode, LIMITS, Model, Permission, ProjectName, Target } from '../protocol/index.ts'
 import type { Config } from './config.ts'
 import { Db } from './db.ts'
 import { Auth, type Env } from './auth.ts'
@@ -88,12 +88,13 @@ export async function startHub(cfg: Config) {
     return c.json({ me: { id: u.id, name: u.name ?? u.email ?? 'You', email: u.email, isAdmin: u.isAdmin, csrf: u.csrf }, contact: cfg.ADMIN_CONTACT, threads: await svc.threads(u.id, (c.req.query('q') ?? '').slice(0, 200)), projects: await svc.projects(u.id), schedules: await svc.schedules(u.id), machines: await svc.machines(u) })
   })
   api.post('/threads', async (c) => {
-    const b = await body(c, z.object({ target: Target, permission: Permission.nullish(), projectId: Uuid.nullish() }).and(Message))
-    return c.json({ id: await svc.create(c.get('user'), b.target, b, b.permission, b.projectId) })
+    const b = await body(c, z.object({ target: Target, permission: Permission.nullish(), projectId: Uuid.nullish(), worktree: z.object({ from: BranchName.nullable() }).nullish() }).and(Message))
+    return c.json({ id: await svc.create(c.get('user'), b.target, b, b.permission, b.projectId, undefined, b.worktree) })
   })
   api.post('/projects', async (c) => { const b = await body(c, z.object({ machineId: Uuid, checkoutId: Id })); return c.json({ id: await svc.addProject(c.get('user'), b.machineId, b.checkoutId) }) })
   api.put('/projects/:id', async (c) => {
-    await svc.editProject(c.get('user'), uuid(c), await body(c, z.object({ name: z.string().trim().min(1).max(100), machineId: Uuid, checkoutId: Id, profileId: Id.nullable(), model: Model.nullable(), permission: Permission.nullable() })))
+    await svc.editProject(c.get('user'), uuid(c), await body(c, z.object({ name: z.string().trim().min(1).max(100), machineId: Uuid, checkoutId: Id, profileId: Id.nullable(), model: Model.nullable(), permission: Permission.nullable(),
+      worktree: z.boolean().optional(), setup: z.string().trim().max(4000).optional(), copy: z.string().trim().max(5000).refine((s) => s.split('\n').every((l) => l.trim().length <= 400), 'A path is too long.').optional() })))
     return c.json({ ok: true })
   })
   api.delete('/projects/:id', async (c) => { await svc.removeProject(c.get('user'), uuid(c)); return c.json({ ok: true }) })
@@ -102,6 +103,7 @@ export async function startHub(cfg: Config) {
   api.post('/schedules/:id/run', async (c) => { await svc.runSchedule(c.get('user'), uuid(c)); return c.json({ ok: true }) })
   api.delete('/schedules/:id', async (c) => { await svc.removeSchedule(c.get('user'), uuid(c)); return c.json({ ok: true }) })
   // Asking the remote changes the clone, so listing is not a GET.
+  api.get('/machines/:id/worktree', async (c) => c.json(await svc.lookWorktree(c.get('user'), uuid(c), Id.catch('-').parse(c.req.query('checkout')))))
   api.post('/projects/:id/branches', async (c) => c.json(await svc.branches(c.get('user'), uuid(c), (await body(c, z.object({ fetch: z.boolean() }))).fetch)))
   api.post('/projects/:id/branches/delete', async (c) => c.json(await svc.deleteBranch(c.get('user'), uuid(c), await body(c, BranchDelete))))
   api.patch('/threads/:id', async (c) => {
