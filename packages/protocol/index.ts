@@ -109,6 +109,8 @@ export const FolderPath = z.string().max(4096).refine((p) => !p || p.split('/').
 export type Folder = { name: string; /** Already a project, so no other goes inside. */ repo: boolean }
 export const Checkout = z.object({ id: Id, projectId: Id, project: z.string().max(100), path: z.string().max(4096), branch: z.string().max(300).nullish(), worktree: z.boolean(), /** When Git last changed something in it. */ activeAt: z.number().optional() })
 export type Checkout = z.infer<typeof Checkout>
+/** In place of a checkout: the home directory, for sessions without a project. Any number may work there at once. */
+export const HOME = 'home'
 /** How far a daemon has come with installing the hub's version of itself. */
 export const UpdateState = z.object({ state: z.enum(['installing', 'waiting', 'restarting', 'failed']), error: z.string().max(500).optional() })
 export type UpdateState = z.infer<typeof UpdateState>
@@ -116,6 +118,8 @@ const Build = z.string().regex(/^[0-9a-f]{64}$/)
 export const Inventory = z.object({ hostname: z.string().max(255), osUser: z.string().max(64), daemonVersion: z.string().max(40), profiles: z.array(Profile).max(50), checkouts: z.array(Checkout).max(500),
   /** Where new projects are created. Absent when the folder is missing and on daemons that predate finding projects. */
   folder: z.string().max(4096).optional(),
+  /** The home directory. Absent on daemons that cannot run sessions without a project. */
+  home: z.string().max(4096).optional(),
   /** SHA-256 of the running client, and whether it can update itself. Absent on daemons that predate updates. */
   build: Build.optional(), selfUpdate: z.boolean().optional(), /** Can list and delete branches. */ branches: z.boolean().optional(), update: UpdateState.optional() })
 export type Inventory = z.infer<typeof Inventory>
@@ -216,6 +220,24 @@ export const ToDaemon = z.discriminatedUnion('t', [
 ])
 export type ToDaemon = z.infer<typeof ToDaemon>
 
+// ---- schedules ----
+/** On the clock of the schedule's time zone. Days count from Sunday, which is 0. */
+export const ScheduleRule = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('days'), days: z.array(z.number().int().min(0).max(6)).min(1).max(7), time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/) }),
+  z.object({ kind: z.literal('hours'), every: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4), z.literal(6), z.literal(8), z.literal(12)]), minute: z.number().int().min(0).max(59) }),
+])
+export type ScheduleRule = z.infer<typeof ScheduleRule>
+/** The folder is the project's on that machine, or the home directory without one. Without a login, the project's own or any that is ready. */
+export const ScheduleTarget = z.object({ machineId: z.string().uuid(), profileId: Id.nullable(), model: Model.nullable() })
+export type ScheduleTarget = z.infer<typeof ScheduleTarget>
+export const ScheduleEdit = z.object({
+  projectId: z.string().uuid().nullable(), name: z.string().trim().min(1).max(100), prompt: z.string().trim().min(1).max(20_000), rule: ScheduleRule, zone: z.string().max(60), targets: z.array(ScheduleTarget).min(1).max(20),
+  permission: Permission.nullable(), /** Archives the previous session once a new one starts, if it completed and nobody wrote in it. */ tidy: z.boolean(), enabled: z.boolean(),
+})
+export type ScheduleEdit = z.infer<typeof ScheduleEdit>
+export type ScheduleRun = { id: string; at: number; machineId: string; status: 'pending' | 'started' | 'failed'; threadId: string | null; error: string | null; /** Of the turn it started. */ outcome: RunStatus | null }
+export type ScheduleView = ScheduleEdit & { id: string; project: string | null; nextAt: number; runs: ScheduleRun[] }
+
 // ---- browser API shapes ----
 export type RunStatus = 'dispatching' | 'running' | 'unknown' | 'rejected' | 'quarantined' | RunOutcome
 /** What new sessions in a project start with. A session may use something else and still belong to it. */
@@ -224,9 +246,9 @@ export type ProjectView = {
   /** Null leaves the choice to the session. */ profileId: string | null; model: string | null; permission: Permission | null; /** Has no sessions, so it can be removed. */ empty: boolean
 }
 export type ThreadSummary = {
-  id: string; title: string; project: string; projectId: string; pinned: boolean; archived: boolean; updatedAt: number
+  id: string; title: string; /** Null without a project. */ project: string | null; projectId: string | null; pinned: boolean; archived: boolean; updatedAt: number
   target: Target; label: TargetLabel; path: string; branch: string | null; permission: Permission | null
-  run: { id: string; status: RunStatus; startedAt: number } | null; waiting: boolean; lastStatus: RunStatus | null; contextPending: boolean; seq: number
+  run: { id: string; status: RunStatus; startedAt: number } | null; waiting: boolean; lastStatus: RunStatus | null; contextPending: boolean; seq: number; /** Started by a schedule. */ scheduled: boolean
   queued: { text: string; attachments: Attachment[]; paused: string | null } | null
 }
 export type MachineView = { id: string; name: string; online: boolean; revoked: boolean; lastSeen: number | null; fingerprint: string; inventory: Inventory | null; granted: boolean

@@ -74,5 +74,7 @@ test('the hub refuses plain http outside localhost', () => { const e = { DATABAS
 test('only ordinary project files count as project edits', () => {
   const p = join(d, 'edits'); mkdirSync(join(p, 'src'), { recursive: true }); symlinkSync(d, join(p, 'out')); symlinkSync(join(d, 'nowhere'), join(p, 'dangling'))
   expect(inProject(p, ['src/a.c', join(p, 'new/dir/b.c')])).toBe(true)
+  // In the home directory nothing hidden, at any depth.
+  expect(inProject(p, ['src/a.c', join(p, 'new/b.c')], true)).toBe(true); for (const x of ['.bashrc', '.ssh/authorized_keys', 'src/.env', join(p, '.config/a')]) { expect(inProject(p, [x]), x).toBe(true); expect(inProject(p, ['src/a.c', x], true), x).toBe(false) }
   for (const x of [[], ['../a'], ['/etc/passwd'], ['src/a.c', '../a'], ['.git/hooks/pre-commit'], ['.GIT/config'], ['.codex/config.toml'], ['.claude/settings.json'], ['out/a'], ['dangling'], ['.'], [p + '-other/a']]) expect(inProject(p, x), JSON.stringify(x)).toBe(false)
 })

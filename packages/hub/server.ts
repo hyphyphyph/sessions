@@ -8,7 +8,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { extname, join, normalize } from 'node:path'
 import { createHash, randomInt } from 'node:crypto'
 import { z } from 'zod'
-import { BranchDelete, Effort, FolderPath, FromBrowser, Id, imageType, Mode, LIMITS, Model, Permission, ProjectName, Target } from '../protocol/index.ts'
+import { BranchDelete, ScheduleEdit, Effort, FolderPath, FromBrowser, Id, imageType, Mode, LIMITS, Model, Permission, ProjectName, Target } from '../protocol/index.ts'
 import type { Config } from './config.ts'
 import { Db } from './db.ts'
 import { Auth, type Env } from './auth.ts'
@@ -82,7 +82,7 @@ export async function startHub(cfg: Config) {
   const admin = (c: Context<Env>) => c.get('user').isAdmin ? c.get('user') : fail(404, 'Not found.')
   api.get('/state', async (c) => {
     const u = c.get('user')
-    return c.json({ me: { id: u.id, name: u.name ?? u.email ?? 'You', email: u.email, isAdmin: u.isAdmin, csrf: u.csrf }, contact: cfg.ADMIN_CONTACT, threads: await svc.threads(u.id, (c.req.query('q') ?? '').slice(0, 200)), projects: await svc.projects(u.id), machines: await svc.machines(u) })
+    return c.json({ me: { id: u.id, name: u.name ?? u.email ?? 'You', email: u.email, isAdmin: u.isAdmin, csrf: u.csrf }, contact: cfg.ADMIN_CONTACT, threads: await svc.threads(u.id, (c.req.query('q') ?? '').slice(0, 200)), projects: await svc.projects(u.id), schedules: await svc.schedules(u.id), machines: await svc.machines(u) })
   })
   api.post('/threads', async (c) => {
     const b = await body(c, z.object({ target: Target, permission: Permission.nullish(), projectId: Uuid.nullish() }).and(Message))
@@ -94,6 +94,10 @@ export async function startHub(cfg: Config) {
     return c.json({ ok: true })
   })
   api.delete('/projects/:id', async (c) => { await svc.removeProject(c.get('user'), uuid(c)); return c.json({ ok: true }) })
+  api.post('/schedules', async (c) => c.json({ id: await svc.saveSchedule(c.get('user'), null, await body(c, ScheduleEdit)) }))
+  api.put('/schedules/:id', async (c) => c.json({ id: await svc.saveSchedule(c.get('user'), uuid(c), await body(c, ScheduleEdit)) }))
+  api.post('/schedules/:id/run', async (c) => { await svc.runSchedule(c.get('user'), uuid(c)); return c.json({ ok: true }) })
+  api.delete('/schedules/:id', async (c) => { await svc.removeSchedule(c.get('user'), uuid(c)); return c.json({ ok: true }) })
   // Asking the remote changes the clone, so listing is not a GET.
   api.post('/projects/:id/branches', async (c) => c.json(await svc.branches(c.get('user'), uuid(c), (await body(c, z.object({ fetch: z.boolean() }))).fetch)))
   api.post('/projects/:id/branches/delete', async (c) => c.json(await svc.deleteBranch(c.get('user'), uuid(c), await body(c, BranchDelete))))
@@ -281,7 +285,7 @@ export async function startHub(cfg: Config) {
   const sweep = setInterval(async () => {
     if (busy) return
     busy = true
-    try { await auth.reconcile(); await svc.enforce(); await svc.drainAll(); await db.rows(`delete from attachments where thread_id is null and created_at < now() - interval '1 day'`) } catch (e: any) { console.error('sweep:', e.message) } finally { busy = false }
+    try { await auth.reconcile(); await svc.enforce(); await svc.drainAll(); await svc.runSchedules(); await db.rows(`delete from attachments where thread_id is null and created_at < now() - interval '1 day'`) } catch (e: any) { console.error('sweep:', e.message) } finally { busy = false }
   }, cfg.SWEEP_SECONDS * 1000)
   console.log(`Sessions hub on ${cfg.HOST}:${cfg.PORT} for ${cfg.origin}`)
   return {

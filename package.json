@@ -37,6 +37,7 @@
     "@zag-js/radio-group": "^1.50.0",
     "@zag-js/select": "^1.50.0",
     "@zag-js/solid": "^1.50.0",
+    "@zag-js/toggle-group": "^1.50.0",
     "@zag-js/tree-view": "1.50.0",
     "hono": "^5.0.6",
     "jose": "^6.3.1",

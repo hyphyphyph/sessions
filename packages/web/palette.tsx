@@ -18,8 +18,8 @@ export function Palette(p: { actions: Action[]; go: (id: string) => void; onClos
     onCleanup(() => { live = false; clearTimeout(t) })
   })
   const rows = createMemo(() => {
-    const row = (t: ThreadSummary, group: string): Row => ({ value: t.id, group, label: t.title, hint: `${t.project} · ${t.label.machine} · ${t.waiting ? 'needs you' : t.run ? 'running' : ago(t.updatedAt)}`, dot: t.waiting ? 'wait' : t.run ? 'on' : '', run: () => p.go(t.id) })
-    const all = hub.state?.threads ?? [], named = all.filter((t) => w() ? `${t.title} ${t.project} ${t.label.machine} ${t.label.profile} ${t.label.adapter}`.toLowerCase().includes(w()) : !t.archived).slice(0, w() ? 20 : 8), ids = new Set(named.map((t) => t.id))
+    const row = (t: ThreadSummary, group: string): Row => ({ value: t.id, group, label: t.title, hint: `${t.project ?? 'No project'} · ${t.label.machine} · ${t.waiting ? 'needs you' : t.run ? 'running' : ago(t.updatedAt)}`, dot: t.waiting ? 'wait' : t.run ? 'on' : '', run: () => p.go(t.id) })
+    const all = hub.state?.threads ?? [], named = all.filter((t) => w() ? `${t.title} ${t.project ?? 'No project'} ${t.label.machine} ${t.label.profile} ${t.label.adapter}`.toLowerCase().includes(w()) : !t.archived).slice(0, w() ? 20 : 8), ids = new Set(named.map((t) => t.id))
     return [...named.map((t) => row(t, 'Sessions')), ...(w().length > 1 && hits().q === w() ? hits().l.filter((t) => !ids.has(t.id)).map((t) => row(t, 'Found in the conversation')) : []),
       ...p.actions.filter((a) => (w() || !a.quiet) && a.label.toLowerCase().includes(w())).map((a): Row => ({ value: 'do:' + a.id, group: 'Commands', label: a.label, hint: '', icon: a.icon, run: a.run }))]
   })

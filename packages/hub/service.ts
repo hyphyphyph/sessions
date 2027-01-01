@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import type { WebSocket } from 'ws'
-import { effortsOf, imageType, LIMITS, type Attachment, type Checkout, type Mode, type Permission, type Profile } from '../protocol/index.ts'
-import type { DaemonEvent, EventBody, HandoffPreview, Inspection, Inventory, MachineView, ProjectView, RunOutcome, Target, TargetLabel, ThreadEvent, ThreadSummary, ToBrowser } from '../protocol/index.ts'
+import { effortsOf, HOME, imageType, LIMITS, type Attachment, type Checkout, type Mode, type Permission, type Profile } from '../protocol/index.ts'
+import type { DaemonEvent, EventBody, HandoffPreview, Inspection, Inventory, MachineView, ProjectView, RunOutcome, ScheduleEdit, ScheduleRun, ScheduleTarget, ScheduleView, Target, TargetLabel, ThreadEvent, ThreadSummary, ToBrowser } from '../protocol/index.ts'
 import type { Config } from './config.ts'
 import type { Db, Q } from './db.ts'
 import { Links, RemoteError, UncertainError } from './links.ts'
+import { nextRun, validZone } from './schedule.ts'
 import { buildContext } from './context.ts'
 import { fail } from './util.ts'
 import type { User } from './auth.ts'
@@ -16,6 +17,11 @@ const VISIBLE = `t.owner=$1 and not exists (select 1 from thread_machines tm whe
 
 /** Everything the composer sends. Attachments are uploaded first and claimed when the message is committed. */
 export type Draft = { text: string; actionId: string; model?: string | null; mode: Mode; effort?: string | null; attachments: string[] }
+/** How long a scheduled run waits for an offline machine or a busy folder. */
+const PATIENCE = 3_600_000
+/** A folder the machine reports, or its home directory. */
+const placeOf = (inv: Inventory | null, id: string): Checkout | undefined => id !== HOME ? inv?.checkouts.find((x) => x.id === id) : inv?.home ? { id: HOME, projectId: HOME, project: 'Home', path: inv.home, worktree: false } : undefined
+const noHome = (machine: string) => `Update the daemon on ${machine} to work without a project.`
 export type ProjectEdit = Pick<ProjectView, 'name' | 'machineId' | 'checkoutId' | 'profileId' | 'model' | 'permission'>
 type Client = { ws: WebSocket; user: User; subs: Map<string, { busy: boolean; buffer: ThreadEvent[] }> }
 
@@ -204,8 +210,8 @@ export class Service {
   }
   async threads(user: string, search = '', id?: string): Promise<ThreadSummary[]> {
     const rows = await this.db.rows(`select t.*, p.name as project, s.machine_id, s.checkout_id, s.profile_id, s.profile_label, s.adapter, s.simulated, s.model, s.permission, s.path, s.branch, s.pending_context is not null as ctx, qd.message as queued, qd.paused, m.name as machine,
-        r.id as run_id, r.status as run_status, r.started_at, exists(select 1 from approvals a where a.thread_id=t.id and a.status='pending' and a.expires_at>now()) as waiting
-      from threads t join projects p on p.id=t.parent join segments s on s.id=t.segment_id join machines m on m.id=s.machine_id
+        r.id as run_id, r.status as run_status, r.started_at, exists(select 1 from approvals a where a.thread_id=t.id and a.status='pending' and a.expires_at>now()) as waiting, exists(select 1 from schedule_runs sr where sr.thread_id=t.id) as scheduled
+      from threads t left join projects p on p.id=t.parent join segments s on s.id=t.segment_id join machines m on m.id=s.machine_id
       left join queued qd on qd.thread_id=t.id
       left join lateral (select * from runs where thread_id=t.id order by generation desc limit 1) r on true
       where ${VISIBLE} and ($3::uuid is null or t.id=$3) and ($2='' or t.title ilike $2 or p.name ilike $2 or exists(select 1 from events e where e.thread_id=t.id and e.body->>'type'='user_message' and e.body->>'text' ilike $2))
@@ -216,7 +222,7 @@ export class Service {
         id: t.id, title: t.title, project: t.project, projectId: t.parent, pinned: t.pinned, archived: t.archived, updatedAt: t.updated_at, path: t.path, branch: t.branch, permission: t.permission,
         target: { machineId: t.machine_id, checkoutId: t.checkout_id, profileId: t.profile_id, model: t.model },
         label: { machine: t.machine, adapter: t.adapter, profile: t.profile_label, model: t.model, simulated: t.simulated },
-        run: active ? { id: t.run_id, status: t.run_status, startedAt: t.started_at } : null, waiting: active && t.waiting, lastStatus: t.run_status, contextPending: t.ctx, seq: t.seq,
+        run: active ? { id: t.run_id, status: t.run_status, startedAt: t.started_at } : null, waiting: active && t.waiting, lastStatus: t.run_status, contextPending: t.ctx, seq: t.seq, scheduled: t.scheduled,
         queued: t.queued && { text: t.queued.text, attachments: t.queued.files, paused: t.paused },
       }
     })
@@ -264,7 +270,7 @@ export class Service {
   /** Only the entry on the hub. The folder on the machine stays. */
   async removeProject(user: User, id: string) {
     await this.project(user.id, id)
-    if (!(await this.db.one('delete from projects p where id=$1 and not exists (select 1 from threads t where t.parent=p.id) returning id', [id]))) return fail(409, 'This project still has sessions. Delete them first.')
+    if (!(await this.db.one('delete from projects p where id=$1 and not exists (select 1 from threads t where t.parent=p.id) and not exists (select 1 from schedules s where s.project=p.id) returning id', [id]))) return fail(409, 'This project still has sessions or schedules. Delete them first.')
     this.poke(user.id)
   }
 
@@ -285,13 +291,99 @@ export class Service {
     return r
   }
 
+  // ---------- schedules ----------
+  async schedules(user: string): Promise<ScheduleView[]> {
+    const rows = await this.db.rows(`select s.*, p.name as project_name, coalesce((select json_agg(x) from (select r.id, r.at, r.machine_id, r.status, t.id as thread_id, r.error, (select status from runs where thread_id=t.id order by generation desc limit 1) as outcome
+        from schedule_runs r left join threads t on t.id=r.thread_id and ${VISIBLE} where r.schedule_id=s.id order by r.at desc, r.machine_id limit 20) x), '[]') as runs from schedules s left join projects p on p.id=s.project where s.owner=$1 order by s.name, s.id`, [user])
+    return rows.map((s) => ({ id: s.id, projectId: s.project, project: s.project_name, name: s.name, prompt: s.prompt, rule: s.rule, zone: s.zone, targets: s.targets, permission: s.permission, tidy: s.tidy, enabled: s.enabled, nextAt: s.next_at,
+      runs: s.runs.map((r: any): ScheduleRun => ({ id: r.id, at: Date.parse(r.at), machineId: r.machine_id, status: r.status, threadId: r.thread_id, error: r.error, outcome: r.outcome })) }))
+  }
+  /** Where a schedule works on a machine: the project's folder, or the clone of the same repository there. Without a project, the home directory. */
+  private async placeFor(user: string, p: ProjectView | null, machineId: string) {
+    const m = await this.db.one('select m.* from machines m join machine_access a on a.machine_id=m.id where a.user_id=$1 and m.id=$2 and m.revoked_at is null', [user, machineId])
+    if (!m) return fail(404, 'The machine is not available to you.')
+    const inv = m.inventory as Inventory | null, own = p?.machineId === machineId, c = !p ? placeOf(inv, HOME) : inv?.checkouts.find((x) => own ? x.id === p.checkoutId : x.projectId === p.key && !x.worktree)
+    return { m, own, profiles: inv?.profiles ?? [], c: c ?? fail(409, p ? `${p.name} has no folder on ${m.name}.` : noHome(m.name)) }
+  }
+  async saveSchedule(user: User, id: string | null, b: ScheduleEdit) {
+    const p = b.projectId ? await this.project(user.id, b.projectId) : null, old = id ? await this.db.one('select * from schedules where id=$1 and owner=$2', [id, user.id]) ?? fail(404, 'This schedule no longer exists.') : null
+    if (!validZone(b.zone)) return fail(400, 'Unknown time zone.')
+    if (new Set(b.targets.map((t) => t.machineId)).size !== b.targets.length) return fail(400, 'Each machine can be chosen once.')
+    // A schedule can always be paused, also when one of its machines is gone.
+    if (b.enabled) for (const t of b.targets) {
+      const { m, profiles } = await this.placeFor(user.id, p, t.machineId), l = profiles.find((x) => x.id === t.profileId)
+      if (t.profileId && !l) return fail(409, `That login is no longer configured on ${m.name}.`)
+      if (t.model && !l?.models.includes(t.model)) return fail(400, 'That model is not offered by this login.')
+      if (l) this.checkPermission(l, b.permission)
+    }
+    const v = [user.id, p?.id ?? null, b.name, b.prompt, JSON.stringify(b.rule), b.zone, JSON.stringify(b.targets), b.permission, b.tidy, b.enabled, new Date(nextRun(b.rule, b.zone, Date.now()))]
+    const saved = await this.db.tx(async (q) => {
+      // Counted under a lock, so two requests at once cannot pass the limit together.
+      await q.query('select id from users where id=$1 for update', [user.id])
+      if (!id && (await this.db.one('select count(*)::int as n from schedules where owner=$1', [user.id], q)).n >= 50) return fail(409, 'You have 50 schedules. Delete one first.')
+      const s = id ? await this.db.one('update schedules set project=$2, name=$3, prompt=$4, rule=$5, zone=$6, targets=$7, permission=$8, tidy=$9, enabled=$10, next_at=$11 where id=$12 and owner=$1 returning id', [...v, id], q) : await this.db.one('insert into schedules(owner,project,name,prompt,rule,zone,targets,permission,tidy,enabled,next_at) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) returning id', v, q)
+      if (!s) return fail(404, 'This schedule no longer exists.')
+      if (old) await q.query(`update schedule_runs set status='failed', error='The schedule was changed before this could start.' where schedule_id=$1 and status='pending'`, [id])
+      await this.audit(user.id, id ? 'schedule.changed' : 'schedule.created', s.id, { name: b.name, project: p?.id ?? null, machines: b.targets.map((t) => t.machineId), permission: b.permission, enabled: b.enabled }, q)
+      return s.id as string
+    })
+    this.poke(user.id); return saved
+  }
+  async removeSchedule(user: User, id: string) {
+    if (!(await this.db.one('delete from schedules where id=$1 and owner=$2 returning id', [id, user.id]))) return fail(404, 'This schedule no longer exists.')
+    await this.audit(user.id, 'schedule.deleted', id); this.poke(user.id)
+  }
+  async runSchedule(user: User, id: string) {
+    const s = await this.db.one('select * from schedules where id=$1 and owner=$2', [id, user.id]) ?? fail(404, 'This schedule no longer exists.')
+    await this.db.tx((q) => this.plan(q, s, new Date())); this.poke(user.id)
+    void this.startPlanned().catch((e) => console.error('schedules:', e.message))
+  }
+  /** One that could not start yet gives way to the next. */
+  private async plan(q: Q, s: any, at: Date) {
+    await q.query(`update schedule_runs set status='failed', error=coalesce(error,'It could not start')||' The next run was due.' where schedule_id=$1 and status='pending'`, [s.id])
+    for (const t of s.targets as ScheduleTarget[]) await q.query('insert into schedule_runs(schedule_id,at,machine_id,target) values ($1,$2,$3,$4) on conflict do nothing', [s.id, at, t.machineId, JSON.stringify(t)])
+  }
+  /** Starts what is due. The next time is stored together with the planned runs, so a restart neither repeats nor forgets one. */
+  async runSchedules() {
+    await this.db.tx(async (q) => {
+      for (const s of await this.db.rows('select * from schedules where enabled and next_at<=now() for update skip locked', [], q)) { await this.plan(q, s, new Date(s.next_at)); await q.query('update schedules set next_at=$2 where id=$1', [s.id, new Date(nextRun(s.rule, s.zone, Date.now()))]) }
+    })
+    await this.startPlanned()
+    await this.db.rows(`delete from schedule_runs where at < now() - interval '90 days'`)
+  }
+  private starting?: Promise<void>
+  private startPlanned(): Promise<void> {
+    const next = (this.starting ?? Promise.resolve()).then(async () => { await Promise.all((await this.db.rows(`select r.*, s.owner, s.project, s.name, s.prompt, s.permission, s.tidy from schedule_runs r join schedules s on s.id=r.schedule_id where r.status='pending' order by r.at limit 50`)).map((r) => this.startRun(r))) })
+    this.starting = next.catch(() => {}); return next
+  }
+  private async startRun(r: any) {
+    const set = (status: string, error: string | null, thread: string | null = null) => this.db.rows(`update schedule_runs set status=$2, error=$3, thread_id=$4 where id=$1 and ((status='pending' and ($2<>'pending' or error is distinct from $3)) or $2='started') returning id`, [r.id, status, error, thread]).then((x) => { if (x.length) this.poke(r.owner) })
+    try {
+      // Too late is worse than not at all: a morning report should not appear in the evening.
+      if (r.at < Date.now() - PATIENCE) return await set('failed', r.error ?? 'The hub was not running at that time.')
+      const t = r.target as ScheduleTarget, p = r.project ? await this.project(r.owner, r.project) : null, { own, profiles, c, m } = await this.placeFor(r.owner, p, t.machineId)
+      const wanted = t.profileId ?? (own ? p!.profileId : null), l = wanted ? profiles.find((x) => x.id === wanted) : profiles.find((x) => x.status === 'ready')
+      if (!l) return await set('pending', wanted ? `That login is no longer configured on ${m.name}.` : `No login is ready on ${m.name}.`)
+      const usual = own && (!p!.profileId || p!.profileId === l.id) ? p! : null, model = t.model ?? (usual?.model && l.models.includes(usual.model) ? usual.model : null)
+      const thread = await this.create({ id: r.owner }, { machineId: t.machineId, checkoutId: c.id, profileId: l.id, model }, { text: r.prompt, actionId: 'schedule-' + r.id, model, mode: 'default', attachments: [] }, r.permission ?? usual?.permission ?? null, p?.id, r.name)
+      await set('started', null, thread)
+      if (r.tidy) await this.db.rows(`update threads t set archived=true where t.owner=$1 and t.id<>$2 and not t.pinned and not t.archived and t.id in (select thread_id from schedule_runs where schedule_id=$3 and machine_id=$4)
+        and (select count(*) from runs x where x.thread_id=t.id)=1 and not exists (select 1 from queued q where q.thread_id=t.id) and exists (select 1 from runs x where x.thread_id=t.id and x.status='completed')`, [r.owner, thread, r.schedule_id, t.machineId])
+      this.poke(r.owner)
+    } catch (e: any) {
+      if (!e.status) console.error('schedule:', e.message)
+      // Offline, busy or not ready may pass. Anything else will not.
+      await set([409, 502, 503].includes(e.status) ? 'pending' : 'failed', e.status ? e.message : 'The hub could not start it.')
+    }
+  }
+
   // ---------- sending ----------
   private async resolveTarget(user: string, target: Target, needReady = true, q?: Q, effort?: string | null) {
     const m = await this.db.one('select m.* from machines m join machine_access a on a.machine_id=m.id where a.user_id=$1 and m.id=$2 and m.revoked_at is null', [user, target.machineId], q)
     if (!m) return fail(404, 'That machine is not available to you.')
-    const inv = m.inventory as Inventory | null, p = inv?.profiles.find((x) => x.id === target.profileId), c = inv?.checkouts.find((x) => x.id === target.checkoutId)
+    const inv = m.inventory as Inventory | null, p = inv?.profiles.find((x) => x.id === target.profileId), c = placeOf(inv, target.checkoutId)
     if (!p) return fail(409, 'That login is no longer configured on the machine.')
-    if (!c) return fail(409, 'That checkout is no longer registered on the machine.')
+    if (!c) return fail(409, target.checkoutId === HOME ? noHome(m.name) : 'That checkout is no longer registered on the machine.')
     if (needReady && !this.links.online(m.id)) return fail(409, `${m.name} is offline. Nothing was sent.`)
     if (needReady && p.status !== 'ready') return fail(409, `${p.label} on ${m.name} is not ready. ${p.fix ?? ''}`.trim())
     if (target.model && !p.models.includes(target.model)) return fail(400, 'That model is not offered by this login.')
@@ -309,15 +401,15 @@ export class Service {
     return s.id as string
   }
 
-  async create(user: User, target: Target, msg: Draft, permission: Permission | null = null, projectId?: string | null) {
+  async create(user: { id: string }, target: Target, msg: Draft, permission: Permission | null = null, projectId?: string | null, name?: string) {
     const again = await this.db.one('select thread_id from runs where owner=$1 and client_action_id=$2', [user.id, msg.actionId])
     if (again) return again.thread_id as string
     const r = await this.resolveTarget(user.id, target, true, undefined, msg.effort)
     this.checkPermission(r.p, permission)
     if (projectId) await this.project(user.id, projectId)
     const run = await this.guard(() => this.db.tx(async (q) => {
-      const line = msg.text.trim().split('\n')[0]!, title = (line.length > 80 ? line.slice(0, 79).trimEnd() + '…' : line) || 'Image'
-      const t = (await this.db.one('insert into threads(owner,title,parent) values ($1,$2,$3) returning id', [user.id, title, projectId ?? await this.projectFor(q, user.id, r.m.id, r.c, target)], q))!
+      const line = msg.text.trim().split('\n')[0]!, title = name ?? ((line.length > 80 ? line.slice(0, 79).trimEnd() + '…' : line) || 'Image')
+      const t = (await this.db.one('insert into threads(owner,title,parent) values ($1,$2,$3) returning id', [user.id, title, target.checkoutId === HOME ? null : projectId ?? await this.projectFor(q, user.id, r.m.id, r.c, target)], q))!
       await this.addSegment(q, t.id, r, target.model, null, permission)
       if (permission) await this.audit(user.id, 'permission', t.id, { permission }, q)
       return this.beginRun(q, user.id, t.id, msg)
@@ -517,14 +609,16 @@ export class Service {
     const p = (m?.inventory as Inventory | null)?.profiles.find((x) => x.id === dest.profileId)
     if (!m || !p) return fail(404, 'That destination is not available to you.')
     if (dest.model && !p.models.includes(dest.model)) return fail(400, 'That model is not offered by this login.')
-    const sameHost = m.id === s.machine_id, mode = sameHost && p.id === s.profile_id && s.native_id ? 'native' : 'portable'
+    const sameHost = m.id === s.machine_id, free = s.checkout_id === HOME, mode = sameHost && p.id === s.profile_id && s.native_id ? 'native' : 'portable'
     const from: TargetLabel = { machine: s.machine, adapter: s.adapter, profile: s.profile_label, model: s.model, simulated: s.simulated }
     const to: TargetLabel = { machine: m.name, adapter: p.adapter, profile: p.label, model: dest.model ?? null, simulated: p.simulated }
     const blockers: string[] = []
     let insp: Inspection | null = null
     if (p.status !== 'ready') blockers.push(`${p.label} on ${m.name} is not ready. ${p.fix ?? ''}`.trim())
     if (!this.links.online(m.id)) blockers.push(`${m.name} is offline.`)
-    if (!this.links.online(s.machine_id)) blockers.push(sameHost ? '' : `${s.machine} is offline, so its files cannot be verified or moved.`)
+    // Without a project there are no files to move, so the machine it was on is not needed.
+    if (free && !sameHost) { if (!placeOf(m.inventory, HOME)) blockers.push(noHome(m.name)) }
+    else if (!this.links.online(s.machine_id)) blockers.push(sameHost ? '' : `${s.machine} is offline, so its files cannot be verified or moved.`)
     else {
       insp = await this.remote(this.links.call(s.machine_id, 'handoff.inspect', { checkoutId: s.checkout_id }))
       if (!sameHost) {
@@ -532,10 +626,10 @@ export class Service {
         if (insp.head && this.links.online(m.id)) blockers.push(...(await this.remote(this.links.call(m.id, 'handoff.check', { projectId: insp.projectId, base: insp.head }))).blockers)
       }
     }
-    const built = buildContext(await this.events(threadId), `${from.adapter} (${from.profile}) on ${from.machine}`, insp)
+    const built = buildContext(await this.events(threadId), `${from.adapter} (${from.profile}) on ${from.machine}${free && !sameHost ? `, without a project. It continues on another machine, ${to.machine}, and no files came along` : ''}`, insp)
     await this.thread(user.id, threadId)
-    const crosses = [...(from.adapter !== to.adapter ? [`provider: ${to.adapter === 'codex' ? 'OpenAI' : 'Anthropic'} will receive this context`] : from.profile !== to.profile ? [`account: ${to.profile} will receive this context`] : []), ...(sameHost ? [] : [`machine: files move to ${to.machine}`])]
-    const preview: Omit<HandoffPreview, 'id'> = { mode, sameHost, from, to, blockers: blockers.filter(Boolean), context: mode === 'native' ? '' : built.context, omitted: mode === 'native' ? [] : built.omitted, inspection: insp, destination: sameHost ? s.path : 'New worktree', crosses }
+    const crosses = [...(from.adapter !== to.adapter ? [`provider: ${to.adapter === 'codex' ? 'OpenAI' : 'Anthropic'} will receive this context`] : from.profile !== to.profile ? [`account: ${to.profile} will receive this context`] : []), ...(sameHost ? [] : [free ? `machine: ${to.machine} will receive this context, but no files` : `machine: files move to ${to.machine}`])]
+    const preview: Omit<HandoffPreview, 'id'> = { mode, sameHost, from, to, blockers: blockers.filter(Boolean), context: mode === 'native' ? '' : built.context, omitted: mode === 'native' ? [] : built.omitted, inspection: insp, destination: sameHost ? s.path : free ? m.inventory.home ?? '' : 'New worktree', crosses }
     // Previews can overlap while the user changes the selection. One that was asked for earlier must not cancel a later one.
     await this.db.rows(`update handoffs set status='cancelled' where thread_id=$1 and status='ready' and created_at < $2`, [threadId, asked])
     const h = (await this.db.one(`insert into handoffs(thread_id,owner,segment_id,generation,target,mode,preview,status,created_at) values ($1,$2,$3,$4,$5,$6,$7,'ready',$8) returning id`,
@@ -564,16 +658,16 @@ export class Service {
     })
     if (!claimed) return fail(409, 'The session changed since this preview. Review it again.')
     this.poke(user.id)
-    let checkoutId = src.checkout_id, prepared = false
+    let checkoutId = src.checkout_id, prepared = false; const free = checkoutId === HOME
     try {
-      if (!pv.sameHost) {
+      if (!pv.sameHost && !free) {
         const chosen = new Set(pv.inspection!.untracked.filter((f) => !f.blocked).map((f) => f.path))
         if (input.untracked.some((f) => !chosen.has(f))) throw new RemoteError('An untracked file in the selection was not part of the preview.')
         const bundle = await this.links.call(src.machine_id, 'handoff.export', { checkoutId: src.checkout_id, digest: pv.inspection!.digest, untracked: input.untracked }, 60_000)
         if ((await this.handoff(user, id)).status !== 'transferring') throw new RemoteError('The handoff was cancelled.')
         prepared = true
         checkoutId = (await this.links.call(h.target.machineId, 'handoff.prepare', { handoffId: id, bundle }, 60_000)).checkoutId
-      } else {
+      } else if (pv.sameHost) {
         const now = await this.links.call(src.machine_id, 'handoff.inspect', { checkoutId: src.checkout_id })
         if (now.digest !== pv.inspection?.digest) throw new RemoteError('Files changed since the preview. Review again.')
       }
@@ -588,8 +682,8 @@ export class Service {
         await this.audit(user.id, 'handoff', t.id, { from: pv.from, to: pv.to }, q)
         return this.append(q, t.id, null, {
           type: 'boundary', from: pv.from, to: pv.to, mode: h.mode, context: h.mode === 'native' ? '' : input.context,
-          files: pv.sameHost ? 0 : pv.inspection!.files.length + input.untracked.length,
-          provenance: h.mode === 'native' ? 'Resumed the exact native session.' : `Context built from this session's history${input.context === pv.context ? '' : ' and edited by you'}. ${pv.sameHost ? 'Same checkout.' : `Changes verified in a new worktree at ${pv.inspection!.head!.slice(0, 8)}.`}`,
+          files: pv.sameHost || free ? 0 : pv.inspection!.files.length + input.untracked.length,
+          provenance: h.mode === 'native' ? 'Resumed the exact native session.' : `Context built from this session's history${input.context === pv.context ? '' : ' and edited by you'}. ${free ? pv.sameHost ? 'Same home directory.' : 'No files were moved.' : pv.sameHost ? 'Same checkout.' : `Changes verified in a new worktree at ${pv.inspection!.head!.slice(0, 8)}.`}`,
         })
       })
       this.publish(user.id, h.thread_id, [ev!]); this.poke(user.id)

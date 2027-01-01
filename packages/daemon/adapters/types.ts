@@ -6,7 +6,7 @@ export type Approval = { tool: string; command: string; cwd?: string; reason?: s
 export type Answer = { decision: 'allow' | 'deny'; message?: string | null; answers?: Record<string, string> | null }
 export type Checked = Pick<Profile, 'status' | 'version' | 'fix' | 'models' | 'efforts' | 'modelInfo' | 'defaultModel' | 'limits'>
 export type RunContext = {
-  runId: string; prompt: string; cwd: string; model?: string | null; nativeId?: string | null; profile: LocalProfile; env: Record<string, string>
+  runId: string; prompt: string; cwd: string; /** Without a project: `cwd` is the home directory, so file edits need more care. */ home: boolean; model?: string | null; nativeId?: string | null; profile: LocalProfile; env: Record<string, string>
   emit(b: DaemonBody): void; text(item: string, delta: string): void; ask(a: Approval): Promise<Answer>
   /** Shows an image that a tool call returned (base64) or looked at (path). */
   image(item: string, i: { data: string } | { path: string }): void

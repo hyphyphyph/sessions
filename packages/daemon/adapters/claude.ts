@@ -6,6 +6,7 @@ import type { Query, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
 import { LIMITS, type FileDiff, type Limits } from '../../protocol/index.ts'
 import type { LocalProfile } from '../config.ts'
 import { exec, profileEnv } from '../env.ts'
+import { inProject } from './codex.ts'
 import { accountKey, limitsFromClaude } from './limits.ts'
 import { fromClaude } from './models.ts'
 import { bound, clean } from '../redact.ts'
@@ -17,7 +18,7 @@ const MODELS = ['fable', 'opus', 'sonnet', 'haiku']
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']
 const DISALLOWED = ['CronCreate', 'CronDelete', 'ScheduleWakeup', 'RemoteTrigger', 'PushNotification', 'SendMessage', 'SendToProject', 'SendToProjectContext', 'EnterWorktree', 'ExitWorktree', 'Monitor']
 
-const SHOW = 'The user reads this conversation in a web app that shows images. To show an image file from the project or the temporary folder, such as a screenshot you took, write it as Markdown: ![short description](path). PNG, JPEG, WebP and GIF work.'
+const SHOW = (home: boolean) => 'The user reads this conversation in a web app that shows images. To show an image file from the project or the temporary folder, such as a screenshot you took, write it as Markdown: ![short description](path). PNG, JPEG, WebP and GIF work.' + (home ? ' This conversation has no project: it starts in the home directory of the machine.' : '')
 
 export function describe(name: string, i: any): string {
   if (typeof i?.command === 'string') return i.command
@@ -71,12 +72,13 @@ export const claude: Adapter = {
   start(c: RunContext): Running {
     let cancelled = false, end = () => {}, planning = c.mode === 'plan' || (!c.permission() && c.profile.permission === 'plan')
     // "all" stays in Claude's asking mode and is answered by the daemon, so it can be withdrawn at once and questions still arrive.
-    const claudeMode = () => { const p = c.permission(); return p === 'edits' || (!p && c.profile.permission === 'acceptEdits') ? 'acceptEdits' as const : 'default' as const }
+    // In the home directory Claude's own edit mode would cover too much, so the daemon decides there as well.
+    const claudeMode = () => { const p = c.permission(); return c.home ? 'default' as const : p === 'edits' || (!p && c.profile.permission === 'acceptEdits') ? 'acceptEdits' as const : 'default' as const }
     const closed = new Promise<void>((r) => { end = r })
     const input = async function* (): AsyncGenerator<SDKUserMessage> { yield { type: 'user', message: { role: 'user', content: c.images.length ? [...c.images.map((i) => ({ type: 'image' as const, source: { type: 'base64' as const, media_type: i.mime, data: i.data } })), ...(c.prompt ? [{ type: 'text' as const, text: c.prompt }] : [])] : c.prompt }, parent_tool_use_id: null }; await closed }
     let q: Query | undefined
     const done = (async (): Promise<Outcome> => {
-      const over = c.profile.auth === 'subscription' && projectAuthOverride(c.cwd)
+      const over = !c.home && c.profile.auth === 'subscription' && projectAuthOverride(c.cwd)
       if (over) return { status: 'failed', error: `${over} in this repository overrides Claude authentication. Nothing was sent.` }
       // Loaded on use: the SDK is installed from npm on each machine under Anthropic's own terms, never redistributed by the hub.
       const sdk = await import('@anthropic-ai/claude-agent-sdk').catch(() => null)
@@ -86,8 +88,8 @@ export const claude: Adapter = {
         prompt: input(),
         options: {
           cwd: c.cwd, env: c.env, pathToClaudeCodeExecutable: c.profile.command, model: c.model ?? undefined, resume: c.nativeId ?? undefined,
-          settingSources: ['project'], effort: (c.effort as 'low' | null) ?? undefined, permissionMode: planning ? 'plan' : claudeMode(), includePartialMessages: true, disallowedTools: DISALLOWED,
-          systemPrompt: { type: 'preset', preset: 'claude_code', append: SHOW },
+          settingSources: c.home ? [] : ['project'], /* there, they would be the user's own settings */ effort: (c.effort as 'low' | null) ?? undefined, permissionMode: planning ? 'plan' : claudeMode(), includePartialMessages: true, disallowedTools: DISALLOWED,
+          systemPrompt: { type: 'preset', preset: 'claude_code', append: SHOW(c.home) },
           spawnClaudeCodeProcess: (o) => spawn(o.command, o.args, { cwd: o.cwd, env: o.env as Record<string, string>, stdio: ['pipe', 'pipe', 'ignore'], signal: o.signal }) as any,
           canUseTool: async (tool, i, o) => {
             if (tool === 'AskUserQuestion') {
@@ -96,7 +98,7 @@ export const claude: Adapter = {
               return a.decision === 'allow' ? { behavior: 'allow', updatedInput: { ...i, answers: a.answers ?? {} } } : { behavior: 'deny', message: a.message || 'The user skipped these questions. Use your best judgment or ask in plain text.' }
             }
             const plan = tool === 'ExitPlanMode' && typeof i.plan === 'string'
-            const a = await c.ask({ tool: plan ? 'Plan' : tool, command: clean(plan ? String(i.plan) : describe(tool, i)), reason: o.decisionReason && clean(o.decisionReason), item: o.toolUseID, canReply: true, auto: !plan && tool !== 'ExitPlanMode' && !planning })
+            const a = await c.ask({ tool: plan ? 'Plan' : tool, command: clean(plan ? String(i.plan) : describe(tool, i)), reason: o.decisionReason && clean(o.decisionReason), item: o.toolUseID, canReply: true, auto: !plan && tool !== 'ExitPlanMode' && !planning, edit: c.home && !planning && ['Edit', 'Write', 'NotebookEdit'].includes(tool) && inProject(c.cwd, [i.file_path ?? i.notebook_path].filter((x) => typeof x === 'string'), true) })
             if (a.decision === 'allow' && tool === 'EnterPlanMode') planning = true
             if (a.decision === 'allow' && tool === 'ExitPlanMode') { planning = false; return { behavior: 'allow', updatedInput: i, updatedPermissions: [{ type: 'setMode', mode: claudeMode(), destination: 'session' }] } }
             return a.decision === 'allow' ? { behavior: 'allow', updatedInput: i } : { behavior: 'deny', message: 'The user denied this action.' + (a.message ? ` They said: ${a.message}` : ' Do not retry it; explain or ask how to continue.') }
