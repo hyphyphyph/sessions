@@ -13,7 +13,7 @@ import { Composer, Destination, Queued, type ComposerHandle, type Option, type P
 import { canNotify, mod, notifying, Palette, setNotify, Shortcuts, watchNotices, type Action } from './palette.tsx'
 import { Branches } from './branches.tsx'
 import { Schedules } from './schedules.tsx'
-import { accounts, fullest, tightest, UsageSheet } from './usage.tsx'
+import { accounts, Gauges, loginColor, Swatch, tightest, UsageSheet } from './usage.tsx'
 import { DiffSheet, Enroll, Machines, MoveSheet, ProjectSheet, tilde } from './sheets.tsx'
 import { RunStatus, seenKey, Transcript } from './thread.tsx'
 import { cap, Check, Err, Icon, Select, Sheet, sheetOpen, UpdateNote, type Choice } from './ui.tsx'
@@ -136,7 +136,7 @@ function Sidebar(p: { s: State; many: boolean }) {
       <Show when={!groups().size && !order().length}><p class="mut none">No sessions yet.</p></Show>
       <Show when={p.s.threads.some((t) => t.archived)}><button class="item mut" onClick={() => setOld(!old())}>{old() ? 'Hide archived' : 'Show archived'}</button></Show></nav>
     <A class="btn item" href="/schedules" onClick={() => setDrawer(false)}><Icon n="clock" />Schedules<Show when={p.s.schedules.filter((x) => x.enabled).length}>{(n) => <span class="meta">{n()} active</span>}</Show></A>
-    <Show when={accounts().length}><button class="item" onClick={() => open('usage')}><Icon n="gauge" />Usage<Show when={fullest()}>{(x) => <span class={'meta' + (x().percent >= 90 ? ' warn-t' : '')} title={`${x().name}: ${x().label}`}>{Math.floor(x().percent)}% used</span>}</Show></button></Show>
+    <Show when={accounts().length}><button class="item" onClick={() => open('usage')}><Icon n="gauge" />Usage</button><Gauges onOpen={() => open('usage')} /></Show>
     <button class="item" onClick={() => open('machines')}><Icon n="host" />Machines<span class="meta">{p.s.machines.filter((m) => m.online).length} online</span></button>
     <button class="item" onClick={() => open('user')}><Icon n="agent" /><span class="clip">{p.s.me.name}</span></button>
   </aside></>
@@ -145,7 +145,7 @@ function Item(p: { t: ThreadSummary; s: State; many: boolean }) {
   const t = p.t, off = () => !p.s.machines.find((m) => m.id === t.target.machineId)?.online, bad = () => ['failed', 'interrupted', 'rejected', 'quarantined'].includes(t.lastStatus ?? '') && !t.run, params = useParams(), here = () => t.id === params.id
   const st = () => t.waiting ? 'Needs you' : t.run ? (off() ? 'Offline' : 'Running') : bad() ? 'Failed' : off() ? 'Offline' : p.many ? t.label.machine : ago(t.updatedAt).replace(' ago', '').replace('just now', 'now')
   const unread = createMemo(() => !here() && t.seq > (Number(local.get(seenKey(t.id))) || Infinity)), dot = () => t.waiting ? 'wait' : t.run ? (off() ? 'bad' : 'on pulse') : unread() ? 'on' : ''
-  return <A class={'btn item' + (unread() ? ' unread' : '')} href={'/s/' + t.id} onClick={() => setDrawer(false)} title={`${t.title}\n${t.label.machine} · ${ago(t.updatedAt)}`}><Show when={dot()}><span class={'dot ' + dot()} /></Show><Show when={t.scheduled}><Icon n="clock" /></Show><span class="clip">{t.title}<Show when={unread()}><span class="sr"> (new activity)</span></Show></span><span class={'meta clip' + (t.waiting ? ' warn-t' : bad() ? ' del-t' : '')}>{st()}</span></A>
+  return <A class={'btn item' + (unread() ? ' unread' : '')} href={'/s/' + t.id} onClick={() => setDrawer(false)} title={`${t.title}\n${cap(t.label.adapter)} · ${t.label.profile}\n${t.label.machine} · ${ago(t.updatedAt)}`}><Swatch color={loginColor(t.target.machineId, t.target.profileId)} /><Show when={dot()}><span class={'dot ' + dot()} /></Show><Show when={t.scheduled}><Icon n="clock" /></Show><span class="clip">{t.title}<Show when={unread()}><span class="sr"> (new activity)</span></Show></span><span class={'meta clip' + (t.waiting ? ' warn-t' : bad() ? ' del-t' : '')}>{st()}</span></A>
 }
 
 function Thread(p: { s: State; t: ThreadSummary; nav: JSX.Element }) {
@@ -169,7 +169,7 @@ function ThreadComposer(p: { handle: (h: ComposerHandle) => void; t: ThreadSumma
   return <Composer id={t.id} handle={p.handle} placeholder={`Message ${cap(t.label.adapter)}`} profile={x()} initialModel={t.target.model} files={t.projectId ? t.target : null} ready={linked() && log(t.id).ready && !!p.m?.online} running={!!t.run} history={history()} commands={commands} compact={t.label.adapter === 'claude' && !t.run && history().length > 0}
     blocked={blocked()} permission={t.permission} onPermission={(permission) => api('PUT', `/api/threads/${t.id}/permission`, { permission })} onSend={(b) => t.run ? api('PUT', `/api/threads/${t.id}/queue`, b) : api('POST', `/api/threads/${t.id}/messages`, b)}
     onStop={async () => { const r = await api('POST', `/api/threads/${t.id}/stop`, {}); if (!r.stopped) throw new Error('The machine is offline. The stop request will be delivered when it returns.') }}
-    target={<button class="target" onClick={p.onMove} title={t.path} aria-label={`Destination: ${cap(t.label.adapter)}, ${t.label.profile}, ${t.label.machine}. Change`}><span class={'dot ' + (!linked() ? '' : p.m?.online ? 'on' : 'bad')} /><span class="clip">{cap(t.label.adapter)}<i>{t.label.profile}</i><i>{t.label.machine}</i></span><Icon n="chevd" /></button>} />
+    target={<button class="target" onClick={p.onMove} title={t.path} aria-label={`Destination: ${cap(t.label.adapter)}, ${t.label.profile}, ${t.label.machine}. Change`}><span class={'dot ' + (!linked() ? '' : p.m?.online ? 'on' : 'bad')} /><Swatch color={loginColor(t.target.machineId, t.target.profileId)} /><span class="clip">{cap(t.label.adapter)}<i>{t.label.profile}</i><i>{t.label.machine}</i></span><Icon n="chevd" /></button>} />
 }
 
 const before = (): Partial<Target> => { try { return JSON.parse(local.get('target:any') || '{}') } catch { return {} } }
@@ -212,9 +212,9 @@ function NewSession(p: { project?: ProjectView; /** Starts without a project. An
     local.set('target:any', JSON.stringify(target)); void refresh().then(() => go('/s/' + r.id))
   }
   // Made once, because choosing here replaces the composer and the menu has to stay open.
-  const where = <Destination parts={[...(x() ? [cap(x()!.adapter), x()!.label] : ['No login']), m().name]} dot={!linked() ? '' : m().online ? 'on' : 'bad'} places={[
+  const where = <Destination parts={[...(x() ? [cap(x()!.adapter), x()!.label] : ['No login']), m().name]} dot={!linked() ? '' : m().online ? 'on' : 'bad'} color={x() && loginColor(m().id, x()!.id)} places={[
     { name: 'Machine', value: m().id, items: usable().map((x) => ({ value: x.id, label: x.name, note: x.online ? undefined : 'offline' })), onChange: (v) => batch(() => { setMid(v); setPid('') }) },
-    { name: 'Login', value: x()?.id ?? '', items: ps().map((x) => ({ value: x.id, label: `${cap(x.adapter)} · ${x.label}`, used: x.status === 'ready' ? tightest(x.limits)?.percent : undefined, note: x.status === 'ready' ? x.simulated ? 'simulated' : undefined : x.status.replace('_', ' ') })), onChange: setPid }]} />
+    { name: 'Login', value: x()?.id ?? '', items: ps().map((x) => ({ value: x.id, label: `${cap(x.adapter)} · ${x.label}`, color: loginColor(m().id, x.id), used: x.status === 'ready' ? tightest(x.limits)?.percent : undefined, note: x.status === 'ready' ? x.simulated ? 'simulated' : undefined : x.status.replace('_', ' ') })), onChange: setPid }]} />
   const list = () => <Projects list={cs()} value={cid()} used={used} machine={m()} onPick={pick} home={root()} />
   return <><Title>New session</Title>
     <div class="scroll"><div class="content start"><Show when={home} fallback={<><h2>What are we working on?</h2><p class="mut">Choose a project on {m().name}, start a new one, or go without.</p>{list()}</>}>
