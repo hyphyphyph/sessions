@@ -2,6 +2,7 @@
 import { afterAll, beforeAll, expect, test } from 'vitest'
 import { spawn } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { connect } from 'node:net'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { procId, runProcesses } from '../packages/daemon/env.ts'
@@ -54,6 +55,12 @@ test('a daemon that dies at any moment of a start neither loses a turn nor start
   }
   expect(db((d) => d.prepare('select * from turns').all(), 'brainrock')).toEqual([])
 }, 60_000)
+test('a turn tells each daemon that connects to look at the journal', async () => {
+  // Otherwise what was written just before the connection was accepted stays there, and a turn that then waits for an approval looks dead.
+  const id = await w.admin.start(await w.target('snotrock'), '!run true'); await w.admin.ask(id); const run = await running(id), s = connect(join(M().dir, 'data', row(run).sock)); let out = ''; s.on('data', (d) => out += d)
+  try { await until('told', () => out.includes('"new"'), 3000) } finally { s.destroy() }
+  await allow(id); expect(await w.admin.idle(id)).toBe('completed')
+})
 test('leftovers of an ended turn are stopped, and nothing else', async () => {
   const id = await w.admin.start(await w.target('snotrock'), '!say x'); await w.admin.idle(id); const run = (await w.admin.events(id)).find((e) => e.runId)!.runId!
   await down('SIGTERM')

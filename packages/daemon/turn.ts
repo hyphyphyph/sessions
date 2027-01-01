@@ -38,7 +38,7 @@ class Turn {
   private listen() {
     const left = () => { clearTimeout(this.alone); if (!this.daemons.size) { this.hub = { ...this.hub, subs: false }; this.alone = setTimeout(() => this.cancel('interrupted', 'The daemon of this machine was gone for too long, so this turn was ended.'), ALONE) } }
     const srv = createServer((s) => {
-      this.daemons.add(s); clearTimeout(this.alone); s.on('error', () => {})
+      this.daemons.add(s); clearTimeout(this.alone); s.on('error', () => {}); tell(s, { t: 'new' }) // what was written before this was accepted
       s.on('close', () => { this.daemons.delete(s); for (const f of [...this.asked.values()]) f(null); left() })
       lines(s, (l) => {
         let m: ToTurn; try { m = JSON.parse(l) } catch { return }
