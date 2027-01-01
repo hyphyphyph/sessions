@@ -135,7 +135,7 @@ function view(all: Turn[], t: ThreadSummary, start: number, unread: number, open
     const last = x.id === all.at(-1)!.id, model = x.model ?? prevModel, head = !x.boundary && (who !== prevWho || model !== prevModel) // named again only when it changes
     if (!x.boundary && (items.length || x.plan)) { prevWho = who; prevModel = model }
     if (i < start) return []
-    const live = last && !!t.run && !x.end, o = had.get(x.id)
+    const live = last && !!t.run && !t.run.background && !x.end, o = had.get(x.id)
     if (o && o.rev === x.rev && o.who === who && o.head === head && o.day === sep && o.fresh === fresh && o.last === last && o.live === live) return o
     return { ...x, blocks: group(items), files: changed(items), text: answerText({ items }), who, head, day: sep, fresh, last, live }
   })
@@ -227,7 +227,7 @@ function Boundary(p: { b: NonNullable<Turn['boundary']> }) {
     <p class="mut">{p.b.provenance}{p.b.files ? ` ${p.b.files} changed file(s) moved.` : ''}</p><Show when={p.b.context}><pre tabIndex={0} style={{ 'margin-top': '8px' }}>{p.b.context}</pre></Show></Fold>
 }
 
-export function RunStatus(p: { t: ThreadSummary; online: boolean; linked: boolean; lastSeen: number | null; lastEvent?: number }) {
+export function RunStatus(p: { t: ThreadSummary; online: boolean; linked: boolean; lastSeen: number | null; lastEvent?: number; onStop: () => void }) {
   const [clock, tick] = createSignal(Date.now()), t = p.t, time = () => t.run ? duration(clock() - t.run.startedAt) : ''
   createEffect(() => { if (!t.run && p.linked && p.online) return; tick(Date.now()); const i = setInterval(() => tick(Date.now()), 1000); onCleanup(() => clearInterval(i)) })
   const line = createMemo((): [string, string] => {
@@ -235,8 +235,9 @@ export function RunStatus(p: { t: ThreadSummary; online: boolean; linked: boolea
     if (!p.online) return ['bad', `${t.label.machine} is offline. Last contact ${ago(p.lastSeen)}.${t.run ? ' The state of this turn is unknown until it returns.' : ''}`]
     if (t.run?.status === 'unknown') return ['wait', 'Checking what happened on the machine.']
     if (t.waiting) return ['wait', `Waiting for you · ${time()}`]
+    if (t.run?.background) return ['on', `Running in the background: ${t.run.background.join(' · ')}. You can write meanwhile.`]
     if (t.run) return ['on pulse', `${cap(t.label.adapter)} is working · ${time()}${p.lastEvent && clock() - p.lastEvent > 10_000 ? ` · last activity ${duration(clock() - p.lastEvent)} ago` : ''}`]
     return t.contextPending ? ['on', 'The reviewed context goes with your next message.'] : ['', '']
   })
-  return <Show when={line()[1]}><div class="status row" role="status"><span class={'dot ' + line()[0]} /><span>{line()[1]}</span></div></Show>
+  return <Show when={line()[1]}><div class="status row" role="status"><span class={'dot ' + line()[0]} /><span class="clip" title={line()[1]}>{line()[1]}</span><Show when={p.online && t.run?.background}><button class="quiet push" title="Ends what runs in the background" onClick={p.onStop}>Stop it</button></Show></div></Show>
 }

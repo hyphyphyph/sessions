@@ -13,7 +13,7 @@ export function SubSessions(p: { t: ThreadSummary }) {
   const t = p.t, [err, setErr] = createSignal('')
   const rows = createMemo(() => { const all = new Map(hub.state!.threads.map((x) => [x.id, x])); return t.subs.map((s): Row => {
     const c = s.threadId ? all.get(s.threadId) : undefined, busy = !!c?.run || s.status === 'running'
-    return { ...s, t: c, busy: busy || s.status === 'queued', word: c?.run && c.waiting ? 'Needs you' : busy ? 'Working' : WORDS[s.status], dot: c?.run && c.waiting ? 'wait' : busy ? 'on pulse' : ['failed', 'conflict', 'left'].includes(s.status) ? 'bad' : s.status === 'merged' ? 'on' : '' }
+    return { ...s, t: c, busy: busy || s.status === 'queued', word: c?.run && c.waiting ? 'Needs you' : busy ? c?.run?.background ? 'Background' : 'Working' : WORDS[s.status], dot: c?.run && c.waiting ? 'wait' : busy ? 'on pulse' : ['failed', 'conflict', 'left'].includes(s.status) ? 'bad' : s.status === 'merged' ? 'on' : '' }
   }) })
   const busy = () => rows().filter((r) => r.busy).length, asks = createMemo(() => rows().filter((r) => r.word === 'Needs you')), done = () => rows().length - busy()
   /** Finished, but this session was stopped or failed, so nothing goes on by itself. */

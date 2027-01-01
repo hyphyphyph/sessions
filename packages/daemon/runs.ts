@@ -25,7 +25,7 @@ export const usable = (p: LocalProfile) => !p.simulated || SIMULATE
 const MAX_CHECKOUTS = 500 // the protocol's limit
 const APPROVAL_TTL = Number(process.env.SESSIONS_APPROVAL_TTL_MS ?? 30 * 60_000)
 
-type Active = { runId: string; thread: string; generation: number; path: string; permission: Permission | null; auto: Set<string>; running?: Running; asks: Map<string, (d: 'allow' | 'deny' | 'expired' | 'cancelled', a?: Omit<Answer, 'decision'>) => void>; cancelled: boolean; reason?: 'cancelled' | 'interrupted' }
+type Active = { runId: string; thread: string; generation: number; path: string; permission: Permission | null; auto: Set<string>; running?: Running; asks: Map<string, (d: 'allow' | 'deny' | 'expired' | 'cancelled', a?: Omit<Answer, 'decision'>) => void>; cancelled: boolean; /** It has answered and waits for background tasks. */ resting?: boolean; /** It was stopped then, so nothing was cut short but those. */ rested?: boolean; said?: Set<string>; reason?: 'cancelled' | 'interrupted' }
 
 export class Runner {
   store = new Store()
@@ -40,6 +40,8 @@ export class Runner {
   terminals = new Terminals()
   /** Whether the connected hub accepts images. */
   images = false
+  /** Whether it can show that an agent only waits for background tasks. */
+  background = false
   self: () => Pick<Inventory, 'build' | 'selfUpdate' | 'update'> = () => ({})
   onUpdate = () => {}
   onInventory: (now?: Inventory) => void = () => {}
@@ -135,6 +137,12 @@ export class Runner {
       return { accepted: true }
     },
     'run.cancel': (p) => { const a = this.active.get(p.runId); if (a && a.generation === p.generation) this.cancel(a, 'cancelled'); return { ok: true } },
+    'run.say': (p) => {
+      const a = this.active.get(p.runId); if (!a || a.generation !== p.generation) throw new Error('This turn is not running.')
+      const said = a.said ??= new Set(); if (said.has(p.actionId)) return { ok: true }
+      if (!a.resting || a.cancelled || !a.running?.say?.(p)) throw new Error('The agent is working.')
+      said.add(p.actionId); a.resting = false; this.emit(a, { type: 'said', actionId: p.actionId, text: p.text }); return { ok: true }
+    },
     'run.permission': async (p) => {
       const a = this.active.get(p.runId)
       if (!a || a.generation !== p.generation) throw new Error('This turn is not running.')
@@ -293,6 +301,7 @@ export class Runner {
         }
       if (p.tools && this.askHub && await git.maybe(a.path, ['rev-parse', '--verify', '-q', 'HEAD'])) served = await serveTools((tool, input) => this.useTool(a, p.mode, ask, tool, input))
       a.running = adapterFor(profile).start({
+        background: this.background ? (tasks) => { text.flush(true); a.resting = !!tasks; this.emit(a, { type: 'background', tasks: tasks && tasks.slice(0, 20).map((t) => clean(t).slice(0, 300)) }) } : undefined,
         tools: served?.tools, nested: !!this.askHub,
         runId: a.runId, prompt: p.prompt, mode: p.mode, effort: p.effort, images: p.images, scratch, cwd: a.path, home, model: p.model, nativeId: p.nativeId, profile, env: profileEnv(profile, a.runId), permission: () => a.permission,
         emit: (b) => { text.flush(true); this.emit(a, b) }, text: (i, d) => text.push(i, d),
@@ -308,14 +317,14 @@ export class Runner {
     // The turn is over only when nothing it started is still running.
     const q = await quiesce(a.runId, out.status === 'completed' ? 4000 : 2500)
     if (q.remaining) this.emit(a, { type: 'notice', level: 'error', code: 'not_quiet', message: `${q.remaining} process(es) from this turn could not be stopped. The files may still change.` })
-    const status = a.cancelled ? a.reason! : out.status
+    const status = a.cancelled && !(a.rested && a.reason === 'cancelled') ? a.reason! : a.rested ? 'completed' : out.status
     this.active.delete(a.runId)
     this.store.finish(a.runId, status, this.wrap(a, { type: 'run_finished', status, error: status === 'interrupted' ? 'The daemon shut down during this turn. Check the files before continuing.' : out.error, nativeId: out.nativeId, durationMs: Date.now() - t0, usage: out.usage }))
     this.onEvent(); this.onInventory()
   }
   private cancel(a: Active, reason: 'cancelled' | 'interrupted') {
     if (a.cancelled) return
-    a.cancelled = true; a.reason = reason
+    a.cancelled = true; a.reason = reason; a.rested = a.resting
     for (const f of [...a.asks.values()]) f('cancelled')
     a.running?.cancel()
     // Backstop for an agent or command that ignores the polite request.

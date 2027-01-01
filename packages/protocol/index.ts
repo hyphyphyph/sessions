@@ -55,6 +55,10 @@ const daemonBodies = [
     type: z.literal('approval_requested'), approvalId: Id, item: z.string().max(200).nullish(), tool: z.string().max(200),
     command: z.string().max(100_000), cwd: z.string().max(4096), reason: z.string().max(4000).nullish(), questions: z.array(Question).max(6).nullish(), canReply: z.boolean().optional(), expiresAt: z.number(),
   }),
+  /** The agent has answered and waits for what it left running. Null: it works again. Only a state, not kept in the history. */
+  z.object({ type: z.literal('background'), tasks: z.array(z.string().max(300)).max(20).nullable() }),
+  /** A message was given to an agent that waited like that. The hub keeps it as a message of the user. */
+  z.object({ type: z.literal('said'), actionId: Id, text: z.string().max(LIMITS.prompt) }),
   z.object({ type: z.literal('approval_resolved'), approvalId: Id, decision: z.enum(['allow', 'deny', 'expired', 'cancelled']), reply: z.string().max(8000).nullish() }),
   z.object({ type: z.literal('plan'), steps: z.array(z.object({ text: z.string().max(1000), status: z.enum(['pending', 'active', 'done']) })).max(100) }),
   z.object({
@@ -181,6 +185,8 @@ export const Rpc = {
     prompt: z.string().max(LIMITS.prompt + LIMITS.context + 5000), mode: Mode, effort: Effort.nullish(), permission: Permission.nullish(), /** The agent may start sub-sessions. */ tools: z.boolean().optional(),
     images: z.array(z.object({ name: z.string().max(200), mime: z.enum(IMAGE_TYPES), data: z.string() })).max(LIMITS.images),
   }),
+  /** For an agent that waits for background tasks. Refused while it works. */
+  'run.say': z.object({ runId: Id, generation: z.number(), actionId: Id, text: z.string().max(LIMITS.prompt), model: Model.nullish(), mode: Mode, effort: Effort.nullish(), images: z.array(z.object({ name: z.string().max(200), mime: z.enum(IMAGE_TYPES), data: z.string() })).max(LIMITS.images) }),
   'run.cancel': z.object({ runId: Id, generation: z.number() }),
   'run.permission': z.object({ runId: Id, generation: z.number(), permission: Permission.nullable() }),
   'runs.status': z.object({ runIds: z.array(Id).max(1000) }),
@@ -218,6 +224,7 @@ export type RpcName = keyof typeof Rpc
 export type RpcParams<K extends RpcName> = z.infer<(typeof Rpc)[K]>
 export type RpcResult = {
   'run.start': { accepted: true }
+  'run.say': { ok: true }
   'run.cancel': { ok: true }
   'run.permission': { ok: true }
   'runs.status': Record<string, 'running' | 'missing' | RunOutcome>
@@ -258,7 +265,7 @@ export const ToHub = z.discriminatedUnion('t', [
 ])
 export type ToHub = z.infer<typeof ToHub>
 export const ToDaemon = z.discriminatedUnion('t', [
-  z.object({ t: z.literal('welcome'), protocol: z.number(), machineId: Id, build: Build.optional(), /** This hub accepts image events. */ images: z.boolean().optional(), /** This hub knows sub-sessions. */ subs: z.boolean().optional() }),
+  z.object({ t: z.literal('welcome'), protocol: z.number(), machineId: Id, build: Build.optional(), /** This hub accepts image events. */ images: z.boolean().optional(), /** This hub knows sub-sessions. */ subs: z.boolean().optional(), /** And `background`. */ background: z.boolean().optional() }),
   z.object({ t: z.literal('answer'), id: Id, ok: z.boolean(), text: z.string().max(200_000) }),
   z.object({ t: z.literal('ack'), upTo: z.number() }),
   z.object({ t: z.literal('term_in'), owner: Id, data: TermIn }),
@@ -302,7 +309,7 @@ export type SubView = { id: string; name: string; threadId: string | null; statu
 export type ThreadSummary = {
   id: string; title: string; /** Null without a project. */ project: string | null; projectId: string | null; pinned: boolean; archived: boolean; updatedAt: number
   target: Target; label: TargetLabel; path: string; branch: string | null; /** Works in a worktree. */ worktree: boolean; permission: Permission | null
-  run: { id: string; status: RunStatus; startedAt: number } | null; waiting: boolean; lastStatus: RunStatus | null; contextPending: boolean; seq: number; /** Started by a schedule. */ scheduled: boolean; /** The session that started this one. */ parentId: string | null; subs: SubView[]; /** Its worktree was deleted after merging, and comes back with the next message. */ tidied: boolean
+  run: { id: string; status: RunStatus; startedAt: number; /** It has answered, and waits for these. */ background: string[] | null } | null; waiting: boolean; lastStatus: RunStatus | null; contextPending: boolean; seq: number; /** Started by a schedule. */ scheduled: boolean; /** The session that started this one. */ parentId: string | null; subs: SubView[]; /** Its worktree was deleted after merging, and comes back with the next message. */ tidied: boolean
   queued: { text: string; attachments: Attachment[]; paused: string | null } | null
 }
 export type MachineView = { id: string; name: string; online: boolean; revoked: boolean; lastSeen: number | null; fingerprint: string; inventory: Inventory | null; granted: boolean

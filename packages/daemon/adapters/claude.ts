@@ -75,8 +75,13 @@ export const claude: Adapter = {
     // In the home directory Claude's own edit mode would cover too much, so the daemon decides there as well.
     const claudeMode = () => { const p = c.permission(); return c.home ? 'default' as const : p === 'edits' || (!p && c.profile.permission === 'acceptEdits') ? 'acceptEdits' as const : 'default' as const }
     const closed = new Promise<void>((r) => { end = r })
-    const input = async function* (): AsyncGenerator<SDKUserMessage> { yield { type: 'user', message: { role: 'user', content: c.images.length ? [...c.images.map((i) => ({ type: 'image' as const, source: { type: 'base64' as const, media_type: i.mime, data: i.data } })), ...(c.prompt ? [{ type: 'text' as const, text: c.prompt }] : [])] : c.prompt }, parent_tool_use_id: null }; await closed }
-    let q: Query | undefined
+    const written = (text: string, images: RunContext['images']): SDKUserMessage => ({ type: 'user', message: { role: 'user', content: images.length ? [...images.map((i) => ({ type: 'image' as const, source: { type: 'base64' as const, media_type: i.mime as 'image/png', data: i.data } })), ...(text ? [{ type: 'text' as const, text }] : [])] : text }, parent_tool_use_id: null })
+    const inbox = [written(c.prompt, c.images)]; let come = () => {}, over = false; void closed.then(() => { over = true; come() })
+    const input = async function* (): AsyncGenerator<SDKUserMessage> { for (;;) { while (inbox.length) yield inbox.shift()!; if (over) return; await new Promise<void>((r) => { come = r }) } }
+    // Commands and agents that go on after the answer. Claude reports back when they end, so the input stays open for that, and for the user.
+    let tasks: string[] = [], resting = false, soon: NodeJS.Timeout | undefined
+    const works = () => { if (resting) { resting = false; clearTimeout(soon); c.background!(null) } }
+    let q: Query | undefined, result: Outcome | undefined, effort = c.effort ?? null
     const done = (async (): Promise<Outcome> => {
       const over = !c.home && c.profile.auth === 'subscription' && projectAuthOverride(c.cwd)
       if (over) return { status: 'failed', error: `${over} in this repository overrides Claude authentication. Nothing was sent.` }
@@ -107,7 +112,7 @@ export const claude: Adapter = {
         },
       })
       const streamed = new Set<string>()
-      let context = 0, msg = '', nativeId = c.nativeId ?? undefined, result: Outcome | undefined
+      let context = 0, msg = '', nativeId = c.nativeId ?? undefined
       try {
         for await (const m of q) {
           if (m.type === 'system' && m.subtype === 'init') {
@@ -117,8 +122,13 @@ export const claude: Adapter = {
           } else if (m.type === 'stream_event') {
             const e = m.event
             if (m.parent_tool_use_id) continue
-            if (e.type === 'message_start') msg = e.message.id
+            if (e.type === 'message_start') { works(); msg = e.message.id }
             else if (e.type === 'content_block_delta' && e.delta.type === 'text_delta') { streamed.add(msg); c.text(`${msg}:${e.index}`, e.delta.text) }
+          } else if (m.type === 'system' && m.subtype === 'background_tasks_changed') {
+            tasks = m.tasks.filter((t) => !t.ambient).map((t) => t.description); if (!resting) continue
+            clearTimeout(soon)
+            // Normally Claude goes on by itself now. One that was stopped says nothing more.
+            if (tasks.length) c.background!(tasks); else soon = setTimeout(end, 5000)
           } else if (m.type === 'system' && m.subtype === 'compact_boundary') {
             c.emit({ type: 'notice', level: 'info', code: 'compacted', message: 'Earlier context was compacted.' }); context = 0
           } else if (m.type === 'assistant') {
@@ -147,12 +157,21 @@ export const claude: Adapter = {
             const bad = m.subtype !== 'success' || m.is_error
             const window = Math.max(0, ...Object.values(m.modelUsage ?? {}).map((x) => x.contextWindow ?? 0))
             result = { usage: { contextTokens: context || null, contextWindow: window || null, outputTokens: m.usage?.output_tokens ?? null }, status: cancelled ? 'cancelled' : bad ? 'failed' : 'completed', nativeId, error: cancelled || !bad ? undefined : clean(m.subtype === 'success' ? m.result : m.errors.join('\n')).slice(0, 2000) || m.subtype }
-            end()
+            if (c.background && tasks.length && !bad && !cancelled) { resting = true; c.background(tasks) } else end()
           }
         }
       } catch (e: any) { if (!result) result = cancelled ? { status: 'cancelled', nativeId } : { status: 'failed', nativeId, error: clean(e.message).slice(0, 2000) } } finally { end() }
       return result ?? { status: cancelled ? 'cancelled' : 'failed', nativeId, error: cancelled ? undefined : 'Claude exited before finishing the turn.' }
     })()
-    return { done, async permissionChanged() { if (q && !planning && !cancelled) await q.setPermissionMode(claudeMode()) }, cancel() { cancelled = true; if (!q) return end(); q.interrupt().catch(() => {}); setTimeout(() => { end(); q!.close() }, 4000).unref() } }
+    return { done, say(m) {
+      if (!resting || over || cancelled || !q) return false
+      resting = false; clearTimeout(soon); result = undefined
+      void (async () => {
+        planning = m.mode === 'plan'
+        await q!.setModel(m.model ?? undefined); await q!.setPermissionMode(planning ? 'plan' : claudeMode())
+        if ((m.effort ?? null) !== effort) { effort = m.effort ?? null; await q!.applyFlagSettings({ effortLevel: effort as 'low' | null }) }
+      })().catch((e) => c.emit({ type: 'notice', level: 'warn', code: 'settings', message: `Claude did not accept the new settings: ${clean(String(e.message)).slice(0, 300)}` })).finally(() => { inbox.push(written(m.text, m.images)); come() })
+      return true
+    }, async permissionChanged() { if (q && !planning && !cancelled) await q.setPermissionMode(claudeMode()) }, cancel() { cancelled = true; if (!q) return end(); if (resting) { end(); return q.close() } q.interrupt().catch(() => {}); setTimeout(() => { end(); q!.close() }, 4000).unref() } }
   },
 }

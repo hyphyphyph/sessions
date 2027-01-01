@@ -22,6 +22,7 @@ export type Draft = { text: string; actionId: string; model?: string | null; mod
 const PATIENCE = 3_600_000
 /** A folder the machine reports, or its home directory. */
 const placeOf = (inv: Inventory | null, id: string): Checkout | undefined => id !== HOME ? inv?.checkouts.find((x) => x.id === id) : inv?.home ? { id: HOME, projectId: HOME, project: 'Home', path: inv.home, worktree: false } : undefined
+const written = (m: Draft, files: Attachment[]): EventBody => ({ type: 'user_message', text: m.text, ...(files.length ? { attachments: files } : {}), ...(m.mode === 'plan' ? { mode: m.mode } : {}), ...(m.effort ? { effort: m.effort } : {}), ...(m.from ? { from: m.from } : {}) })
 const setupFor = (p?: ProjectView) => ({ command: p?.setup ?? '', copy: [...new Set((p?.copy ?? '').split('\n').map((l) => l.trim()).filter(Boolean))].slice(0, 50) })
 const noHome = (machine: string) => `Update the daemon on ${machine} to work without a project.`
 export type ProjectEdit = Pick<ProjectView, 'name' | 'machineId' | 'checkoutId' | 'profileId' | 'model' | 'permission'> & /** Left as they are by a page from before worktrees. */ Partial<Pick<ProjectView, 'worktree' | 'setup' | 'copy' | 'parallel'>>
@@ -185,7 +186,7 @@ export class Service {
   }
 
   private async ingest(machineId: string, batch: DaemonEvent[]) {
-    type Out = { owner: string; events: ThreadEvent[]; state: boolean }
+    type Out = { owner: string; events: ThreadEvent[]; state: boolean; /** It waits for background tasks now. */ rests?: boolean }
     const byThread = new Map<string, Out>()
     await this.db.tx(async (q) => {
       for (const e of batch) {
@@ -199,12 +200,22 @@ export class Service {
           const mime = imageType(data); if (!mime) continue
           body = { ...rest, file: { id: randomUUID(), name: name.replace(/[^\w. -]/g, '_').slice(0, 120) || 'image', mime, size: data.length } }
         } else body = e.body
+        if (body.type === 'background') {
+          await q.query('update runs set background=$2 where id=$1', [r.id, body.tasks && JSON.stringify(body.tasks)])
+          const out: Out = byThread.get(t.id) ?? { owner: t.owner, events: [], state: false }; byThread.set(t.id, out); out.state = true; if (body.tasks) out.rests = true; continue
+        }
+        if (body.type === 'said') {
+          const had = await this.db.one(`delete from queued where thread_id=$1 and message->>'actionId'=$2 returning message`, [t.id, body.actionId], q)
+          if (had) await q.query('update segments set model=$2 where id=$1', [r.segment_id, had.message.model ?? null])
+          await q.query('update runs set background=null where id=$1', [r.id]); body = written({ ...(had?.message ?? { mode: 'default' }), text: body.text }, had?.message.files ?? [])
+        }
         const saved = await this.append(q, e.threadId, e.runId, body, e.id, e.at)
         if (!saved) continue
         if (body.type === 'image') await q.query('insert into attachments(id,owner,thread_id,name,mime,size,data) values ($1,$2,$3,$4,$5,$6,$7)', [body.file.id, t.owner, t.id, body.file.name, body.file.mime, body.file.size, data])
         const out: Out = byThread.get(t.id) ?? { owner: t.owner, events: [], state: false }
         byThread.set(t.id, out); out.events.push(saved)
         const b = e.body
+        if (b.type === 'said') out.state = true
         if (b.type === 'text' || b.type === 'image') continue
         if (b.type === 'run_started') {
           await q.query(`update runs set status='running' where id=$1`, [r.id])
@@ -221,6 +232,7 @@ export class Service {
     for (const [id, o] of byThread) {
       this.publish(o.owner, id, o.events); if (o.state) this.poke(o.owner)
       if (o.events.some((e) => e.body.type === 'run_finished')) this.ended(id)
+      else if (o.rests) void this.drain(id).catch((e) => console.error('queue:', e.message))
     }
   }
   private async closeRun(q: Q, id: string, status: string) {
@@ -274,7 +286,7 @@ export class Service {
   }
   async threads(user: string, search = '', id?: string): Promise<ThreadSummary[]> {
     const rows = await this.db.rows(`select t.*, p.name as project, s.machine_id, s.checkout_id, s.profile_id, s.profile_label, s.adapter, s.simulated, s.model, s.permission, s.path, s.branch, s.worktree, s.pending_context is not null as ctx, qd.message as queued, qd.paused, m.name as machine,
-        r.id as run_id, r.status as run_status, r.started_at, exists(select 1 from approvals a where a.thread_id=t.id and a.status='pending' and a.expires_at>now()) as waiting, exists(select 1 from schedule_runs sr where sr.thread_id=t.id) as scheduled, me.parent_id, me.clean,
+        r.id as run_id, r.status as run_status, r.started_at, r.background, exists(select 1 from approvals a where a.thread_id=t.id and a.status='pending' and a.expires_at>now()) as waiting, exists(select 1 from schedule_runs sr where sr.thread_id=t.id) as scheduled, me.parent_id, me.clean,
         (select json_agg(json_build_object('id',x.id,'name',x.name,'threadId',x.thread_id,'status',x.status,'note',x.note,'told',x.told) order by x.position) from subs x where x.parent_id=t.id) as subs
       from threads t left join projects p on p.id=t.parent join segments s on s.id=t.segment_id join machines m on m.id=s.machine_id
       left join queued qd on qd.thread_id=t.id left join subs me on me.thread_id=t.id
@@ -287,7 +299,7 @@ export class Service {
         id: t.id, title: t.title, project: t.project, projectId: t.parent, pinned: t.pinned, archived: t.archived, updatedAt: t.updated_at, path: t.path, branch: t.branch, worktree: t.worktree, permission: t.permission,
         target: { machineId: t.machine_id, checkoutId: t.checkout_id, profileId: t.profile_id, model: t.model },
         label: { machine: t.machine, adapter: t.adapter, profile: t.profile_label, model: t.model, simulated: t.simulated },
-        run: active ? { id: t.run_id, status: t.run_status, startedAt: t.started_at } : null, waiting: active && t.waiting, lastStatus: t.run_status, contextPending: t.ctx, seq: t.seq, scheduled: t.scheduled, parentId: t.parent_id, subs: t.subs ?? [], tidied: !!t.clean,
+        run: active ? { id: t.run_id, status: t.run_status, startedAt: t.started_at, background: t.background } : null, waiting: active && t.waiting, lastStatus: t.run_status, contextPending: t.ctx, seq: t.seq, scheduled: t.scheduled, parentId: t.parent_id, subs: t.subs ?? [], tidied: !!t.clean,
         queued: t.queued && { text: t.queued.text, attachments: t.queued.files, paused: t.paused },
       }
     })
@@ -557,7 +569,7 @@ export class Service {
     const r = (await this.db.one(`insert into runs(thread_id,segment_id,machine_id,checkout_id,owner,generation,client_action_id,status) values ($1,$2,$3,$4,$5,$6,$7,'dispatching') returning id`,
       [threadId, s.id, s.machine_id, s.checkout_id, owner, t.generation, msg.actionId], q))!
     const files = await this.claim(q, owner, threadId, msg.attachments)
-    const ev = (await this.append(q, threadId, r.id, { type: 'user_message', text: msg.text, ...(files.length ? { attachments: files } : {}), ...(msg.mode === 'plan' ? { mode: msg.mode } : {}), ...(msg.effort ? { effort: msg.effort } : {}), ...(msg.from ? { from: msg.from } : {}) }))!
+    const ev = (await this.append(q, threadId, r.id, written(msg, files)))!
     if (msg.subs) await q.query('update subs set told=true, asked=false where id=any($1)', [msg.subs])
     return { duplicate: false as const, threadId, owner, ev, s, runId: r.id as string, generation: t.generation as number, msg, files }
   }
@@ -566,7 +578,7 @@ export class Service {
     const s = r.s, m = (await this.db.one(`select m.inventory->'subs' as able, exists(select 1 from subs where thread_id=$2) as sub from machines m where m.id=$1`, [s.machine_id, r.threadId]))!
     const prompt = (s.pending_context ? `${s.pending_context}\n\n# Current instruction from the user\n\n${r.msg.text}` : r.msg.text) + (m.sub && r.generation === 1 ? '\n\n' + NOTE : '')
     try {
-      const images = r.files.length ? (await this.db.rows('select name, mime, data from attachments where id = any($1) order by array_position($1, id)', [r.files.map((f) => f.id)])).map((f) => ({ name: f.name, mime: f.mime, data: f.data.toString('base64') })) : []
+      const images = await this.images(r.files)
       await this.links.call(s.machine_id, 'run.start', { runId: r.runId, threadId: r.threadId, generation: r.generation, checkoutId: s.checkout_id, profileId: s.profile_id, model: s.model, nativeId: s.native_id, prompt, mode: r.msg.mode, effort: r.msg.effort, permission: s.permission, images, ...(m.able && !m.sub && r.msg.mode !== 'plan' && s.checkout_id !== HOME ? { tools: true } : {}) })
       await this.db.rows(`update runs set status='running' where id=$1 and status='dispatching'`, [r.runId])
       await this.enforce(r.owner) // access may have changed between the check and the launch
@@ -578,6 +590,7 @@ export class Service {
     this.poke(r.owner)
   }
 
+  private async images(files: Attachment[]) { return files.length ? (await this.db.rows('select name, mime, data from attachments where id = any($1) order by array_position($1, id)', [files.map((f) => f.id)])).map((f) => ({ name: f.name as string, mime: f.mime as Attachment['mime'], data: f.data.toString('base64') as string })) : [] }
   private async claim(q: Q, owner: string, threadId: string, ids: string[]): Promise<Attachment[]> {
     if (!ids.length) return []
     const got = await this.db.rows<Attachment>('update attachments set thread_id=$3 where id = any($1::uuid[]) and owner=$2 and (thread_id is null or thread_id=$3) returning id, name, mime, size', [ids, owner, threadId], q)
@@ -605,13 +618,18 @@ export class Service {
   }
   /** Sends the follow-up only after a completed turn on the destination it was written for. Anything else pauses it for the user. */
   async drain(threadId: string) {
-    const r = await this.db.one(`select qd.*, t.segment_id as current, (select status from runs where thread_id=t.id order by generation desc limit 1) as last from queued qd join threads t on t.id=qd.thread_id where qd.thread_id=$1 and paused is null`, [threadId])
+    const r = await this.db.one(`select qd.*, t.segment_id as current, r.id as run, r.machine_id, r.generation, r.background, r.status as last from queued qd join threads t on t.id=qd.thread_id left join lateral (select * from runs where thread_id=t.id order by generation desc limit 1) r on true where qd.thread_id=$1 and paused is null`, [threadId])
+    if (r?.last === 'running' && r.background && r.current === r.segment_id) {
+      // The agent only waits for background tasks, so it gets the message now. The daemon reports `said`, which takes it out of the queue. If it was too late, the message stays there.
+      await this.thread(r.owner, threadId); const m = r.message as Draft & { files: Attachment[] }
+      return void await this.links.call(r.machine_id, 'run.say', { runId: r.run, generation: r.generation, actionId: m.actionId, text: m.text, model: m.model, mode: m.mode, effort: m.effort, images: await this.images(m.files) }).catch((e) => { if (!(e instanceof RemoteError || e instanceof UncertainError)) throw e })
+    }
     if (!r || ['dispatching', 'running', 'unknown'].includes(r.last)) return
     let why = r.current !== r.segment_id ? 'The destination changed.' : r.last !== 'completed' ? 'The previous turn did not complete.' : ''
     if (!why) try { return await this.message({ id: r.owner }, threadId, r.message, true) } catch (e: any) { why = e.getResponse ? e.message : 'It could not be sent.' }
     await this.db.rows(`update queued set paused=$2 where thread_id=$1 and message->>'actionId'=$3`, [threadId, why, r.message.actionId]); this.poke(r.owner)
   }
-  async drainAll() { for (const r of await this.db.rows(`select thread_id from queued qd where paused is null and not exists (select 1 from runs r where r.thread_id=qd.thread_id and r.status in ${ACTIVE})`)) await this.drain(r.thread_id) }
+  async drainAll() { for (const r of await this.db.rows(`select thread_id from queued qd where paused is null and not exists (select 1 from runs r where r.thread_id=qd.thread_id and r.status in ${ACTIVE} and r.background is null)`)) await this.drain(r.thread_id) }
 
   /** Has the machine look for projects again. Older daemons would drop the connection over an unknown request, so they are not asked. */
   async scanProjects(user: User, machineId: string) { if (await this.findsProjects(user, machineId)) await this.remote(this.links.call(machineId, 'projects.scan', {})) }
