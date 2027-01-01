@@ -112,5 +112,9 @@ export function Sheet(p: { title: string; onClose: () => void; children: JSX.Ele
     <div {...box().getContentProps()} class="sheet"><Show when={!p.bare}><div class="row head"><h2 class="clip">{p.title}</h2><button {...box().getCloseTriggerProps()} class="push icon" aria-label="Close"><Icon n="x" /></button></div></Show>{p.children}</div>
   </div></Portal>
 }
+const [said, setSaid] = createSignal(''); let fade = 0
+/** Says something for a moment at the bottom of the page. */
+export const tell = (s: string) => { clearTimeout(fade); setSaid(s); fade = window.setTimeout(() => setSaid(''), 2500) }
+export const Told = () => <div class="float told" role="status">{said()}</div>
 export const sheetOpen = () => !!document.querySelector('.sheet[data-state=open]')
 export const Err = (p: { m?: string }) => <Show when={p.m}><p class="err" role="alert">{p.m}</p></Show>
