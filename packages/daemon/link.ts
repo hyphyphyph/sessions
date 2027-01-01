@@ -45,7 +45,7 @@ export class Link {
       const p = ToDaemon.safeParse(JSON.parse(raw.toString()))
       if (!p.success) return ws.close(4400)
       const m = p.data
-      if (m.t === 'welcome') { console.log('connected to', this.hub); this.ready = true; this.r.images = !!m.images; this.r.askHub = m.subs ? (runId, ask) => this.ask(runId, ask) : null; this.sent = 0; this.inFlight = false; this.delay = 500; this.pump(); this.onBuild(m.build) }
+      if (m.t === 'welcome') { console.log('connected to', this.hub); this.ready = true; this.r.images = !!m.images; this.r.background = !!m.background; this.r.askHub = m.subs ? (runId, ask) => this.ask(runId, ask) : null; this.sent = 0; this.inFlight = false; this.delay = 500; this.pump(); this.onBuild(m.build) }
       else if (m.t === 'ack') { this.r.store.ack(m.upTo); this.sent = m.upTo; this.inFlight = false; this.pump() }
       else if (m.t === 'answer') this.asked.get(m.id)?.(m)
       else if (m.t !== 'req') this.r.terminals.handle(m)

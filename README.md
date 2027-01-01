@@ -68,6 +68,7 @@ Access to a machine means shell access as that user. For people who do not trust
 - **Delete** in the session menu removes its messages and images from the hub. Files, worktrees and the agent's own session files on the machine stay, as do existing database backups.
 - **Plan** (Shift+Tab) asks for a proposal before anything changes. Model and effort apply to the message you are sending. The models are the ones Claude Code or Codex reports for that login, with the effort levels each supports. The list is refreshed every few minutes.
 - While a turn runs, a follow-up can be queued. The hub sends it when the turn completes, even with the browser closed. If the turn stops or fails, it waits for you.
+- Claude can answer while a command or agent it started is still running. The session then says what runs in the background, and you can write at once: the message goes into the same turn, and the background work goes on. **Stop it** ends that work. Codex does not do this: what it leaves running is stopped when its turn ends.
 
 ## Moving a conversation
 

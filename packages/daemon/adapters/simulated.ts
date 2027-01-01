@@ -24,15 +24,16 @@ function callTool(t: NonNullable<RunContext['tools']>, name: string, input: obje
   })
 }
 
-/** Obeys "!" lines in the user's message: !say, !sleep, !write, !run, !shot, !limit, !env, !tool, !agent. Anything else is echoed. Commands really run after approval. */
+/** Obeys "!" lines in the user's message: !say, !sleep, !write, !run, !shot, !limit, !env, !tool, !agent, !bg. Anything else is echoed. Commands really run after approval. */
 export const simulated: Adapter = {
   async check(p) {
     if (existsSync(join(p.configDir, 'signed-out'))) return { status: 'signed_out', version: 'simulated', fix: `Run: sessions login ${p.id}`, ...OFFER }
     return { status: 'ready', version: 'simulated', ...OFFER, limits: used(p.id) }
   },
   start(c: RunContext): Running {
-    let cancelled = false, wake = () => {}, planning = c.mode === 'plan'
+    let cancelled = false, resting = false, bg: { end: number; name: string } | null = null, wake = () => {}, planning = c.mode === 'plan'
     const sleep = (ms: number) => new Promise<void>((r) => { const t = setTimeout(r, ms); wake = () => { clearTimeout(t); r() } })
+    const inbox: string[] = []
     const done = (async (): Promise<Outcome> => {
       const nativeId = c.nativeId ?? 'sim-' + randomUUID(), state = join(c.profile.configDir, 'sessions', nativeId + '.json')
       if (c.nativeId && !existsSync(state)) return { status: 'failed', error: `No conversation found with session ID ${c.nativeId}` }
@@ -44,7 +45,8 @@ export const simulated: Adapter = {
       let n = 0
       const say = (s: string) => c.text(`t${n++}`, s)
       say(`Simulated ${c.profile.adapter} (${c.profile.label}), turn ${turns}.${carried ? ' Received the portable context.' : ''}${c.mode === 'plan' ? ' Plan mode.' : ''}${c.effort ? ` Effort ${c.effort}.` : ''}${c.images.length ? ` Images: ${c.images.map((i) => `${i.name} ${Buffer.from(i.data, 'base64').length}B`).join(', ')}.` : ''}\n\n`)
-      for (const line of msg.split('\n')) {
+      for (let text = msg; ;) {
+      for (const line of text.split('\n')) {
         if (cancelled) return { status: 'cancelled', nativeId }
         const [, op, arg = ''] = line.match(/^!(\w+)\s*(.*)$/) ?? []
         const item = randomUUID()
@@ -54,6 +56,7 @@ export const simulated: Adapter = {
         else if (op === 'plan') c.emit({ type: 'plan', steps: arg.split('|').map((s) => ({ text: s.replace(/^[x>] /, ''), status: s.startsWith('x ') ? 'done' : s.startsWith('> ') ? 'active' : 'pending' })) })
         else if (op === 'propose') { const a = await c.ask({ tool: 'Plan', command: arg.replaceAll('\\n', '\n'), canReply: true }); if (a.decision === 'allow') planning = false; say(a.decision === 'allow' ? 'Plan approved.' : `Plan declined: ${a.message ?? 'no reason'}`) }
         else if (op === 'ask') { const [question, ...options] = arg.split('|'), a = await c.ask({ tool: 'Question', command: question!, questions: [{ question: question!, header: 'Choice', multiSelect: false, options: options.map((label) => ({ label, description: `Use ${label}` })) }] }); say(a.decision === 'allow' ? `You chose ${a.answers?.[question!]}.` : 'Skipped.') }
+        else if (op === 'bg') { const [ms, ...name] = arg.split(' '); bg = { end: Date.now() + Number(ms), name: name.join(' ') } }
         else if (op === 'md') c.text('md' + n++, arg.replaceAll('\\n', '\n'))
         else if (op === 'tool') { const at = arg.indexOf(' '); say(`Tool: ${c.tools ? await callTool(c.tools, at < 0 ? arg : arg.slice(0, at), at < 0 ? {} : JSON.parse(arg.slice(at))) : 'none'}\n\n`) }
         else if (op === 'agent') {
@@ -80,8 +83,13 @@ export const simulated: Adapter = {
           c.emit({ type: 'tool_finished', item, status: r.code === 0 ? 'completed' : 'failed', output: r.out.slice(0, 20_000), exitCode: r.code })
         } else if (line.trim()) say(`Heard: ${line}\n\n`)
       }
+      if (!bg || !c.background || cancelled) break
+      resting = true; c.background([bg.name]); while (!cancelled && !inbox.length && Date.now() < bg.end) await sleep(100)
+      resting = false; if (inbox.length) { text = inbox.shift()!; continue }
+      if (!cancelled) { c.background(null); say(`Ended: ${bg.name}\n\n`) } break
+      }
       return { status: cancelled ? 'cancelled' : 'completed', nativeId, usage: { contextTokens: 24_000 * turns, contextWindow: 200_000, outputTokens: 400 } }
     })()
-    return { done, cancel() { cancelled = true; wake() } }
+    return { done, say(m) { if (!resting) return false; inbox.push(m.text); wake(); return true }, cancel() { cancelled = true; wake() } }
   },
 }
