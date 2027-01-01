@@ -8,7 +8,7 @@ const RUNNING = ['dispatching', 'running', 'unknown'], DONE = ['finished', 'merg
 /** How long one that cannot start yet waits. */
 const PATIENCE = 3_600_000
 /** Goes with the first message of a sub-session, without being shown. */
-export const NOTE = '(From Sessions: you work in parallel with other agents, in a worktree and on a branch of your own. Do not commit, merge or push. When you finish, your changes are committed and merged for you. End with a short summary of what you did, what you checked and what is still open.)'
+export const NOTE = '(From JibJarb: you work in parallel with other agents, in a worktree and on a branch of your own. Do not commit, merge or push. When you finish, your changes are committed and merged for you. End with a short summary of what you did, what you checked and what is still open.)'
 const clip = (s: string, n: number) => s.length > n ? s.slice(0, n) + ' […]' : s
 
 /** Sessions that work in parallel for another one: starts them, merges what they did into the branch of the parent, removes their worktrees, and tells the parent. */
@@ -158,7 +158,7 @@ export class Subs {
     const conflict = l.some((x) => x.status === 'conflict'), merged = l.some((x) => x.status === 'merged'), left = l.some((x) => x.status === 'left')
     const next = [conflict ? 'Merge the branches with conflicts yourself, one after the other, with `git merge <branch>`. Keep what both sides intended, and commit.' : '', left ? (worktree ? 'Look at why the others were not merged, and merge them if that is safe.' : 'Tell the user what is ready, and ask before you merge anything into the project folder.') : '',
       merged || conflict ? 'Then check that everything works together, for example with the tests, and fix and commit what does not.' : '', 'Finally, tell the user what was done. Worktrees and branches that are merged are deleted for you.'].filter(Boolean).join(' ')
-    return `The sub-sessions have finished. This message is from Sessions, not from the user.\n\n${parts.join('\n\n')}\n\n## What to do now\n\n${next}`
+    return `The sub-sessions have finished. This message is from JibJarb, not from the user.\n\n${parts.join('\n\n')}\n\n## What to do now\n\n${next}`
   }
   /** What an agent wrote after its last action. */
   private async answer(thread: string) {

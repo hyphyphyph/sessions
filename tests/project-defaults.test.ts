@@ -109,9 +109,9 @@ test('a session is archived and brought back from the sidebar', async () => {
 test('the machines page says how to add a login', async () => {
   const p = await open('/new'); await p.getByRole('button', { name: /^Machines/ }).click(); const card = p.getByRole('dialog', { name: 'Machines' }).locator('.machine').filter({ has: p.locator('b', { hasText: 'snotrock' }) }); await card.getByRole('button', { name: 'Add a login' }).click()
   const name = card.getByLabel('Name of the login'), cmd = card.locator('pre'); await name.fill('work'); await card.getByText('There is a login with this name already').waitFor(); expect(await cmd.count()).toBe(0)
-  await name.fill('side'); expect(await cmd.innerText()).toBe('sessions profile add side --adapter claude && sessions login side'); await card.getByText('Codex', { exact: true }).click(); await name.fill("Derek's team"); await until('command', async () => (await cmd.innerText()).includes('codex')); await shot(p, '90-add-login')
+  await name.fill('side'); expect(await cmd.innerText()).toBe('jibjarb profile add side --adapter claude && jibjarb login side'); await card.getByText('Codex', { exact: true }).click(); await name.fill("Derek's team"); await until('command', async () => (await cmd.innerText()).includes('codex')); await shot(p, '90-add-login')
   // The command works as it is written. Signing in needs the real program, so only the first half runs here.
-  const line = await cmd.innerText(); expect(line).toMatch(/ && sessions login derek-s-team$/); w.shell(S().env, line.split(' && ')[0]! + ' --simulated'); await card.getByText("Codex · Derek's team", { exact: false }).first().waitFor(); expect((await machine(S().id)).inventory.profiles.find((x: any) => x.id === 'derek-s-team')).toMatchObject({ label: "Derek's team", adapter: 'codex' })
+  const line = await cmd.innerText(); expect(line).toMatch(/ && jibjarb login derek-s-team$/); w.shell(S().env, line.split(' && ')[0]! + ' --simulated'); await card.getByText("Codex · Derek's team", { exact: false }).first().waitFor(); expect((await machine(S().id)).inventory.profiles.find((x: any) => x.id === 'derek-s-team')).toMatchObject({ label: "Derek's team", adapter: 'codex' })
   await p.context().close()
 }, 40_000)
 test('it fits a phone', async () => {

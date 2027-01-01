@@ -48,7 +48,7 @@ function App(p: RouteSectionProps) {
   const go = useGo(), visit = useOpen(), { id, t } = useThread()
   connectHub(id); watchNotices()
   createEffect(() => { const x = id(); if (x) { local.set('last', x); untrack(() => visited(x)) } })
-  createEffect(() => { const waiting = threads().filter((x) => x.waiting).length; document.title = `${waiting ? `(${waiting}) ` : ''}${t() ? t()!.title + ' · ' : ''}Sessions` })
+  createEffect(() => { const waiting = threads().filter((x) => x.waiting).length; document.title = `${waiting ? `(${waiting}) ` : ''}${t() ? t()!.title + ' · ' : ''}JibJarb` })
   onMount(() => {
     const opened = (e: MessageEvent) => { const n = String(e.data?.open ?? '').match(/^\/s\/([0-9a-f-]{36})$/)?.[1]; if (n) go('/s/' + n) }
     const show = (x: 'find' | 'recent' | 'here' | 'keys') => { setDrawer(false); setSheet(x) }
@@ -71,7 +71,7 @@ function App(p: RouteSectionProps) {
   })
   return <Switch fallback={<div class="app"><p class="center mut">Loading…</p></div>}>
     <Match when={auth() === 'unreachable'}><div class="app"><div class="center"><h2>The hub cannot be reached</h2><p class="mut">Check your connection. Work already running continues on its machine.</p><button class="primary" onClick={() => location.reload()}>Try again</button></div></div></Match>
-    <Match when={auth() === 'out'}><div class="app"><div class="center"><span class="mark" style={{ width: '42px', height: '42px' }}><Icon n="logo" /></span><h2>Sign in to Sessions</h2><p class="mut">{location.host}</p><Show when={location.search.includes('error=signin')}><Err m="Sign-in did not complete. Try again." /></Show><a class="btn primary" href="/auth/login">Sign in with your organization</a></div></div></Match>
+    <Match when={auth() === 'out'}><div class="app"><div class="center"><span class="mark" style={{ width: '42px', height: '42px' }}><Icon n="logo" /></span><h2>Sign in to JibJarb</h2><p class="mut">{location.host}</p><Show when={location.search.includes('error=signin')}><Err m="Sign-in did not complete. Try again." /></Show><a class="btn primary" href="/auth/login">Sign in with your organization</a></div></div></Match>
     <Match when={hub.state} keyed>{(s) => <Main s={s} t={t()}>{p.children}</Main>}</Match>
   </Switch>
 }
@@ -119,7 +119,7 @@ function Home() {
 /** What starting something needs: a machine. */
 function Usable(p: { children: JSX.Element }) {
   const s = () => hub.state!
-  return <Show when={usable().length} fallback={<><header class="top row"><Nav /><b>Sessions</b></header><div class="center"><h2>No machine assigned</h2><Show when={s().me.isAdmin} fallback={<p>Ask {s().contact} to give you access to a machine. It will appear here on its own.</p>}><p class="mut">Connect a Linux machine to run Claude Code or Codex on it.</p><button class="primary" onClick={() => setSheet('enroll')}>Add machine</button></Show></div></>}>{p.children}</Show>
+  return <Show when={usable().length} fallback={<><header class="top row"><Nav /><b>JibJarb</b></header><div class="center"><h2>No machine assigned</h2><Show when={s().me.isAdmin} fallback={<p>Ask {s().contact} to give you access to a machine. It will appear here on its own.</p>}><p class="mut">Connect a Linux machine to run Claude Code or Codex on it.</p><button class="primary" onClick={() => setSheet('enroll')}>Add machine</button></Show></div></>}>{p.children}</Show>
 }
 const New = () => <Usable><NewSession /></Usable>
 const NewFree = () => <Usable><NewSession free /></Usable>
@@ -172,7 +172,7 @@ function Sidebar(p: { s: State; many: boolean }) {
     el.addEventListener('pointerleave', () => clearTimeout(rest)); onCleanup(() => clearTimeout(rest))
   }
   return <><Show when={drawer()}><div {...box().getBackdropProps()} class="scrim" /></Show><aside {...content()} ref={quick}>
-    <div class="row brand">Sessions<button class="icon push desk" aria-label="Hide sidebar" title="Hide sidebar" onClick={() => { setFolded(true); local.set('folded', '1') }}><Icon n="panel" /></button></div>
+    <div class="row brand">JibJarb<button class="icon push desk" aria-label="Hide sidebar" title="Hide sidebar" onClick={() => { setFolded(true); local.set('folded', '1') }}><Icon n="panel" /></button></div>
     <A class="btn item" href="/new" onClick={() => setDrawer(false)}><Icon n="plus" />New session</A>
     <A class="btn item" href="/new-project" onClick={() => setDrawer(false)}><Icon n="folder" />New project</A>
     <button class="item" title={`Search (${KEY.find}, or Shift twice)`} onClick={() => open('find')}><Icon n="search" />Search<kbd class="meta desk">{KEY.find}</kbd></button>
@@ -267,7 +267,7 @@ function NewSession(p: { project?: ProjectView; /** Starts without a project. An
   const ready = () => linked() && m().online && !!c() && x()?.status === 'ready'
   // Never remembered, and dropped when another machine or login is chosen.
   const at = () => m().id + ':' + x()?.id, [chosen, setChosen] = createSignal<{ at: string; permission: Permission } | null>(null), permission = () => chosen()?.at === at() ? chosen()!.permission : usual()?.permission ?? null
-  const problem = () => !m().online ? `${m().name} is offline.` : !ps().length ? `No login is configured on ${m().name}. There, run: sessions profile add <id> --adapter claude` : home && !c() ? `${home.name} has no folder on ${m().name}. Choose one above.` : free() && !c() ? `The daemon on ${m().name} has to update before it can work without a project.` : cannot() || (x()?.fix ?? '')
+  const problem = () => !m().online ? `${m().name} is offline.` : !ps().length ? `No login is configured on ${m().name}. There, run: jibjarb profile add <id> --adapter claude` : home && !c() ? `${home.name} has no folder on ${m().name}. Choose one above.` : free() && !c() ? `The daemon on ${m().name} has to update before it can work without a project.` : cannot() || (x()?.fix ?? '')
   const moved = () => !!home && !!c() && (m().id !== home.machineId || cid() !== home.checkoutId)
   // New defaults from the settings show at once.
   createEffect(on(createMemo(() => home && `${home.machineId} ${home.checkoutId} ${home.profileId}`), () => batch(() => { const to = usable().find((m) => m.id === home!.machineId); if (to) setMid(to.id); setPid(''); setCid(home!.checkoutId) }), { defer: true }))
@@ -406,7 +406,7 @@ function UserMenu(p: { s: State; onClose: () => void; onKeys: () => void }) {
   const [th, setTh] = createSignal(local.get('theme') || 'system'), [note, setNote] = createSignal(notifying()), [no, setNo] = createSignal(false)
   return <Sheet title="Settings" onClose={p.onClose}><p class="mut">{[p.s.me.name, p.s.me.email, p.s.me.isAdmin ? 'Administrator' : 'Operator'].filter(Boolean).join(' · ')}</p>
     <Select label="Theme" value={th()} onChange={(v) => { setTh(v); local.set('theme', v); applyTheme(v) }} items={themes.map((x) => ({ value: x, label: cap(x) }))} />
-    <Show when={canNotify}><div><Check checked={note()} onChange={(on) => { setNote(on); void setNotify(on).then((r) => { setNote(r); setNo(on && !r) }) }}>Notify me when a session needs me or finishes</Check><small>In this browser, while Sessions is open in a background tab.</small><Show when={no()}><Err m="This browser blocked notifications. Allow them in its site settings." /></Show></div></Show>
+    <Show when={canNotify}><div><Check checked={note()} onChange={(on) => { setNote(on); void setNotify(on).then((r) => { setNote(r); setNo(on && !r) }) }}>Notify me when a session needs me or finishes</Check><small>In this browser, while JibJarb is open in a background tab.</small><Show when={no()}><Err m="This browser blocked notifications. Allow them in its site settings." /></Show></div></Show>
     <div class="menu desk"><button onClick={p.onKeys}><Icon n="cmd" />Keyboard shortcuts</button></div>
     <small>This hub stores your conversations and its operator can read them. Provider logins never leave your machines.</small>
     <div class="actions"><button class="line" onClick={() => api('POST', '/auth/logout', {}).then((r) => { signedOut(); location.href = r.url })}>Sign out</button></div></Sheet>

@@ -12,7 +12,7 @@ import { lines, socketAt, tell, type FromTurn, type Hub, type Orders, type Spec,
 const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 /** How long a process may take until it can be reached, and after Stop until it is ended by force. */
 const PATIENCE = 30_000, LOG = join(DATA_DIR, 'turns.log')
-const unitOf = (run: string) => `sessions-turn-${run}.scope`
+const unitOf = (run: string) => `jibjarb-turn-${run}.scope`
 type Turn = { run: RunRow; conn: Socket | null; child?: ChildProcess; stopped: boolean; calls: Map<number, { ok: (d: any) => void; no: (e: Error) => void }>; /** Once it can be reached, or is over. */ met: Promise<void>; meet: () => void; over: Promise<void>; end: () => void }
 
 /** The daemon's side of the turns. Each is carried out by a process of its own, which is recorded before it exists, so after any crash both can be compared: what is recorded and runs is reconnected, what is recorded and gone is reported, and what runs without need is stopped. */
@@ -24,7 +24,7 @@ export class Turns {
 
   /** Whether systemd gives each turn a group of its own. Without one, the turns of a service end together with it. */
   private scopes?: Promise<boolean>
-  private scoped() { return this.scopes ??= exec('systemd-run', ['--user', '--scope', '--quiet', '--collect', `--unit=sessions-probe-${randomUUID()}.scope`, 'true'], this.env(), '/', 5000).then((r) => r.code === 0) }
+  private scoped() { return this.scopes ??= exec('systemd-run', ['--user', '--scope', '--quiet', '--collect', `--unit=jibjarb-probe-${randomUUID()}.scope`, 'true'], this.env(), '/', 5000).then((r) => r.code === 0) }
   private env() { return { ...baseEnv(), ...(process.env.DBUS_SESSION_BUS_ADDRESS ? { DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS } : {}) } }
   /** Turns go on while the daemon restarts. */
   async survive() { return process.env.SYSTEMD_EXEC_PID !== String(process.pid) || await this.scoped() }
@@ -141,14 +141,15 @@ export class Turns {
     void this.sweep().catch((e) => console.error('Looking for leftovers failed:', e.message))
   }
   private async sweep() {
+    const units = new Map<string, string>() // turns from before the app was renamed have another prefix
     const look = async () => {
       const runs = new Set(owned().map((p) => p.run))
-      if (this.scopes && await this.scopes) for (const [, id] of (await exec('systemctl', ['--user', 'list-units', '--plain', '--no-legend', 'sessions-turn-*.scope'], this.env())).out.matchAll(/^\s*sessions-turn-(\S+)\.scope/gm)) if (this.store.run(id!)) runs.add(id!) // others belong to another installation
+      if (this.scopes && await this.scopes) for (const [, unit, id] of (await exec('systemctl', ['--user', 'list-units', '--plain', '--no-legend', 'jibjarb-turn-*.scope', 'sessions-turn-*.scope'], this.env())).out.matchAll(/^\s*((?:jibjarb|sessions)-turn-(\S+)\.scope)/gm)) if (this.store.run(id!)) { runs.add(id!); units.set(id!, unit!) } // others belong to another installation
       return new Set([...runs].filter((id) => !this.live.has(id) && !this.store.isRunning(id)))
     }
     const first = await look(); if (!first.size) return
     await wait(3000) // one that is just ending needs a moment
     const still = await look()
-    for (const id of first) if (still.has(id)) { console.error('Stopping what was left of turn', id); await this.clear(id, { ...(this.store.turn(id) ?? { run: id, path: '', sock: '', pid: null, start: null, spec: null }), unit: await this.scoped() ? unitOf(id) : null }); this.store.drop(id) }
+    for (const id of first) if (still.has(id)) { console.error('Stopping what was left of turn', id); await this.clear(id, { ...(this.store.turn(id) ?? { run: id, path: '', sock: '', pid: null, start: null, spec: null }), unit: await this.scoped() ? units.get(id) ?? unitOf(id) : null }); this.store.drop(id) }
   }
 }

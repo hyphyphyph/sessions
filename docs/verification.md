@@ -24,7 +24,7 @@ Every pull request and push to `main` runs the tests, builds the Docker image an
 ## Still unverified
 
 - Two different Claude subscriptions at once: `LIVE_CLAUDE_DIR=~/.claude-personal LIVE_CLAUDE_DIR_2=~/.claude-work pnpm check:live`
-- Codex on a real ChatGPT login, and a live Claude to Codex handoff. On a machine with both: `sessions doctor --live`, then hand a thread over in the app and have it run the tests.
+- Codex on a real ChatGPT login, and a live Claude to Codex handoff. On a machine with both: `jibjarb doctor --live`, then hand a thread over in the app and have it run the tests.
 - Branches with a real remote such as GitHub, over SSH or HTTPS. Tests use a bare repository on disk.
 - The model list and used limits of a real Codex login. Claude Code marks its own call for used limits as experimental; if it changes, the numbers disappear and nothing else is affected. The one of Claude Code was checked once by hand against version 2.1.358.
 - Images, effort, plan mode and step lists with a real Codex model, and the effort setting with real Claude through the hub.

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Installs the Sessions daemon for the current user. Nothing runs as root.
+# Installs the JibJarb daemon for the current user. Nothing runs as root.
 set -eu
 HUB="${SESSIONS_HUB:-__HUB__}"
 [ "$(id -u)" -ne 0 ] || { echo "Run this as the unprivileged user that will run the agents, not root." >&2; exit 1; }
@@ -25,14 +25,18 @@ fi
 # Replaced only once the new version is known to start.
 node "$LIB/sessions.new.mjs" --help >/dev/null; chmod 755 "$LIB/sessions.new.mjs"
 mv "$LIB/sessions.new.mjs" "$LIB/sessions.mjs"
-printf '#!/bin/sh\nexec "%s" "%s" "$@"\n' "$(command -v node)" "$LIB/sessions.mjs" > "$BIN/sessions"; chmod 755 "$BIN/sessions"
-cat > "$UNIT/sessions.service" <<UNITFILE
+printf '#!/bin/sh\nexec "%s" "%s" "$@"\n' "$(command -v node)" "$LIB/sessions.mjs" > "$BIN/jibjarb"; chmod 755 "$BIN/jibjarb"
+# The app used to be called Sessions. Its command and service are left for the daemon, which replaces them when it starts.
+# Changes that someone made to the old service are kept.
+[ ! -d "$UNIT/sessions.service.d" ] || [ -e "$UNIT/jibjarb.service.d" ] || cp -R "$UNIT/sessions.service.d" "$UNIT/jibjarb.service.d"
+cat > "$UNIT/jibjarb.service" <<UNITFILE
 [Unit]
-Description=Sessions daemon
-After=network-online.target
+Description=JibJarb daemon
+After=network-online.target sessions.service
+Conflicts=sessions.service
 
 [Service]
-ExecStart=$BIN/sessions run
+ExecStart=$BIN/jibjarb run
 Environment=PATH=$PATH
 Restart=always
 RestartSec=3
@@ -44,5 +48,5 @@ NoNewPrivileges=yes
 WantedBy=default.target
 UNITFILE
 systemctl --user daemon-reload 2>/dev/null || true
-echo "Installed. Next: $BIN/sessions enroll $HUB"
+echo "Installed. Next: $BIN/jibjarb enroll $HUB"
 echo "To keep it running after you log out: loginctl enable-linger"

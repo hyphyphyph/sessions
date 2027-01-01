@@ -1,0 +1,63 @@
+// A machine from when the app was called Sessions moves to the new command and service with an update. All of it happens in a systemd of its own: it cannot see the services of whoever runs this.
+// OLD_CLIENT=path/to/sessions.mjs uses a client that was really released.
+import { afterAll, beforeAll, expect, test } from 'vitest'
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { until, world, type World } from './fixture.ts'
+const SYSTEMD = '/usr/lib/systemd/systemd', dist = join(import.meta.dirname, '../dist/download'), scope = `jibjarb-rename-${process.pid}.scope`
+const able = existsSync(SYSTEMD) && spawnSync('dbus-daemon', ['--version']).status === 0 && spawnSync('systemd-run', ['--user', '--scope', '--quiet', '--collect', '-p', 'Delegate=yes', 'true']).status === 0
+let w: World, own: ChildProcess, env: Record<string, string>, home = '', units = '', served = '', bin = '', lib = ''
+const ctl = (...a: string[]) => { const r = spawnSync('systemctl', ['--user', ...a], { env }); return r.stdout.toString().trim() }
+const hash = (f: string) => createHash('sha256').update(readFileSync(f)).digest('hex'), machine = async () => (await w.admin.state()).machines[0]
+const on = (build: string) => until('online with that build', async () => { const m = await machine(); return m.online && m.inventory.build === build && m.inventory.profiles.every((p: any) => p.status === 'ready') }, 25_000)
+const publish = (client: string) => { cpSync(client, join(served, 'sessions.mjs')); return w.restartHub() }
+let old = ''
+/** As the installer left it before. */
+function before() {
+  mkdirSync(join(lib, '..'), { recursive: true }); mkdirSync(bin, { recursive: true }); cpSync(old, lib)
+  writeFileSync(join(bin, 'sessions'), `#!/bin/sh\nexec "${process.execPath}" "${lib}" "$@"\n`); chmodSync(join(bin, 'sessions'), 0o755)
+  writeFileSync(join(units, 'sessions.service'), `[Unit]\nDescription=Sessions daemon\nAfter=network-online.target\n\n[Service]\nExecStart=${bin}/sessions run\nEnvironment=PATH=${env.PATH}\nRestart=always\nRestartSec=3\nKillMode=mixed\nTimeoutStopSec=25\nNoNewPrivileges=yes\n\n[Install]\nWantedBy=default.target\n`)
+  // What someone added to it. The daemon only finds its data with this.
+  mkdirSync(join(units, 'sessions.service.d'), { recursive: true }); writeFileSync(join(units, 'sessions.service.d/mine.conf'), '[Service]\n' + Object.entries(w.machines.snotrock!.env).filter(([k]) => k.startsWith('SESSIONS_')).map(([k, v]) => `Environment=${k}=${v}\n`).join(''))
+  ctl('daemon-reload')
+}
+function moved() {
+  expect(existsSync(join(units, 'sessions.service'))).toBe(false); expect(existsSync(join(units, 'sessions.service.d'))).toBe(false); expect(existsSync(join(bin, 'sessions'))).toBe(false); expect(ctl('show', '-p', 'ActiveState', '--value', 'sessions')).toBe('inactive')
+  expect(ctl('is-active', 'jibjarb')).toBe('active'); const r = spawnSync(join(bin, 'jibjarb'), ['profile', 'list'], { env: { ...w.machines.snotrock!.env, PATH: env.PATH } as NodeJS.ProcessEnv }); expect(r.stdout.toString()).toContain('personal')
+}
+beforeAll(async () => {
+  if (!able) return
+  w = await world({ machines: ['snotrock'] }); const m = w.machines.snotrock!; home = m.dir; units = join(home, '.config/systemd/user'); served = join(w.dir, 'download'); bin = join(home, '.local/bin'); lib = join(home, '.local/lib/sessions/sessions.mjs')
+  m.proc!.kill('SIGTERM'); await until('stopped', () => m.proc!.exitCode !== null)
+  const run = join(w.dir, 'run'), stubs = join(w.dir, 'stubs'), fake = join(w.dir, 'fake'); for (const d of [units, run, stubs, fake]) mkdirSync(d, { recursive: true, mode: 0o700 })
+  for (const t of ['basic', 'default', 'shutdown']) writeFileSync(join(stubs, t + '.target'), `[Unit]\nDescription=${t}\nDefaultDependencies=no\n`)
+  writeFileSync(join(fake, 'npm'), '#!/bin/sh\n'); chmodSync(join(fake, 'npm'), 0o755)
+  env = { PATH: `${fake}:${process.env.PATH}`, HOME: home, LANG: 'C.UTF-8', XDG_RUNTIME_DIR: run, SYSTEMD_UNIT_PATH: `${units}:${stubs}` }
+  own = spawn('systemd-run', ['--user', '--scope', '--quiet', '--collect', '-p', 'Delegate=yes', `--unit=${scope}`, 'env', '-i', ...Object.entries(env).map(([k, v]) => `${k}=${v}`), 'sh', '-c', `dbus-daemon --session --nofork --nopidfile --address=unix:path=${run}/bus & exec ${SYSTEMD} --user --unit=default.target`], { stdio: 'ignore' })
+  await until('a systemd of its own', () => ctl('is-system-running') === 'running'); await until('its bus', () => existsSync(join(run, 'bus')))
+  old = process.env.OLD_CLIENT ?? join(w.dir, 'old.mjs'); if (!process.env.OLD_CLIENT) { cpSync(join(dist, 'sessions.mjs'), old); appendFileSync(old, '\n// old\n') }
+  cpSync(dist, served, { recursive: true }); w.cfg.DOWNLOAD_DIR = served; await publish(old)
+}, 60_000)
+afterAll(async () => {
+  if (!able) return
+  ctl('stop', 'jibjarb', 'sessions'); spawnSync('systemctl', ['--user', 'kill', '--signal=KILL', scope]); own?.kill('SIGKILL'); if (w) { spawnSync('chmod', ['-R', 'u+rwX', join(w.dir, 'run')]); await w.close() }
+})
+
+test.skipIf(!able)('an update replaces the service and the command, and a running turn goes on', async () => {
+  before(); ctl('enable', '--now', 'sessions'); await on(hash(old)); expect(ctl('is-enabled', 'sessions')).toBe('enabled')
+  const id = await w.admin.start(await w.target('snotrock'), '!sleep 15000\n!say survived'); await until('running', async () => (await w.admin.thread(id)).run?.status === 'running')
+  await publish(join(dist, 'sessions.mjs')); await on(hash(join(dist, 'sessions.mjs'))); await until('replaced', () => !existsSync(join(bin, 'sessions')))
+  moved(); expect(ctl('is-enabled', 'jibjarb')).toBe('enabled'); expect((await machine()).update).toBeFalsy(); expect((await w.admin.thread(id)).run?.status).toBe('running')
+  expect(await w.admin.idle(id).catch(() => w.admin.idle(id))).toBe('completed'); expect(await w.admin.text(id)).toContain('survived'); expect((await w.admin.events(id)).filter((e) => e.body.type === 'user_message')).toHaveLength(1)
+  // It starts again by itself, also with a release from before, should the hub go back to one.
+  const pid = ctl('show', '-p', 'MainPID', '--value', 'jibjarb'); await publish(old); await on(hash(old)); expect(ctl('is-active', 'jibjarb')).toBe('active'); expect(ctl('show', '-p', 'MainPID', '--value', 'jibjarb')).not.toBe(pid)
+  const two = await w.admin.start(await w.target('snotrock'), '!say still here'); expect(await w.admin.idle(two)).toBe('completed')
+}, 90_000)
+test.skipIf(!able)('updated by hand, and only started by itself if it was before', async () => {
+  ctl('disable', '--now', 'jibjarb'); rmSync(join(units, 'jibjarb.service')); rmSync(join(units, 'jibjarb.service.d'), { recursive: true }); rmSync(join(bin, 'jibjarb')); before(); await publish(old); ctl('start', 'sessions'); await on(hash(old))
+  await w.restartHub(); const script = (await (await fetch(w.origin + '/download/install.sh')).text()); cpSync(join(dist, 'sessions.mjs'), join(served, 'sessions.mjs'))
+  const code = await new Promise((ok) => { const p = spawn('/bin/sh', ['-s'], { env, stdio: ['pipe', 'ignore', 'inherit'] }); p.on('exit', ok); p.stdin.end(script) }); expect(code).toBe(0)
+  ctl('restart', 'jibjarb'); await w.restartHub(); await on(hash(join(dist, 'sessions.mjs'))); await until('replaced', () => !existsSync(join(bin, 'sessions'))); moved(); expect(ctl('is-enabled', 'jibjarb')).toBe('disabled')
+}, 60_000)

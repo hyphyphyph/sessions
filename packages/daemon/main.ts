@@ -14,20 +14,21 @@ import { adapterFor, usable } from './adapters/index.ts'
 import { Runner } from './runs.ts'
 import { carryOut } from './turn.ts'
 import { idFor, projectsFolder } from './projects.ts'
+import { handOver, takeOver } from './rename.ts'
 import { Updater } from './update.ts'
 
-const HELP = `sessions ${VERSION} - connect this machine to a Sessions hub
+const HELP = `jibjarb ${VERSION} - connect this machine to a JibJarb hub
 
-  sessions enroll <hub-url> [--name <name>]     request access; an administrator confirms the code
-  sessions profile add <id> --adapter claude|codex [--label <text>] [--dir <path>] [--command <path>]
-                       [--permission default|acceptEdits|plan|untrusted|on-request] [--api-key]
-  sessions profile list | remove <id>
-  sessions login <profile-id>                   official provider sign-in, kept on this machine
-  sessions project folder [<path>]              where projects are found and created (default: your home directory)
-  sessions project add <path> [--label <text>]  add a project from somewhere else
-  sessions project list | remove <id>
-  sessions doctor [--live]                      check every login at the same time (--live sends one tiny prompt each)
-  sessions run                                  run the daemon in the foreground`
+  jibjarb enroll <hub-url> [--name <name>]     request access; an administrator confirms the code
+  jibjarb profile add <id> --adapter claude|codex [--label <text>] [--dir <path>] [--command <path>]
+                      [--permission default|acceptEdits|plan|untrusted|on-request] [--api-key]
+  jibjarb profile list | remove <id>
+  jibjarb login <profile-id>                   official provider sign-in, kept on this machine
+  jibjarb project folder [<path>]              where projects are found and created (default: your home directory)
+  jibjarb project add <path> [--label <text>]  add a project from somewhere else
+  jibjarb project list | remove <id>
+  jibjarb doctor [--live]                      check every login at the same time (--live sends one tiny prompt each)
+  jibjarb run                                  run the daemon in the foreground`
 const die = (m: string): never => { console.error(m); process.exit(1) }
 
 const { values: o, positionals: [cmd, a1, a2] } = parseArgs({ allowPositionals: true, options: { name: { type: 'string' }, adapter: { type: 'string' }, label: { type: 'string' }, dir: { type: 'string' }, command: { type: 'string' }, permission: { type: 'string' }, 'api-key': { type: 'boolean' }, simulated: { type: 'boolean' }, live: { type: 'boolean' }, help: { type: 'boolean', short: 'h' } } })
@@ -40,12 +41,12 @@ async function post(hub: string, path: string, body: unknown) {
 }
 
 async function enroll() {
-  if (!a1) die('Usage: sessions enroll <hub-url>')
+  if (!a1) die('Usage: jibjarb enroll <hub-url>')
   const hub = new URL(/^https?:\/\//.test(a1!) ? a1! : 'https://' + a1)
   if (hub.protocol !== 'https:' && !['localhost', '127.0.0.1'].includes(hub.hostname)) die('The hub must use https.')
   const secret = randomBytes(32).toString('base64url'), name = o.name ?? hostname().split('.')[0]!
   const e = await post(hub.origin, '/api/enroll', { name, credentialHash: createHash('sha256').update(secret).digest('hex') })
-  console.log(`\nIn Sessions, open Machines, choose "Add machine" and enter this code:\n\n    ${e.code}\n\nThen confirm that it shows:\n\n    ${name}  ·  ${e.fingerprint}\n\nWaiting for approval (expires in 5 minutes)...`)
+  console.log(`\nIn JibJarb, open Machines, choose "Add machine" and enter this code:\n\n    ${e.code}\n\nThen confirm that it shows:\n\n    ${name}  ·  ${e.fingerprint}\n\nWaiting for approval (expires in 5 minutes)...`)
   for (;;) {
     await new Promise((r) => setTimeout(r, 2000))
     const p = await post(hub.origin, '/api/enroll/poll', { poll: e.poll })
@@ -73,7 +74,7 @@ async function profile() {
   if (!p.success) return die(p.error.issues.map((i) => `${i.path}: ${i.message}`).join('\n'))
   if (p.data.permission && (adapter === 'claude') === ['untrusted', 'on-request'].includes(p.data.permission)) die(`--permission ${p.data.permission} does not apply to ${adapter}.`)
   saveConfig({ ...cfg, profiles: [...rest, p.data] })
-  console.log(`Added ${p.data.label}. ${o.simulated ? 'This login is SIMULATED.' : `Sign in with: sessions login ${a2}`}\nA running daemon picks this up within a few seconds.`)
+  console.log(`Added ${p.data.label}. ${o.simulated ? 'This login is SIMULATED.' : `Sign in with: jibjarb login ${a2}`}\nA running daemon picks this up within a few seconds.`)
 }
 
 async function project() {
@@ -99,7 +100,7 @@ async function project() {
 
 async function doctor() {
   const ps = cfg.profiles.filter(usable)
-  if (!ps.length) die('No logins configured. Start with: sessions profile add personal --adapter claude')
+  if (!ps.length) die('No logins configured. Start with: jibjarb profile add personal --adapter claude')
   if (new Set(ps.map((p) => p.adapter + p.configDir)).size !== ps.length) die('Two logins share a configuration directory.')
   const res = await Promise.all(ps.map(async (p) => {
     const h = await adapterFor(p).check(p)
@@ -116,8 +117,9 @@ async function doctor() {
 }
 
 async function run() {
+  await handOver()
   const secret = loadCredential()
-  if (!cfg.hub || !cfg.machineId || !secret) return die('This machine is not enrolled. Run: sessions enroll <hub-url>')
+  if (!cfg.hub || !cfg.machineId || !secret) return die('This machine is not enrolled. Run: jibjarb enroll <hub-url>')
   if (process.getuid?.() === 0) die('Run the daemon as an unprivileged user, not root.')
   const r = new Runner(cfg)
   watchConfig((next) => {
@@ -140,11 +142,11 @@ async function run() {
   })
   r.self = () => ({ build: up.build, selfUpdate: up.able, update: up.state }); r.onUpdate = () => up.retry(); link.onBuild = (b) => up.offer(b)
   await r.scan() // the hub must not see an inventory without them
-  link.connect(); void r.checkProfiles()
+  link.connect(); void r.checkProfiles(); void takeOver().catch((e) => console.error('renaming:', e.message))
   const t = setInterval(() => void r.checkProfiles(), 5 * 60_000)
   const c = setInterval(() => void r.turns.check().catch((e) => console.error('turns:', e.message)), 60_000)
   process.on('SIGINT', () => void stop(true)); process.on('SIGTERM', () => void stop())
-  console.log(`sessions ${VERSION} running. Data: ${DATA_DIR}`)
+  console.log(`jibjarb ${VERSION} running. Data: ${DATA_DIR}`)
 }
 
 if (o.help || !cmd) console.log(HELP)
@@ -155,7 +157,7 @@ else if (cmd === 'doctor') await doctor()
 else if (cmd === 'run') await run()
 else if (cmd === 'turn' && a1) { await carryOut(a1); process.exit(0) } // started by the daemon only
 else if (cmd === 'login') {
-  const p = cfg.profiles.find((x) => x.id === a1) ?? die('Unknown login. See: sessions profile list')
+  const p = cfg.profiles.find((x) => x.id === a1) ?? die('Unknown login. See: jibjarb profile list')
   const c = spawn(p.command, p.adapter === 'claude' ? ['auth', 'login'] : ['login'], { stdio: 'inherit', env: { ...profileEnv(p), TERM: process.env.TERM ?? 'xterm', ...(process.env.DISPLAY ? { DISPLAY: process.env.DISPLAY } : {}), ...(process.env.WAYLAND_DISPLAY ? { WAYLAND_DISPLAY: process.env.WAYLAND_DISPLAY } : {}) } })
   c.on('error', () => die(`${p.command} could not be started.`)); c.on('exit', (n) => {
     process.exitCode = n ?? 1

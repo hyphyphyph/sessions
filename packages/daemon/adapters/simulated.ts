@@ -27,7 +27,7 @@ function callTool(t: NonNullable<RunContext['tools']>, name: string, input: obje
 /** Obeys "!" lines in the user's message: !say, !sleep, !write, !run, !shot, !limit, !env, !tool, !agent, !bg. Anything else is echoed. Commands really run after approval. */
 export const simulated: Adapter = {
   async check(p) {
-    if (existsSync(join(p.configDir, 'signed-out'))) return { status: 'signed_out', version: 'simulated', fix: `Run: sessions login ${p.id}`, ...OFFER }
+    if (existsSync(join(p.configDir, 'signed-out'))) return { status: 'signed_out', version: 'simulated', fix: `Run: jibjarb login ${p.id}`, ...OFFER }
     return { status: 'ready', version: 'simulated', ...OFFER, limits: used(p.id) }
   },
   start(c: RunContext): Running {

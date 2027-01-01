@@ -7,7 +7,7 @@ import { clean } from './redact.ts'
 
 const SLOW = 3 * 60_000
 /** Signing could wait for a passphrase that nobody can type. Without an identity Git would refuse. */
-async function as(cwd: string) { return ['-c', 'commit.gpgsign=false', ...(await maybe(cwd, ['config', 'user.email']) ? [] : ['-c', 'user.name=Sessions', '-c', 'user.email=sessions@localhost'])] }
+async function as(cwd: string) { return ['-c', 'commit.gpgsign=false', ...(await maybe(cwd, ['config', 'user.email']) ? [] : ['-c', 'user.name=JibJarb', '-c', 'user.email=sessions@localhost'])] }
 const open = async (cwd: string) => { const d = await text(cwd, ['rev-parse', '--absolute-git-dir']); return ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply'].some((f) => existsSync(join(d, f))) }
 const changes = async (cwd: string, files: 'no' | 'normal') => (await git(cwd, ['status', '--porcelain', '-z', '--no-renames', `--untracked-files=${files}`, '--ignore-submodules=none'])).toString().split('\0').filter(Boolean).length
 export const uncommitted = (cwd: string) => changes(cwd, 'normal')
