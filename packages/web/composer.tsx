@@ -152,7 +152,7 @@ export function Composer(p: {
       if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); return choose(l[Math.min(pick(), n - 1)]!) }
     }
     if (e.key === 'Tab' && e.shiftKey && !list()) { e.preventDefault(); return set({ mode: plan() ? 'default' : 'plan' }) }
-    if (e.key === 'Enter' && ((!e.shiftKey && fine() && !tall()) || e.metaKey || e.ctrlKey)) { e.preventDefault(); return void send() }
+    if (e.key === 'Enter' && !e.altKey && ((!e.shiftKey && fine() && !tall()) || e.metaKey || e.ctrlKey)) { e.preventDefault(); return void send() }
     const h = p.history ?? [], at = box.selectionStart, recalled = hist >= 0 && text() === h[h.length - 1 - hist]
     if (h.length && ((e.key === 'ArrowUp' && at === 0 && (!text() || recalled)) || (e.key === 'ArrowDown' && recalled && (at === 0 || at === text().length)))) {
       const n = hist + (e.key === 'ArrowUp' ? 1 : -1); if (n >= h.length) return

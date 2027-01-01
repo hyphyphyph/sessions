@@ -3,48 +3,64 @@ import * as dialog from '@zag-js/dialog'
 import * as listbox from '@zag-js/listbox'
 import * as tree from '@zag-js/tree-view'
 import { normalizeProps, useMachine } from '@zag-js/solid'
-import { batch, createComputed, createEffect, createMemo, createSignal, createUniqueId, For, Match, on, onCleanup, onMount, Show, Switch, type JSX } from 'solid-js'
+import { batch, createComputed, createEffect, createMemo, createSignal, createUniqueId, For, Match, on, onCleanup, onMount, Show, Switch, untrack, type JSX } from 'solid-js'
 import { render } from 'solid-js/web'
 import './style.css'
 import { HOME } from '../protocol/index.ts'
 import type { Checkout, Folder, MachineView, Permission, ProjectView, Target, ThreadSummary } from '../protocol/index.ts'
 import { ago, api, auth, connectHub, hub, linked, local, log, preload, refresh, removed, signedOut, type State } from './api.ts'
 import { Composer, Destination, Queued, type ComposerHandle, type Option, type Payload } from './composer.tsx'
-import { canNotify, mod, notifying, Palette, setNotify, Shortcuts, watchNotices, type Action } from './palette.tsx'
+import { canNotify, commandOf, KEY, notifying, offer, offered, onShiftTwice, Palette, setNotify, Shortcuts, visited, watchNotices, type Action } from './palette.tsx'
 import { Branches } from './branches.tsx'
 import { Schedules } from './schedules.tsx'
 import { accounts, Gauges, loginColor, Swatch, tightest, UsageSheet } from './usage.tsx'
 import { DiffSheet, Enroll, Machines, MoveSheet, ProjectSheet, tilde } from './sheets.tsx'
-import { RunStatus, seenKey, Transcript } from './thread.tsx'
-import { cap, Check, Err, Icon, Select, Sheet, sheetOpen, UpdateNote, type Choice } from './ui.tsx'
+import { RunStatus, seek, seenKey, Transcript } from './thread.tsx'
+import { cap, Check, Err, Icon, Select, Sheet, sheetOpen, tell, Told, UpdateNote, type Choice } from './ui.tsx'
 
 const themes = ['system', 'light', 'dark'] as const
 const applyTheme = (t: string) => { if (t && t !== 'system') document.documentElement.dataset.theme = t; else delete document.documentElement.dataset.theme }
 applyTheme(local.get('theme'))
 
-const [sheet, setSheet] = createSignal<'' | 'machines' | 'usage' | 'enroll' | 'move' | 'diff' | 'thread' | 'user' | 'find' | 'keys'>(''), [edited, setEdited] = createSignal(''), [drawer, setDrawer] = createSignal(false), [folded, setFolded] = createSignal(local.get('folded') === '1')
+const [sheet, setSheet] = createSignal<'' | 'machines' | 'usage' | 'enroll' | 'move' | 'diff' | 'thread' | 'user' | 'find' | 'recent' | 'here' | 'keys'>(''), [edited, setEdited] = createSignal(''), [drawer, setDrawer] = createSignal(false), [folded, setFolded] = createSignal(local.get('folded') === '1')
 const close = () => setSheet('')
 const ID = /^[0-9a-f-]{36}$/, threads = () => hub.state?.threads ?? [], projects = () => hub.state?.projects ?? []
 /** The open thread's id, and the thread itself unless it is gone or not ours. */
 function useThread() { const params = useParams(), at = useLocation(), id = () => at.pathname.startsWith('/s/') ? params.id ?? null : null; return { id, t: createMemo(() => threads().find((x) => x.id === id())) } }
 function useGo() { const navigate = useNavigate(); return (to: string, replace = false) => { setDrawer(false); navigate(to, { replace }) } }
 
+/** Opens a session from the keyboard: writing can go on there at once. */
+let arriving = ''
+function useOpen() { const go = useGo(), { id } = useThread(); return (to: string) => { if (to === id()) return write(); arriving = to; go('/s/' + to) } }
+const write = () => document.querySelector<HTMLElement>('.composer textarea')?.focus()
+/** A menu or dialog that Esc closes. */
+const layered = () => !!document.querySelector(['dialog', 'popover', 'menu', 'select'].map((x) => `[data-scope=${x}][data-part=content][data-state=open]`).join())
+
 /** What every page shares: the connection, the sidebar, shortcuts and dialogs. */
 function App(p: RouteSectionProps) {
-  const go = useGo(), { id, t } = useThread()
+  const go = useGo(), visit = useOpen(), { id, t } = useThread()
   connectHub(id); watchNotices()
-  createEffect(() => { const x = id(); if (x) local.set('last', x) })
+  createEffect(() => { const x = id(); if (x) { local.set('last', x); untrack(() => visited(x)) } })
   createEffect(() => { const waiting = threads().filter((x) => x.waiting).length; document.title = `${waiting ? `(${waiting}) ` : ''}${t() ? t()!.title + ' · ' : ''}Sessions` })
   onMount(() => {
     const opened = (e: MessageEvent) => { const n = String(e.data?.open ?? '').match(/^\/s\/([0-9a-f-]{36})$/)?.[1]; if (n) go('/s/' + n) }
+    const show = (x: 'find' | 'recent' | 'here' | 'keys') => { setDrawer(false); setSheet(x) }
+    const step = (by: number) => { const l = threads().filter((x) => !x.archived), n = l[l.findIndex((x) => x.id === id()) + by]; if (n) visit(n.id); return !!n }
+    /** From one session that waits for an answer to the next, and around. */
+    const waiting = () => { const l = threads().filter((x) => x.waiting), i = l.findIndex((x) => x.id === id()), n = l[(i + 1) % l.length]; if (!n) return tell('Nothing needs you.'); seek(n.id); if (n.id !== id()) go('/s/' + n.id) }
+    // Menus close themselves on Esc, before this hears of it. Only an Esc that had nothing to close goes back to writing.
+    let closing = false
+    const first = (e: KeyboardEvent) => { closing = e.key === 'Escape' && layered() }
     const key = (e: KeyboardEvent) => {
-      if (sheetOpen() || auth() !== 'in') return
-      if (e.altKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { const l = threads().filter((x) => !x.archived), i = l.findIndex((x) => x.id === id()), n = l[i + (e.key === 'ArrowDown' ? 1 : -1)]; if (n) { e.preventDefault(); go('/s/' + n.id) } }
-      if ((e.metaKey || e.ctrlKey) && e.key === 'k') { e.preventDefault(); setDrawer(false); setSheet('find') }
-      if (e.key === '?' && !(e.target as HTMLElement).closest('input,textarea,select')) { e.preventDefault(); setDrawer(false); setSheet('keys') }
+      const c = commandOf(e); if (!c || sheetOpen() || auth() !== 'in' || e.defaultPrevented) return
+      if (c === 'write') { if (!closing) write(); return }
+      if (c === 'next' || c === 'previous') { if (step(c === 'next' ? 1 : -1)) e.preventDefault(); return }
+      e.preventDefault(); if (e.repeat) return
+      if (c === 'waiting') waiting(); else show(c === 'here' && !offered().length ? 'find' : c)
     }
-    navigator.serviceWorker?.addEventListener('message', opened); addEventListener('keydown', key)
-    onCleanup(() => { navigator.serviceWorker?.removeEventListener('message', opened); removeEventListener('keydown', key) })
+    navigator.serviceWorker?.addEventListener('message', opened); addEventListener('keydown', first, true); addEventListener('keydown', key)
+    onShiftTwice(() => { if (!sheetOpen() && auth() === 'in') show('find') })
+    onCleanup(() => { navigator.serviceWorker?.removeEventListener('message', opened); removeEventListener('keydown', first, true); removeEventListener('keydown', key) })
   })
   return <Switch fallback={<div class="app"><p class="center mut">Loading…</p></div>}>
     <Match when={auth() === 'unreachable'}><div class="app"><div class="center"><h2>The hub cannot be reached</h2><p class="mut">Check your connection. Work already running continues on its machine.</p><button class="primary" onClick={() => location.reload()}>Try again</button></div></div></Match>
@@ -55,17 +71,18 @@ function App(p: RouteSectionProps) {
 
 const usable = () => hub.state?.machines.filter((m) => m.granted && !m.revoked) ?? []
 function Main(p: { s: State; t?: ThreadSummary; children: JSX.Element }) {
-  const go = useGo()
+  const go = useGo(), visit = useOpen()
   const actions = (): Action[] => [
+    { id: 'recent', label: 'Recent sessions', icon: 'clock', key: KEY.recent, run: () => setSheet('recent') }, ...(offered().length ? [{ id: 'here', label: 'What you can do here', icon: 'bolt' as const, key: KEY.here, run: () => setSheet('here') }] : []),
     { id: 'new', label: 'New session', icon: 'plus', run: () => go('/new') }, { id: 'project', label: 'New project', icon: 'folder', run: () => go('/new-project') }, { id: 'free', label: 'New session without a project', icon: 'host', quiet: true, run: () => go('/new/home') },
     ...projects().map((x) => ({ id: 'in:' + x.id, label: `New session in ${x.name}`, icon: 'plus' as const, quiet: true, run: () => go('/p/' + x.id) })),
     ...projects().map((x) => ({ id: 'br:' + x.id, label: `Branches of ${x.name}`, icon: 'branch' as const, quiet: true, run: () => go(`/p/${x.id}/branches`) })),
     ...(p.t ? [{ id: 'move', label: 'Continue on another login or machine', icon: 'swap' as const, run: () => setSheet('move') }, ...(p.t.projectId ? [{ id: 'diff', label: 'Show changes', icon: 'diff' as const, run: () => setSheet('diff') }] : []), { id: 'opts', label: 'Session options', icon: 'more' as const, run: () => setSheet('thread') }] : []),
-    { id: 'schedules', label: 'Schedules', icon: 'clock', run: () => go('/schedules') }, { id: 'usage', label: 'Usage', icon: 'gauge', run: () => setSheet('usage') }, { id: 'machines', label: 'Machines', icon: 'host', run: () => setSheet('machines') }, { id: 'user', label: 'Settings', icon: 'tune', run: () => setSheet('user') }, { id: 'keys', label: 'Keyboard shortcuts', icon: 'cmd', run: () => setSheet('keys') },
+    { id: 'schedules', label: 'Schedules', icon: 'clock', run: () => go('/schedules') }, { id: 'usage', label: 'Usage', icon: 'gauge', run: () => setSheet('usage') }, { id: 'machines', label: 'Machines', icon: 'host', run: () => setSheet('machines') }, { id: 'user', label: 'Settings', icon: 'tune', run: () => setSheet('user') }, { id: 'keys', label: 'Keyboard shortcuts', icon: 'cmd', key: KEY.keys, run: () => setSheet('keys') },
   ]
   return <div class={'app' + (drawer() ? ' drawer' : '') + (folded() ? ' folded' : '')}>
     <Sidebar s={p.s} many={usable().length > 1} />
-    <section class="main">{p.children}</section>
+    <section class="main">{p.children}</section><Told />
     <Switch>
       <Match when={sheet() === 'machines'}><Machines s={p.s} onBack={close} onAdd={() => setSheet('enroll')} /></Match>
       <Match when={sheet() === 'usage'}><UsageSheet onClose={close} /></Match>
@@ -75,7 +92,9 @@ function Main(p: { s: State; t?: ThreadSummary; children: JSX.Element }) {
       <Match when={sheet() === 'thread' && p.t} keyed>{(t) => <ThreadMenu t={t} onClose={close} onMove={() => setSheet('move')} onDeleted={() => { close(); go('/new', true) }} />}</Match>
       <Match when={projects().find((x) => x.id === edited())} keyed>{(x) => <ProjectSheet p={x} ms={usable()} onClose={() => setEdited('')} onRemoved={() => { setEdited(''); if (location.pathname.startsWith('/p/' + x.id)) go('/new', true) }} />}</Match>
       <Match when={sheet() === 'user'}><UserMenu s={p.s} onClose={close} onKeys={() => setSheet('keys')} /></Match>
-      <Match when={sheet() === 'find'}><Palette actions={actions()} go={(id) => go('/s/' + id)} onClose={close} /></Match>
+      <Match when={sheet() === 'find'}><Palette kind="find" actions={actions()} go={visit} onClose={close} /></Match>
+      <Match when={sheet() === 'recent'}><Palette kind="recent" actions={[]} at={p.t?.id} go={visit} onClose={close} /></Match>
+      <Match when={sheet() === 'here'}><Palette kind="here" actions={offered()} go={visit} onClose={close} /></Match>
       <Match when={sheet() === 'keys'}><Shortcuts onClose={close} /></Match>
     </Switch>
   </div>
@@ -100,7 +119,8 @@ const NewProject = () => <Usable><StartProject /></Usable>
 const Gone = () => <><header class="top row"><Nav /></header><div class="center"><h2>This project is not available</h2><p class="mut">It was removed, or you no longer have access to its machine.</p><A class="btn primary" href="/new">New session</A></div></>
 /** One click from the sidebar: a new session with everything the project already knows. */
 function InProject() {
-  const params = useParams(), x = createMemo(() => projects().find((x) => x.id === params.id))
+  const go = useGo(), params = useParams(), x = createMemo(() => projects().find((x) => x.id === params.id))
+  offer(0, () => x() ? [{ id: 'branches', label: `Branches of ${x()!.name}`, icon: 'branch', run: () => go(`/p/${x()!.id}/branches`) }, { id: 'settings', label: 'Project settings', icon: 'cog', run: () => setEdited(x()!.id) }] : [])
   return <Show when={x()} keyed fallback={<Gone />}>{(x) => <Usable><NewSession project={x} /></Usable>}</Show>
 }
 function ProjectBranches() {
@@ -138,7 +158,7 @@ function Sidebar(p: { s: State; many: boolean }) {
     <div class="row brand">Sessions<button class="icon push desk" aria-label="Hide sidebar" title="Hide sidebar" onClick={() => { setFolded(true); local.set('folded', '1') }}><Icon n="panel" /></button></div>
     <A class="btn item" href="/new" onClick={() => setDrawer(false)}><Icon n="plus" />New session</A>
     <A class="btn item" href="/new-project" onClick={() => setDrawer(false)}><Icon n="folder" />New project</A>
-    <button class="item" onClick={() => open('find')}><Icon n="search" />Search<kbd class="meta desk">{mod}K</kbd></button>
+    <button class="item" title={`Search (${KEY.find}, or Shift twice)`} onClick={() => open('find')}><Icon n="search" />Search<kbd class="meta desk">{KEY.find}</kbd></button>
     <nav class="list" aria-label="Session list"><Show when={groups().has('Pinned')}><div class="label"><span class="clip">Pinned</span></div><List of="Pinned" /></Show>
       <For each={order()}>{(x) => !x ? <div role="group" aria-label="No project"><div class="label project"><span class="clip">No project</span><A class="btn icon" end href="/new/home" aria-label="Start a session without a project" title="New session without a project" onClick={() => setDrawer(false)}><Icon n="plus" /></A></div><List of={HOME} /></div> : <div role="group" aria-label={x.name}><div class="label project"><span class="clip" title={x.path || x.name}>{x.name}</span><A class="btn icon more" href={`/p/${x.id}/branches`} aria-label={`Branches of ${x.name}`} title="Branches" onClick={() => setDrawer(false)}><Icon n="branch" /></A><button class="icon more" aria-label={`Settings of ${x.name}`} title="Project settings" onClick={() => { setDrawer(false); setEdited(x.id) }}><Icon n="cog" /></button><A class="btn icon" end href={'/p/' + x.id} aria-label={`Start a session in ${x.name}`} title={`New session in ${x.name}`} onClick={() => setDrawer(false)}><Icon n="plus" /></A></div>
         <Show when={x.empty}><p class="mut none">No sessions yet.</p></Show><List of={x.id} /></div>}</For>
@@ -155,7 +175,7 @@ function Item(p: { t: ThreadSummary; s: State; many: boolean }) {
   const t = p.t, off = () => !p.s.machines.find((m) => m.id === t.target.machineId)?.online, bad = () => ['failed', 'interrupted', 'rejected', 'quarantined'].includes(t.lastStatus ?? '') && !t.run, params = useParams(), here = () => t.id === params.id
   const st = () => t.waiting ? 'Needs you' : t.run ? (off() ? 'Offline' : 'Running') : bad() ? 'Failed' : off() ? 'Offline' : p.many ? t.label.machine : ago(t.updatedAt).replace(' ago', '').replace('just now', 'now')
   const unread = createMemo(() => !here() && t.seq > (Number(local.get(seenKey(t.id))) || Infinity)), dot = () => t.waiting ? 'wait' : t.run ? (off() ? 'bad' : 'on pulse') : unread() ? 'on' : ''
-  return <A class={'btn item' + (unread() ? ' unread' : '')} href={'/s/' + t.id} onClick={() => setDrawer(false)} title={`${t.title}\n${cap(t.label.adapter)} · ${t.label.profile}\n${t.label.machine} · ${ago(t.updatedAt)}`}><Swatch color={loginColor(t.target.machineId, t.target.profileId)} /><Show when={dot()}><span class={'dot ' + dot()} /></Show><Show when={t.scheduled}><Icon n="clock" /></Show><span class="clip">{t.title}<Show when={unread()}><span class="sr"> (new activity)</span></Show></span><span class={'meta clip' + (t.waiting ? ' warn-t' : bad() ? ' del-t' : '')}>{st()}</span></A>
+  return <A class={'btn item' + (unread() ? ' unread' : '')} href={'/s/' + t.id} onClick={() => setDrawer(false)} title={`${t.title}\n${cap(t.label.adapter)} · ${t.label.profile}\n${t.label.machine} · ${ago(t.updatedAt)}${t.waiting ? `\n${KEY.waiting} goes to the next one that needs you` : ''}`}><Swatch color={loginColor(t.target.machineId, t.target.profileId)} /><Show when={dot()}><span class={'dot ' + dot()} /></Show><Show when={t.scheduled}><Icon n="clock" /></Show><span class="clip">{t.title}<Show when={unread()}><span class="sr"> (new activity)</span></Show></span><span class={'meta clip' + (t.waiting ? ' warn-t' : bad() ? ' del-t' : '')}>{st()}</span></A>
 }
 
 function Thread(p: { s: State; t: ThreadSummary; nav: JSX.Element }) {
@@ -170,15 +190,19 @@ function Thread(p: { s: State; t: ThreadSummary; nav: JSX.Element }) {
     <Transcript t={t} online={online() && linked()} onMove={move} onReuse={reuse} onQuote={(x) => comp?.insert(x)} onDiff={diff} />
     <footer><UpdateNote m={m()} /><RunStatus t={t} online={online()} linked={linked()} lastSeen={m()?.lastSeen ?? null} lastEvent={last()} /><Queued t={t} onEdit={reuse} />
       {/* Another login or machine has other models and defaults, so it gets a new composer. */}
-      <Show when={t.target.profileId + ' ' + t.target.machineId} keyed>{(_) => <ThreadComposer handle={(h) => { comp = h }} t={t} m={m()} onMove={move} onDiff={diff} />}</Show></footer></>
+      <Show when={t.target.profileId + ' ' + t.target.machineId} keyed>{(_) => <ThreadComposer handle={(h) => { comp = h; if (arriving === t.id) { arriving = ''; setTimeout(h.focus) } }} t={t} m={m()} onMove={move} onDiff={diff} />}</Show></footer></>
 }
 function ThreadComposer(p: { handle: (h: ComposerHandle) => void; t: ThreadSummary; m?: MachineView; onMove: () => void; onDiff: () => void }) {
-  const t = p.t, x = () => p.m?.inventory?.profiles.find((x) => x.id === t.target.profileId), history = createMemo(() => log(t.id).events.flatMap((e) => e.body.type === 'user_message' && e.body.text ? [e.body.text] : []))
+  const go = useGo(), t = p.t, x = () => p.m?.inventory?.profiles.find((x) => x.id === t.target.profileId), history = createMemo(() => log(t.id).events.flatMap((e) => e.body.type === 'user_message' && e.body.text ? [e.body.text] : []))
   const commands: Option[] = [...(t.projectId ? [{ id: 'changes', label: 'Show changes', icon: 'diff' as const, run: p.onDiff }] : []), { id: 'continue', label: 'Continue on…', hint: 'Another login or machine', icon: 'swap', run: p.onMove }, { id: 'export', label: 'Export as Markdown', icon: 'down', run: () => { location.href = `/api/threads/${t.id}/export` } }]
+  const stop = async () => { const r = await api('POST', `/api/threads/${t.id}/stop`, {}); if (!r.stopped) throw new Error('The machine is offline. The stop request will be delivered when it returns.') }
+  offer(2, () => [...(t.run ? [{ id: 'stop', label: `Stop ${cap(t.label.adapter)}`, icon: 'stop' as const, run: () => void stop().catch((e) => tell(e.message)) }] : []),
+    ...(t.projectId ? [{ id: 'diff', label: 'Show changes', icon: 'diff' as const, run: p.onDiff }, { id: 'in', label: `New session in ${t.project}`, icon: 'plus' as const, run: () => go('/p/' + t.projectId) }, { id: 'branches', label: `Branches of ${t.project}`, icon: 'branch' as const, run: () => go(`/p/${t.projectId}/branches`) }] : []),
+    { id: 'move', label: 'Continue on another login or machine', icon: 'swap', run: p.onMove }, { id: 'opts', label: 'Session options', icon: 'more', run: () => setSheet('thread') }])
   const blocked = () => { const y = x(); return y && y.status !== 'ready' && y.status !== 'checking' ? `${y.label} is not ready. ${y.fix ?? ''}` : '' }
   return <Composer id={t.id} handle={p.handle} placeholder={`Message ${cap(t.label.adapter)}`} profile={x()} initialModel={t.target.model} files={t.projectId ? t.target : null} ready={linked() && log(t.id).ready && !!p.m?.online} running={!!t.run} history={history()} commands={commands} compact={t.label.adapter === 'claude' && !t.run && history().length > 0}
     blocked={blocked()} permission={t.permission} onPermission={(permission) => api('PUT', `/api/threads/${t.id}/permission`, { permission })} onSend={(b) => t.run ? api('PUT', `/api/threads/${t.id}/queue`, b) : api('POST', `/api/threads/${t.id}/messages`, b)}
-    onStop={async () => { const r = await api('POST', `/api/threads/${t.id}/stop`, {}); if (!r.stopped) throw new Error('The machine is offline. The stop request will be delivered when it returns.') }}
+    onStop={stop}
     target={<button class="target" onClick={p.onMove} title={t.path} aria-label={`Destination: ${cap(t.label.adapter)}, ${t.label.profile}, ${t.label.machine}. Change`}><span class={'dot ' + (!linked() ? '' : p.m?.online ? 'on' : 'bad')} /><Swatch color={loginColor(t.target.machineId, t.target.profileId)} /><span class="clip">{cap(t.label.adapter)}<i>{t.label.profile}</i><i>{t.label.machine}</i></span><Icon n="chevd" /></button>} />
 }
 

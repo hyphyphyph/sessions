@@ -68,7 +68,7 @@ test('menus, lists and dialogs work by keyboard and give focus back', async () =
   await permit.click(); await menu.waitFor(); await until('new one marked', async () => (await lit()).startsWith('Allow edits')); await p.keyboard.press('Escape'); await menu.waitFor({ state: 'detached' })
   // The switcher closes with Escape, wraps around, and follows the pointer.
   await p.keyboard.press('Control+k'); const find = p.getByRole('combobox', { name: 'Search sessions and commands' }); await until('ready to type', () => find.evaluate((e) => e === document.activeElement)); const first = await lit()
-  await p.keyboard.press('ArrowUp'); await until('last', async () => (await lit()) === 'Keyboard shortcuts'); await p.keyboard.press('ArrowDown'); await until('first', async () => (await lit()) === first)
+  await p.keyboard.press('ArrowUp'); await until('last', async () => (await lit())?.startsWith('Keyboard shortcuts')); await p.keyboard.press('ArrowDown'); await until('first', async () => (await lit()) === first)
   await p.getByRole('option', { name: 'Machines' }).hover(); await until('under the pointer', async () => (await lit()) === 'Machines'); await p.keyboard.press('Escape'); await find.waitFor({ state: 'detached' })
   // A list inside a dialog: Escape closes the list first, then the dialog. Typing picks by name.
   await p.getByRole('button', { name: 'Derek McTavish' }).click(); const settings = p.getByRole('dialog', { name: 'Settings' }), theme = settings.getByRole('combobox', { name: 'Theme' }); await theme.focus(); await p.keyboard.press('Enter'); await p.getByRole('listbox').waitFor(); await p.keyboard.press('Escape'); await p.getByRole('listbox').waitFor({ state: 'detached' }); expect(await settings.isVisible()).toBe(true)

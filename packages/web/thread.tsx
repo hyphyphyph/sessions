@@ -3,9 +3,10 @@ import { createStore, reconcile, unwrap } from 'solid-js/store'
 import type { Attachment, FileDiff, ThreadSummary } from '../protocol/index.ts'
 import { api, ago, earlier, local, log, now } from './api.ts'
 import { Md } from './markdown.tsx'
+import { KEY, offer, type Action } from './palette.tsx'
 import { Shot, type OnImage } from './shot.tsx'
 import { answerText, changed, duration, group, kind, summarize, turns, type Ask as AskItem, type Block, type Tool, type Turn } from './turns.ts'
-import { cap, Check, Copy, Diff, Err, Fold, Icon, labelText, modelName, Radios, Sheet } from './ui.tsx'
+import { cap, Check, Copy, Diff, Err, Fold, Icon, labelText, modelName, Radios, Sheet, tell } from './ui.tsx'
 
 const ICONS = { command: 'cmd', read: 'file', edit: 'edit', search: 'search', web: 'globe', agent: 'agent', other: 'tool' } as const
 const status = (t: Tool, live: boolean) => !t.done ? (!live ? 'not finished' : t.waiting ? 'waiting' : 'running') : t.done.status === 'declined' ? 'declined' : t.done.exitCode != null ? `exit ${t.done.exitCode}` : t.done.status === 'failed' ? 'failed' : ''
@@ -37,22 +38,34 @@ function Decided(p: { a: AskItem }) {
     <Match when={p.a.b.questions}><div class="answered"><For each={p.a.b.questions}>{(q) => <div>{q.question}</div>}</For><b>{d() === 'allow' ? p.a.reply : d() === 'expired' ? 'Expired without an answer' : 'Skipped'}</b></div></Match>
   </Switch>
 }
-function Ask(p: { a: AskItem; machine: string; live: boolean; online: boolean; agent: string }) {
+/** The session whose open request should be shown and focused, once it is there. */
+const [sought, seek] = createSignal<string | null>(null)
+export { seek }
+function Ask(p: { thread: string; a: AskItem; machine: string; live: boolean; online: boolean; agent: string }) {
   const [busy, setBusy] = createSignal(''), [err, setErr] = createSignal(''), [say, setSay] = createSignal(''), [reply, setReply] = createSignal(false), [pick, setPick] = createStore<Record<string, string[]>>({}), [other, setOther] = createStore<Record<string, string>>({})
   const b = p.a.b, qs = b.questions, plan = b.tool === 'Plan', expired = () => b.expiresAt < now()
   const go = async (decision: 'allow' | 'deny', extra: object = {}) => { setBusy(decision); setErr(''); try { await api('POST', `/api/approvals/${b.approvalId}`, { decision, ...extra }) } catch (e: any) { setErr(e.message); setBusy('') } }
   const off = () => !!busy() || !p.online || expired(), answers = () => Object.fromEntries((qs ?? []).map((q) => [q.question, [...(pick[q.question] ?? []), ...(other[q.question]?.trim() ? [other[q.question]!.trim()] : [])].join(', ')]))
   const problem = () => <Err m={err() || (!p.online ? `${p.machine} is offline. You can answer when it reconnects.` : expired() ? 'This request has expired.' : '')} />
   const text = (x: { label: string; description?: string }) => <><b>{x.label}</b><Show when={x.description}><small>{x.description}</small></Show></>
+  // Looking at it comes first, so that answering is always a choice of its own.
+  const only = qs?.length === 1 && !qs[0]!.multiSelect ? qs[0]! : null, line = b.command.split('\n')[0]!
+  offer(0, () => {
+    if (p.a.decision || !p.live) return []
+    const id = (x: string) => `${x}:${b.approvalId}`, look: Action = { id: id('look'), label: qs ? 'Go to the question' : 'Go to the request', hint: only?.question ?? (plan || qs ? '' : line), icon: 'hand', run: () => seek(p.thread) }
+    return off() ? [look] : [look, ...(only ? only.options.map((x, i): Action => ({ id: id('pick' + i), label: `Answer: ${x.label}`, hint: x.description, icon: 'check', run: () => void go('allow', { answers: { [only.question]: x.label } }) })) : []),
+      ...(qs ? [] : [{ id: id('allow'), label: plan ? 'Approve plan' : 'Allow once', hint: plan ? '' : line, icon: 'check', run: () => void go('allow') } as Action]),
+      ...(b.canReply && !qs ? [{ id: id('reply'), label: plan ? 'Request changes' : 'Deny with a note', icon: 'pen', run: () => setReply(true) } as Action] : []), { id: id('deny'), label: qs ? 'Skip the question' : 'Deny', icon: 'x', run: () => void go('deny') }]
+  })
   return <Show when={!p.a.decision && p.live} fallback={<Decided a={p.a} />}><Show when={!qs} fallback={
-    <div class="box pad approve" role="group" aria-label="Question">
+    <div class="box pad approve" role="group" tabIndex={-1} aria-label="Question">
       <For each={qs}>{(q) => { const picked = () => pick[q.question] ?? []
         return <div class="question">
           <Show when={q.multiSelect} fallback={<Radios mark label={q.question} item="choice" value={picked()[0] ?? null} items={q.options.map((x) => ({ ...x, value: x.label }))} onChange={(v) => { setPick(q.question, [v]); setOther(q.question, '') }}>{text}</Radios>}>
             <div role="group" aria-label={q.question}><div class="legend">{q.question}</div><For each={q.options}>{(x) => <Check class={'choice' + (picked().includes(x.label) ? ' on' : '')} checked={picked().includes(x.label)} onChange={(v) => setPick(q.question, v ? [...picked(), x.label] : picked().filter((y) => y !== x.label))}><span>{text(x)}</span></Check>}</For></div></Show>
           <input type="text" aria-label={`Other answer: ${q.question}`} placeholder="Something else" value={other[q.question] ?? ''} onInput={(e) => { setOther(q.question, e.target.value); if (!q.multiSelect && e.target.value) setPick(q.question, []) }} /></div> }}</For>
       {problem()}<div class="row go"><button class="line push" disabled={off()} onClick={() => go('deny')}>Skip</button><button class="primary" disabled={off() || Object.values(answers()).some((x) => !x)} onClick={() => go('allow', { answers: answers() })}>{busy() === 'allow' ? 'Sending…' : 'Answer'}</button></div></div>}>
-    <div class={'box pad approve' + (plan ? ' plan-card' : '')} role="group" aria-label="Approval needed">
+    <div class={'box pad approve' + (plan ? ' plan-card' : '')} role="group" tabIndex={-1} aria-label="Approval needed">
       <div class="row"><span class="warn-t"><Icon n={plan ? 'list' : 'hand'} /></span><b>{plan ? 'Approve this plan?' : kind(b.tool) === 'command' ? 'Allow this command?' : `Allow ${b.tool}?`}</b></div>
       <Show when={plan} fallback={<><small class="row" style={{ 'margin-top': '4px' }}><b>{p.machine}</b><span class="path" title={b.cwd}><bdi>{b.cwd}</bdi></span></small>
         <pre tabIndex={0}>{kind(b.tool) === 'edit' ? b.command.split('\n').map((l, i) => <span class={i && l[0] === '+' ? 'add ln' : i && l[0] === '-' ? 'del ln' : 'ln'}>{l || ' '}</span>) : b.command}</pre></>}><div class="plan-body"><Md text={b.command} /></div></Show>
@@ -73,14 +86,14 @@ function Steps(p: { p: NonNullable<Turn['plan']>; live: boolean }) {
 }
 const tokens = (n: number) => n < 1000 ? `${n}` : n < 1e6 ? `${Math.round(n / 1000)}k` : `${(n / 1e6).toFixed(1)}M`
 
-type TurnProps = { t: Row; online: boolean; machine: string; onReuse: (s: string) => void; onMove: () => void; onDiff: () => void; onImage: OnImage }
+type TurnProps = { thread: string; t: Row; online: boolean; machine: string; onReuse: (s: string) => void; onMove: () => void; onDiff: () => void; onImage: OnImage }
 function TurnView(p: TurnProps) {
   const t = p.t, agent = () => t.who.split(' · ')[0]!, live = () => t.live, end = () => t.end!, count = (k: 'additions' | 'deletions') => t.files.reduce((n, f) => n + f[k], 0)
   return <section class="turn" aria-label={t.user ? `Turn: ${t.user.text.slice(0, 60)}` : 'Activity'}>
     <Show when={t.user}><UserMessage t={t} onReuse={p.onReuse} onImage={p.onImage} /></Show>
     <Show when={t.head && (t.blocks.length > 0 || t.plan || live())}><div class="who row"><b>{agent()}</b><small class="clip">{t.who.split(' · ').slice(1).join(' · ')}{t.model ? ` · ${modelName(t.model)}` : ''}</small></div></Show>
     <Show when={t.plan}><Steps p={t.plan!} live={live()} /></Show>
-    <For each={t.blocks}>{(b, i) => b.k === 'text' ? <Md text={b.text} images={b.images} onImage={p.onImage} /> : b.k === 'tools' ? <Tools tools={b.tools} live={live()} last={i() === t.blocks.length - 1} onImage={p.onImage} /> : b.k === 'ask' ? <Ask a={b} machine={p.machine} live={live()} online={p.online} agent={agent()} />
+    <For each={t.blocks}>{(b, i) => b.k === 'text' ? <Md text={b.text} images={b.images} onImage={p.onImage} /> : b.k === 'tools' ? <Tools tools={b.tools} live={live()} last={i() === t.blocks.length - 1} onImage={p.onImage} /> : b.k === 'ask' ? <Ask thread={p.thread} a={b} machine={p.machine} live={live()} online={p.online} agent={agent()} />
       : <div class={'notice ' + b.b.level} role={b.b.level === 'error' && t.last ? 'alert' : undefined}><Icon n={b.b.level === 'info' ? 'fold' : 'hand'} /><div><div>{b.b.message}</div><Show when={b.b.resetsAt}><div class="mut">Resets {new Date(b.b.resetsAt!).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}</div></Show><Show when={b.b.recovery}><div class="mut">{b.b.recovery}</div></Show><Show when={b.b.code === 'limit' && t.last}><button class="line" style={{ 'margin-top': '8px' }} onClick={p.onMove}><Icon n="swap" />Switch login</button></Show></div></div>}</For>
     <Show when={live() && !t.blocks.some((b) => b.k === 'ask' && !b.decision)}><div class="working" aria-hidden="true"><span class="dot on pulse" />{t.blocks.length ? 'Working' : 'Starting'}</div></Show>
     <Show when={t.end && t.end.status !== 'completed'}><div class={'notice ' + (end().status === 'cancelled' ? '' : 'error')}><Icon n={end().status === 'cancelled' ? 'stop' : 'hand'} /><div class="grow">{end().status === 'cancelled' ? 'Stopped.' : end().status === 'interrupted' ? 'Interrupted.' : 'The turn failed.'} {end().error}</div><Show when={t.last && t.user?.text}><button class="line" onClick={() => p.onReuse(t.user!.text)}><Icon n="retry" />Edit and retry</button></Show></div></Show>
@@ -151,6 +164,19 @@ export function Transcript(p: { t: ThreadSummary; online: boolean; onMove: () =>
     else if (stick) { if (max() > MOST) setFrom(all().at(-STEP)!.seq); bottom() } // a page left open does not grow for ever
     scan(); near()
   }))
+  createEffect(on([all, pending, sought], () => {
+    if (sought() !== t.id || !log(t.id).ready) return
+    const e = box.querySelector<HTMLElement>('.approve')
+    if (e) { seek(null); e.scrollIntoView({ block: e.clientHeight > box.clientHeight ? 'start' : 'center' }); (e.querySelector<HTMLElement>('.question input') ?? e).focus({ preventScroll: true }) }
+    else if (!pending()) seek(null) // answered meanwhile
+  }))
+  offer(1, () => {
+    const x = all().findLast((x) => !x.boundary), done = x?.end, copy = all().findLast((x) => x.end && answerText(x)), list: Action[] = []
+    if (done && done.status !== 'completed' && x.user?.text && !t.run) list.push({ id: 'retry', label: 'Edit and retry', hint: x.user.text.slice(0, 80), icon: 'retry', run: () => p.onReuse(x.user!.text) })
+    if (copy) list.push({ id: 'copy', label: 'Copy the last answer', icon: 'copy', run: () => void navigator.clipboard.writeText(answerText(copy)).then(() => tell('Copied.'), () => tell('This browser did not allow copying.')) })
+    if (away()) list.push({ id: 'latest', label: 'Jump to latest', icon: 'down', run: latest })
+    return list
+  })
   // After the page has been painted, so that each step is short.
   let soon = 0
   const near = () => { if (!soon && older() && box.scrollTop < 1.5 * box.clientHeight) soon = requestAnimationFrame(() => { soon = window.setTimeout(() => { soon = 0; if (box.isConnected && box.scrollTop < 1.5 * box.clientHeight) grow() }) }) }
@@ -167,6 +193,7 @@ export function Transcript(p: { t: ThreadSummary; online: boolean; onMove: () =>
     document.addEventListener('visibilitychange', seen); document.addEventListener('selectionchange', select)
     onCleanup(() => { o.disconnect(); document.removeEventListener('visibilitychange', seen); document.removeEventListener('selectionchange', select) })
   })
+  const latest = () => { stick = true; bottom(); setAway(false) }
   const jump = (dir: 1 | -1) => {
     const top = box.getBoundingClientRect().top, us = [...box.querySelectorAll<HTMLElement>('.user')], at = us.map((u) => u.getBoundingClientRect().top - top)
     const i = dir < 0 ? at.findLastIndex((y) => y < -4) : at.findIndex((y) => y > 30)
@@ -177,12 +204,12 @@ export function Transcript(p: { t: ThreadSummary; online: boolean; onMove: () =>
       <Show when={older()}><button class="line" style={{ width: '100%' }} onClick={() => { stick = false; grow() }}>Show earlier turns</button></Show>
       <Show when={!all().length}><Show when={log(t.id).ready} fallback={<div class="skeleton" role="status"><span class="sr">Loading conversation</span><i /><i /><i /></div>}><p class="mut">No activity yet.</p></Show></Show>
       <For each={rows.list}>{(x) => <div><Show when={x.day}><div class="day"><span>{x.day}</span></div></Show><Show when={x.fresh}><div class="day new"><span>New since your last visit</span></div></Show>
-        {x.boundary ? <Boundary b={x.boundary} /> : <TurnView t={x} online={p.online} machine={t.label.machine} onReuse={p.onReuse} onMove={p.onMove} onDiff={p.onDiff} onImage={setImg} />}</div>}</For>
+        {x.boundary ? <Boundary b={x.boundary} /> : <TurnView thread={t.id} t={x} online={p.online} machine={t.label.machine} onReuse={p.onReuse} onMove={p.onMove} onDiff={p.onDiff} onImage={setImg} />}</div>}</For>
     </div></div>
     <Show when={quote()}><button class="quote line" style={{ left: quote()!.x + 'px', top: quote()!.y + 'px' }} onMouseDown={(e) => { e.preventDefault(); p.onQuote(quote()!.text.split('\n').map((l) => '> ' + l).join('\n') + '\n\n'); getSelection()?.removeAllRanges() }}><Icon n="quote" />Quote</button></Show>
     <div style={{ position: 'relative' }}><div class="float"><Switch>
-      <Match when={pending() && askOff()}><button class="need" onClick={() => box.querySelector('.approve')?.scrollIntoView({ block: 'center' })}><Icon n="hand" />{t.label.adapter === 'claude' ? 'Claude' : 'Codex'} needs your answer</button></Match>
-      <Match when={away()}><button class="icon" aria-label="Previous message" onClick={() => jump(-1)}><Icon n="up" /></button><button class="icon" aria-label="Next message" onClick={() => jump(1)}><Icon n="chevd" /></button><button onClick={() => { stick = true; bottom(); setAway(false) }}><Icon n="down" />Jump to latest</button></Match></Switch></div></div>
+      <Match when={pending() && askOff()}><button class="need" title={`Show it (${KEY.waiting})`} onClick={() => seek(t.id)}><Icon n="hand" />{t.label.adapter === 'claude' ? 'Claude' : 'Codex'} needs your answer</button></Match>
+      <Match when={away()}><button class="icon" aria-label="Previous message" onClick={() => jump(-1)}><Icon n="up" /></button><button class="icon" aria-label="Next message" onClick={() => jump(1)}><Icon n="chevd" /></button><button onClick={latest}><Icon n="down" />Jump to latest</button></Match></Switch></div></div>
     <Show when={img()}><Sheet title={img()!.name} onClose={() => setImg(null)} wide><img class="full" src={`/api/attachments/${img()!.id}`} alt={img()!.name} /></Sheet></Show></>
 }
 function Boundary(p: { b: NonNullable<Turn['boundary']> }) {
