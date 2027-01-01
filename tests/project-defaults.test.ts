@@ -94,6 +94,15 @@ test('new project from the sidebar, and its removal', async () => {
   await p.goto(w.origin + '/p/' + randomUUID()); await p.getByText('This project is not available').waitFor(); await p.context().close()
 }, 40_000)
 
+test('a session is archived and brought back from the sidebar', async () => {
+  const start = async (text: string) => w.admin.start({ machineId: S().id, checkoutId: await folder(S().id, '/orbit'), profileId: 'work' }, text), id = await start('!say put away'); await w.admin.idle(id)
+  const p = await open('/new'), side = p.locator('aside'), row = side.locator('.entry').filter({ hasText: 'put away' }), box = row.getByRole('button'), seen = () => box.evaluate((e) => getComputedStyle(e).opacity), gone = async () => (await w.admin.thread(id)).archived
+  await row.waitFor(); await p.mouse.move(900, 400); expect(await seen()).toBe('0'); await row.hover(); expect(await seen()).toBe('1'); expect(await row.locator('.meta').evaluate((e) => getComputedStyle(e).visibility)).toBe('hidden'); await shot(p, '89-archive')
+  await box.click(); await p.getByText('Archived. “Show archived”').waitFor(); await row.waitFor({ state: 'detached' }); expect(await gone()).toBe(true); expect(p.url()).toMatch(/\/new$/)
+  await side.getByRole('button', { name: 'Show archived' }).click(); await row.hover(); await row.getByRole('button', { name: /^Unarchive/ }).click(); await until('back', async () => !(await gone())); await p.getByText('Back in the list.').waitFor()
+  // One that works has no such button.
+  await w.admin.say(id, '!sleep 20000'); await row.getByText('Running').waitFor(); expect(await box.count()).toBe(0); await w.admin.ok('POST', `/api/threads/${id}/stop`, {}); await w.admin.idle(id); await p.context().close()
+}, 40_000)
 test('it fits a phone', async () => {
   const p = await open('/', true); await p.getByRole('button', { name: 'Open sessions' }).tap(); const start = p.getByRole('link', { name: 'Start a session in Homepage' }); await start.waitFor(); await sleep(250); await shot(p, '86-sidebar-phone')
   const more = (await p.getByRole('button', { name: 'Settings of Homepage' }).boundingBox())!; expect(more.width).toBeGreaterThanOrEqual(40); expect(more.height).toBeGreaterThanOrEqual(40); await start.tap(); await p.getByRole('heading', { name: 'Homepage' }).waitFor(); await start.waitFor({ state: 'hidden' }); await shot(p, '87-project-phone'); expect(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true); expect(await p.evaluate(() => document.activeElement?.tagName)).not.toBe('TEXTAREA')
