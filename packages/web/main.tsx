@@ -1,7 +1,6 @@
 import { A, Route, Router, useLocation, useNavigate, useParams, type RouteSectionProps } from '@solidjs/router'
 import * as dialog from '@zag-js/dialog'
 import * as listbox from '@zag-js/listbox'
-import * as tree from '@zag-js/tree-view'
 import { normalizeProps, useMachine } from '@zag-js/solid'
 import { batch, createComputed, createEffect, createMemo, createSignal, createUniqueId, ErrorBoundary, For, lazy, Match, on, onCleanup, onMount, Show, Suspense, Switch, untrack, type JSX } from 'solid-js'
 import { render } from 'solid-js/web'
@@ -307,12 +306,18 @@ function Projects(p: { list: Checkout[]; value: string; used: (c: Checkout) => n
   const service = useMachine(listbox.machine as listbox.Machine<Choice>, () => ({ id, collection: items(), value: p.value ? [p.value] : [], onSelect: (e: { value: string }) => p.onPick(e.value) })), box = createMemo(() => listbox.connect(service, normalizeProps))
   const create = async () => {
     setBusy(true); setErr('')
-    try { const r = await api<{ checkoutId: string }>('POST', `/api/machines/${p.machine.id}/projects`, { name: name()!.trim(), in: into() }); if (!p.adding) await api('POST', '/api/projects', { machineId: p.machine.id, checkoutId: r.checkoutId }); await refresh(); batch(() => { setQ(''); setName(null) }); p.onPick(r.checkoutId) } catch (e: any) { setErr(e.message) } finally { setBusy(false) }
+    try { const r = await api<{ checkoutId: string }>('POST', `/api/machines/${p.machine.id}/projects`, { name: name()!.trim(), in: into() }); local.set('place:' + p.machine.id, '/' + into()); if (!p.adding) await api('POST', '/api/projects', { machineId: p.machine.id, checkoutId: r.checkoutId }); await refresh(); batch(() => { setQ(''); setName(null) }); p.onPick(r.checkoutId) } catch (e: any) { setErr(e.message) } finally { setBusy(false) }
   }
   // The chosen project stays in sight, also when others move ahead of it.
   let rows: HTMLDivElement | undefined
   createEffect(on(createMemo(() => name() === null && !q() ? p.value + found().map((c) => c.id) : ''), (k) => { if (k) queueMicrotask(() => rows?.querySelector('[aria-selected=true]')?.scrollIntoView({ block: 'nearest' })) }))
-  const stop = () => { setName(null); setErr('') }, start = () => { setInto(''); setName(found().length ? '' : q().trim()) }, can = () => !!folder() && p.machine.online
+  /** Where the last project was made here, or else where most of them are. */
+  const usual = () => {
+    const last = local.get('place:' + p.machine.id); if (last) return last.slice(1) // with a slash before it, as the projects folder itself is empty
+    const n = new Map<string, number>(); for (const c of p.list) { const r = rel(c); if (!c.worktree && !r.startsWith('/')) { const at = r.split('/').slice(0, -1).join('/'); if (!/(^|\/)\./.test(at)) n.set(at, (n.get(at) ?? 0) + 1) } }
+    return [...n].sort((a, b) => b[1] - a[1])[0]?.[0] ?? ''
+  }
+  const stop = () => { setName(null); setErr('') }, start = () => { setInto(usual()); setName(found().length ? '' : q().trim()) }, can = () => !!folder() && p.machine.online
   return <div {...box().getRootProps()} class="projects"><Show when={name() === null} fallback={
     <form onSubmit={(e) => { e.preventDefault(); if (name()!.trim() && !busy()) void create() }} onKeyDown={(e) => { if (e.key === 'Escape') stop() }}>
       <div class="bar"><button type="button" class="icon" aria-label="Back to projects" onClick={stop}><Icon n="back" /></button><b>New project</b></div>
@@ -328,42 +333,47 @@ function Projects(p: { list: Checkout[]; value: string; used: (c: Checkout) => n
         <span class="push facts-line"><Show when={c.worktree}><small class="tag">worktree</small></Show><Show when={c.branch}><small class="on-branch"><Icon n="branch" /><span class="clip">{c.branch}</span></small></Show><small class="when">{p.used(c) ? ago(p.used(c)).replace(' ago', '').replace('just now', 'now') : ''}</small></span><span class="picked"><Show when={c.id === p.value}><Icon n="check" /></Show></span></div>}</For></div>
       <Show when={!found().length}><p class="mut nothing" role="status">No project matches.</p></Show></Show></Show></div>
 }
-type Dir = { value: string; name: string; /** Already a project. */ disabled?: boolean; childrenCount?: number; children?: Dir[] }
-/** Folders on the machine, read as they are opened. `value` is the path below `root`; Zag needs a name for the root itself, hence the dot. */
+/** Where a new project goes. One folder is shown at a time, and the one that is open is the choice. Typing finds a folder in it, or makes one. `value` is the path below `root`. */
 function Folders(p: { machine: string; root: string; value: string; onChange: (path: string) => void }) {
-  const id = createUniqueId(), [err, setErr] = createSignal(''), [name, setName] = createSignal<string | null>(null), [busy, setBusy] = createSignal(false), top = (children?: Dir[]): Dir => ({ value: '', name: '', children: [{ value: '.', name: tilde(p.root) === '~' ? 'Home' : tilde(p.root), childrenCount: 1, children }] })
-  const collect = (rootNode: Dir) => tree.collection<Dir>({ rootNode, nodeToValue: (n) => n.value, nodeToString: (n) => n.name }), [dirs, setDirs] = createSignal(collect(top()), { equals: false })
-  const load = async (path: string) => (await api<{ folders: Folder[] }>('GET', `/api/machines/${p.machine}/folders?path=${encodeURIComponent(path === '.' ? '' : path)}`)).folders.map((f): Dir => ({ value: path === '.' ? f.name : path + '/' + f.name, name: f.name, disabled: f.repo, childrenCount: f.repo ? undefined : 1 }))
-  const service = useMachine(tree.machine as tree.Machine<Dir>, () => ({
-    id, collection: dirs(), selectedValue: [p.value || '.'], onSelectionChange: (e: { selectedValue: string[] }) => { const v = e.selectedValue[0]; if (v) { if (v !== (p.value || '.')) setName(null); p.onChange(v === '.' ? '' : v) } },
-    loadChildren: (e: { node: Dir }) => { setErr(''); return load(e.node.value) }, onLoadChildrenComplete: (e: { collection: ReturnType<typeof collect> }) => setDirs(e.collection), onLoadChildrenError: (e: { nodes: { error: Error }[] }) => setErr(e.nodes[0]!.error.message),
-  })), view = createMemo(() => tree.connect(service, normalizeProps))
-  onMount(() => view().expand(['.']))
-  const create = async () => {
-    const at = p.value || '.', n = name()!.trim(); if (!n || busy()) return
+  const id = createUniqueId(), NEW = '/', [open, setOpen] = createSignal(false), [q, setQ] = createSignal(''), [err, setErr] = createSignal(''), [busy, setBusy] = createSignal(false), [seen, setSeen] = createSignal<Record<string, Folder[]>>({})
+  const top = () => tilde(p.root), parts = () => p.value.split('/').filter(Boolean), inside = (name: string) => (p.value ? p.value + '/' : '') + name
+  // What was seen before is shown at once, and read again.
+  const load = (path: string) => api<{ folders: Folder[] }>('GET', `/api/machines/${p.machine}/folders?path=${encodeURIComponent(path)}`).then((r) => { setSeen((l) => ({ ...l, [path]: r.folders })) })
+  let first = true
+  createEffect(on(() => p.value, (path) => { const start = first; first = false; setErr(''); load(path).catch((e) => { if (start && path) p.onChange('') /* the usual place is gone */; else if (path === p.value) setErr(e.message) }) }))
+  const here = () => seen()[p.value], projects = () => here()?.filter((f) => f.repo).length ?? 0, typed = () => q().trim()
+  const rows = createMemo((): Choice[] => { const w = typed(), l = here() ?? []; return [...l.filter((f) => !f.repo && f.name.toLowerCase().includes(w.toLowerCase())).map((f) => ({ value: inside(f.name), label: f.name })), ...(w && here() && !l.some((f) => f.name === w) ? [{ value: NEW, label: w }] : [])] })
+  // Marked only while typing or by the arrow keys, so that Enter never goes somewhere unasked.
+  const [mark, setMark] = createSignal<string | null>(null)
+  createEffect(on(rows, (l) => setMark(typed() ? l[0]?.value ?? null : null)))
+  let find: HTMLInputElement | undefined, button: HTMLButtonElement | undefined, moved = false
+  const write = () => { if (matchMedia('(pointer:fine)').matches) find?.focus() }
+  const to = (path: string) => { moved = true; batch(() => { setQ(''); setErr(''); setMark(null); p.onChange(path) }); write() }
+  const make = async () => {
+    const name = typed(), path = inside(name), at = p.value; if (busy()) return
     setBusy(true); setErr('')
-    try {
-      await api('POST', `/api/machines/${p.machine}/folders`, { name: n, in: p.value })
-      const fresh = await load(at), node = dirs().findNode(at)!, had = new Map(node.children?.map((c) => [c.value, c])), made = at === '.' ? n : at + '/' + n
-      batch(() => { setDirs(dirs().replace(dirs().getIndexPath(at)!, { ...node, children: fresh.map((c) => had.get(c.value) ?? c) })); setName(null); p.onChange(made) }) // folders opened earlier stay open
-      view().expand([at]); requestAnimationFrame(() => view().focus(made))
-    } catch (e: any) { setErr(e.message) } finally { setBusy(false) }
+    try { await api('POST', `/api/machines/${p.machine}/folders`, { name, in: at }); setSeen((l) => ({ ...l, [path]: [] })); void load(at).catch(() => {}); to(path) } catch (e: any) { setErr(e.message) } finally { setBusy(false) }
   }
-  // Rows are kept by path, so opening one does not redraw the others or lose the focus.
-  const Row = (r: { value: string }) => {
-    const node = createMemo(() => dirs().findNode(r.value)!), at = () => ({ node: node(), indexPath: dirs().getIndexPath(r.value)! }), state = () => view().getNodeState(at())
-    return <Show when={!node().disabled} fallback={<div {...view().getItemProps(at())} class="dir"><Icon n="folder" /><span class="clip">{node().name}</span><small class="push">project</small></div>}>
-      <div {...view().getBranchProps(at())}><div {...view().getBranchControlProps(at())} class="dir"><span {...view().getBranchIndicatorProps(at())} class="turn-icon"><Icon n="chev" /></span><Icon n={r.value === '.' ? 'home' : 'folder'} /><span class="clip" title={node().name}>{node().name}</span><Show when={state().selected}><span class="push"><Icon n="check" /></span></Show></div>
-        <Show when={state().selected && name() !== null}><Naming depth={state().depth + 1} /></Show>
-        <div {...view().getBranchContentProps(at())}><For each={node().children?.map((c) => c.value)} fallback={<Show when={node().children && !(state().selected && name() !== null)}><small class="dir" style={{ '--depth': state().depth + 1 }}>No folders inside.</small></Show>}>{(v) => <Row value={v} />}</For></div></div></Show>
+  const service = useMachine(listbox.machine as listbox.Machine<Choice>, () => ({ id, collection: listbox.collection({ items: rows() }), value: [], highlightedValue: mark(), onHighlightChange: (e: { highlightedValue: string | null }) => setMark(e.highlightedValue), onSelect: (e: { value: string }) => e.value === NEW ? void make() : to(e.value) })), box = createMemo(() => listbox.connect(service, normalizeProps))
+  const close = () => { batch(() => { setOpen(false); setQ(''); setErr('') }); button?.focus() }
+  // Part of the project's form, so Enter and Escape must not reach it. Enter with nothing marked means: here.
+  const key = (e: KeyboardEvent) => {
+    if (e.key === 'Escape') { e.stopPropagation(); close() }
+    if (e.target !== find) return
+    if (e.key === 'Enter') { e.preventDefault(); if (!moved && !typed() && !rows().some((r) => r.value === mark())) close() }
+    if (e.key === 'Backspace' && !q() && p.value && !e.repeat) { e.preventDefault(); to(parts().slice(0, -1).join('/')) }
   }
-  const stop = () => { setName(null); setErr('') }
-  // Part of the project's form, so Enter and Escape must not reach it.
-  const Naming = (n: { depth: number }) => { let box!: HTMLInputElement; onMount(() => { box.focus(); box.scrollIntoView({ block: 'nearest' }) })
-    return <div class="dir naming" style={{ '--depth': n.depth }} onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); stop() } if (e.key === 'Enter' && e.target === box) { e.preventDefault(); void create() } }}><Icon n="folder" /><input ref={box} type="text" aria-label="Folder name" placeholder="Folder name" maxLength={100} value={name() ?? ''} onInput={(e) => setName(e.target.value)} />
-      <button type="button" class="icon" aria-label="Add folder" title="Add folder" disabled={!name()?.trim() || busy()} onClick={() => void create()}><Icon n="check" /></button><button type="button" class="icon" aria-label="Cancel new folder" title="Cancel" onClick={stop}><Icon n="x" /></button></div> }
-  return <div {...view().getRootProps()} class="folders"><div class="row"><div {...view().getLabelProps()} class="legend">Location</div><button type="button" class="quiet push" onClick={() => { setErr(''); setName(name() ?? ''); view().expand([p.value || '.']) }}><Icon n="plus" />New folder</button></div>
-    <div {...view().getTreeProps()} class="dirs"><Row value="." /></div><Err m={err()} /></div>
+  // Zag would focus the list on a press. That can scroll it away from under the finger, and the box is where the keys work.
+  const still = (el: HTMLElement) => {
+    el.addEventListener('mousedown', (e) => { if ((e.target as Element).closest('[role=option]')) { e.preventDefault(); e.stopPropagation() } }, true)
+    el.addEventListener('keydown', () => { moved = false }, true) // whether this key goes into a folder is known once the list has handled it
+  }
+  return <div class="named"><span class="legend">Location</span><Show when={open()} fallback={<button ref={button} type="button" class="spot" aria-label={`Location: ${[top(), ...parts()].join('/')}. Change`} onClick={() => { setOpen(true); write() }}><Icon n="folder" /><span class="path"><bdi>{[top(), ...parts()].join('/')}</bdi></span><span class="push mut">Change</span></button>}>
+    <div {...box().getRootProps()} ref={still} class="browse" role="group" aria-label="Location" onKeyDown={key}>
+      <div class="crumbs"><Icon n="folder" /><button type="button" aria-current={p.value ? undefined : 'location'} onClick={() => to('')}>{top()}</button><For each={parts()}>{(x, i) => <><i aria-hidden="true">/</i><button type="button" aria-current={i() === parts().length - 1 ? 'location' : undefined} onClick={() => to(parts().slice(0, i() + 1).join('/'))}>{x}</button></>}</For><button type="button" class="line push" onClick={close}>Use this folder</button></div>
+      <label class="search"><Icon n="search" /><input ref={find} {...box().getInputProps()} type="text" aria-label="Find or create a folder" placeholder="Find or create a folder" autocomplete="off" maxLength={100} value={q()} onInput={(e) => { setErr(''); setQ(e.target.value) }} /></label>
+      <div {...box().getContentProps()} aria-label="Folders" class="options-list">{/* By path, so that reading the folder again does not replace a row under the pointer. */}<For each={rows().map((r) => r.value)}>{(value) => { const r = { value, get label() { return value === NEW ? typed() : value.split('/').at(-1)! } }; return <div {...box().getItemProps({ item: r })}><Icon n={r.value === NEW ? 'plus' : 'folder'} /><Show when={r.value === NEW} fallback={<><span class="clip">{r.label}</span><span class="push turn-icon"><Icon n="chev" /></span></>}><span class="clip">{busy() ? 'Creating' : 'New folder'} <b>{r.label}</b></span></Show></div> }}</For></div>
+      <Show when={!typed() && here()}><small class="mut note">{[rows().length ? '' : 'No folders inside.', projects() ? `${projects()} ${projects() === 1 ? 'project is' : 'projects are'} in this folder.` : ''].filter(Boolean).join(' ')}</small></Show><Err m={err()} /></div></Show></div>
 }
 
 function ThreadMenu(p: { t: ThreadSummary; onClose: () => void; onMove: () => void; onDeleted: () => void }) {
