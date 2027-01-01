@@ -11,6 +11,7 @@ import * as git from './git.ts'
 import { uncommitted } from './subs.ts'
 import { serveTools } from './tools.ts'
 import * as worktrees from './worktrees.ts'
+import { closeFiles, filesOf, keepFiles, openFiles } from './files.ts'
 import { ImageRefs, readImage, sniff } from './images.ts'
 import { adapterFor } from './adapters/index.ts'
 import type { Answer, Approval, Running } from './adapters/types.ts'
@@ -29,8 +30,8 @@ class Turn {
   private resting = false
   /** It was stopped then, so nothing was cut short but those. */
   private rested = false
-  private runId: string; private path: string; private hub: Hub
-  constructor(private store: Store, private row: RunRow, private at: TurnRow, private spec: Spec) { this.runId = row.id; this.path = at.path; this.permission = spec.run.permission ?? null; this.hub = spec.hub }
+  private runId: string; private path: string; private files: string; private hub: Hub
+  constructor(private store: Store, private row: RunRow, private at: TurnRow, private spec: Spec) { this.runId = row.id; this.files = filesOf(row.thread); this.path = at.path; this.permission = spec.run.permission ?? null; this.hub = spec.hub }
 
   // ---------- the daemon ----------
   private daemons = new Set<Socket>(); private alone?: NodeJS.Timeout; private asked = new Map<string, (a: { ok: boolean; text: string } | null) => void>()
@@ -58,7 +59,8 @@ class Turn {
     'run.say': async (p) => {
       if (this.said.has(p.actionId)) return { ok: true }
       const rested = this.resting; this.said.set(p.actionId, p.text); this.resting = false // before, because it may rest again at once
-      if (this.cancelled || !await this.running?.say?.(p)) { this.said.delete(p.actionId); this.resting ||= rested; throw new Error('The agent cannot take a message now.') }
+      // The note about files is for the agent only. The conversation shows them by themselves.
+      if (this.cancelled || !await this.running?.say?.(p.files?.length ? { ...p, text: (p.text + keepFiles(this.files, p.files)).trim() } : p)) { this.said.delete(p.actionId); this.resting ||= rested; throw new Error('The agent cannot take a message now.') }
       return { ok: true }
     },
     'run.permission': async (p) => {
@@ -124,7 +126,8 @@ class Turn {
     const scratch = join(DATA_DIR, 'scratch', this.runId); let served: Awaited<ReturnType<typeof serveTools>> = null
     let out: Awaited<Running['done']>
     try {
-      mkdirSync(scratch, { recursive: true, mode: 0o700 })
+      mkdirSync(scratch, { recursive: true, mode: 0o700 }); openFiles(this.files)
+      const prompt = p.files?.length ? (p.prompt + keepFiles(this.files, p.files)).trim() : p.prompt
       if (worktree) await this.makeReady(p.checkoutId)
       if (this.cancelled) throw new Error('')
       const ask = (q: Approval): Promise<Answer> => {
@@ -145,7 +148,7 @@ class Turn {
         background: this.hub.background ? (tasks) => { text.flush(true); this.resting = !!tasks; this.emit({ type: 'background', tasks: tasks && tasks.slice(0, 20).map((t) => clean(t).slice(0, 300)) }) } : undefined,
         read: (actionId) => { const t = this.said.get(actionId); if (t == null) return; this.said.set(actionId, null); text.flush(true); this.emit({ type: 'said', actionId, text: t }) },
         tools: served?.tools, nested: this.spec.hub.subs,
-        runId: this.runId, prompt: p.prompt, mode: p.mode, effort: p.effort, images: p.images, scratch, cwd: this.path, home, model: p.model, nativeId: p.nativeId, profile, env: { ...profileEnv(profile, this.runId), ...OWNED }, permission: () => this.permission,
+        runId: this.runId, prompt, mode: p.mode, effort: p.effort, images: p.images, scratch, files: this.files, cwd: this.path, home, model: p.model, nativeId: p.nativeId, profile, env: { ...profileEnv(profile, this.runId), ...OWNED }, permission: () => this.permission,
         emit: (b) => { text.flush(true); this.emit(b) }, text: (i, d) => text.push(i, d),
         image: (item, i) => { text.flush(true); show(item, 'path' in i ? readImage(this.path, i.path) : sniff(i.data)) },
         ask,
@@ -155,7 +158,7 @@ class Turn {
     } catch (e: any) { out = { status: 'failed', error: clean(e.message ?? 'Unknown error').slice(0, 2000) } }
     for (const f of [...this.asks.values()]) f('cancelled')
     text.flush(true)
-    rmSync(scratch, { recursive: true, force: true }); served?.close()
+    rmSync(scratch, { recursive: true, force: true }); closeFiles(this.files); served?.close()
     // The turn is over only when nothing it started is still running.
     const q = await quiesce(this.runId, out.status === 'completed' ? 4000 : 2500)
     if (q.remaining) this.emit({ type: 'notice', level: 'error', code: 'not_quiet', message: `${q.remaining} process(es) from this turn could not be stopped. The files may still change.` })

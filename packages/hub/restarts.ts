@@ -27,7 +27,7 @@ export class Restarts {
         if (r.late || r.current !== r.segment_id) return await this.leave(r)
         if (!this.s.links.online(r.machine_id)) return
         const said = (await this.db.one(`select body from events where run_id=$1 and body->>'type'='user_message' order by seq limit 1`, [r.id]))?.body, began = !!(await this.db.one(`select 1 from events where run_id=$1 and body->>'type'='run_started' limit 1`, [r.id]))
-        if (!began && said?.attachments?.length) return await this.leave(r) // the agent has not seen the images, and they cannot go along
+        if (!began && said?.attachments?.length) return await this.leave(r) // the agent has not seen the attachments, and they cannot go along
         try { await this.s.message({ id: r.owner }, r.thread_id, { text: words(r.background, began ? null : said?.text ?? ''), actionId: ID + r.id, model: r.model, mode: (said?.mode ?? 'default') as Mode, effort: said?.effort, attachments: [], from: 'restart' }) } catch (e: any) {
           if (!e.status) throw e
           if (e.status !== 409) await this.leave(r) // 409: the machine, its login or the folder is not free yet

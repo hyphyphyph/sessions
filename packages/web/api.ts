@@ -15,9 +15,9 @@ export async function api<T = any>(method: string, path: string, body?: unknown)
 }
 export async function upload(f: File): Promise<Attachment> {
   let r: Response
-  try { r = await fetch('/api/attachments?name=' + encodeURIComponent(f.name || 'image'), { method: 'POST', headers: { 'content-type': f.type, 'x-csrf-token': csrf }, body: f }) } catch { throw new ApiError(0, 'The hub cannot be reached. The image was not attached.') }
+  try { r = await fetch('/api/attachments?name=' + encodeURIComponent(f.name), { method: 'POST', headers: { 'content-type': f.type || 'application/octet-stream', 'x-csrf-token': csrf }, body: f }) } catch { throw new ApiError(0, 'The hub cannot be reached. The file was not attached.') }
   const j = await r.json().catch(() => ({}))
-  if (!r.ok) throw new ApiError(r.status, j.error ?? 'The image could not be attached.')
+  if (!r.ok) throw new ApiError(r.status, j.error ?? 'The file could not be attached.')
   return j
 }
 const PREFIX = 'sessions:'

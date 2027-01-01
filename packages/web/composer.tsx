@@ -4,9 +4,10 @@ import * as popover from '@zag-js/popover'
 import { normalizeProps, useMachine } from '@zag-js/solid'
 import { createEffect, createMemo, createSignal, createUniqueId, For, on, onCleanup, Show, type JSX } from 'solid-js'
 import { Portal } from 'solid-js/web'
-import { effortsOf, IMAGE_TYPES, LIMITS, type Attachment, type Mode, type Pending, type Permission, type Profile, type ThreadSummary } from '../protocol/index.ts'
+import { effortsOf, isImage, LIMITS, type Attachment, type Mode, type Pending, type Permission, type Profile, type ThreadSummary } from '../protocol/index.ts'
 import { actionId, api, local, upload } from './api.ts'
 import { mod } from './palette.tsx'
+import { FileLabel, named } from './shot.tsx'
 import { cap, Err, Icon, modelChoices, Radios, type IconName } from './ui.tsx'
 import { Swatch } from './usage.tsx'
 
@@ -101,7 +102,7 @@ export function Composer(p: {
   })
   const commands = (): Option[] => [
     { id: 'plan', label: plan() ? 'Leave plan mode' : 'Plan first', hint: 'Propose before changing anything', icon: 'list', run: () => set({ mode: plan() ? 'default' : 'plan' }) },
-    { id: 'image', label: 'Attach image', icon: 'image', run: () => drops().openFilePicker() },
+    { id: 'attach', label: 'Attach files', hint: 'Images, documents, anything', icon: 'clip', run: () => drops().openFilePicker() },
     ...(p.files ? [{ id: 'file', label: 'Mention a file', hint: '@', icon: 'file' as const }] : []),
     ...(p.compact ? [{ id: 'compact', label: 'Compact context', hint: 'Sends /compact to Claude', icon: 'fold' as const }] : []), ...(p.commands ?? []),
   ]
@@ -118,21 +119,20 @@ export function Composer(p: {
     put(rest, 0); x.run?.()
   }
 
-  // ---- images
+  // ---- attachments
   const attach = async (list: File[]) => {
-    const imgs = list.filter((f) => f.type.startsWith('image/')); if (!imgs.length) return
     setErr('')
-    for (const f of imgs) {
-      if (files().length >= LIMITS.images) { setErr(`Up to ${LIMITS.images} images per message.`); break }
-      if (!(IMAGE_TYPES as readonly string[]).includes(f.type)) { setErr('Attach a PNG, JPEG, WebP or GIF image.'); continue }
-      if (f.size > LIMITS.imageBytes) { setErr(`${f.name} is larger than 4 MB.`); continue }
+    for (const f of list) {
+      if (files().length >= LIMITS.images) { setErr(`Up to ${LIMITS.images} files per message.`); break }
+      if (f.size > LIMITS.attachBytes) { setErr(`${f.name} is larger than 10 MB.`); continue }
+      if (!await f.slice(0, 1).arrayBuffer().then(() => true, () => false)) { setErr(`${f.name} cannot be read. Folders cannot be attached.`); continue }
       setUp((n) => n + 1)
       try { const a = await upload(f); set({ files: [...files(), a] }) } catch (e: any) { setErr(e.message) } finally { setUp((n) => n - 1) }
     }
   }
   const drop = (a: Attachment) => { set({ files: files().filter((f) => f.id !== a.id) }); api('DELETE', `/api/attachments/${a.id}`).catch(() => {}) }
   // The machine collects picked, pasted and dropped files. They are checked and uploaded here at once, so it never keeps any.
-  const dropId = createUniqueId(), dropService = useMachine(fileUpload.machine, () => ({ id: dropId, accept: [...IMAGE_TYPES], maxFiles: Number.MAX_SAFE_INTEGER, preventDocumentDrop: false /* it would block dragged text everywhere */, onFileChange: (e: { acceptedFiles: File[]; rejectedFiles: { file: File }[] }) => { const l = [...e.acceptedFiles, ...e.rejectedFiles.map((x) => x.file)]; if (l.length) { drops().clearFiles(); drops().clearRejectedFiles(); void attach(l) } } }))
+  const dropId = createUniqueId(), dropService = useMachine(fileUpload.machine, () => ({ id: dropId, maxFiles: Number.MAX_SAFE_INTEGER, preventDocumentDrop: false /* it would block dragged text everywhere */, onFileChange: (e: { acceptedFiles: File[]; rejectedFiles: { file: File }[] }) => { const l = [...e.acceptedFiles, ...e.rejectedFiles.map((x) => x.file)]; if (l.length) { drops().clearFiles(); drops().clearRejectedFiles(); void attach(l) } } }))
   const drops = createMemo(() => fileUpload.connect(dropService, normalizeProps))
   // Only files are its business: dragged text still lands in the text box.
   const zone = createMemo(() => { const { role, 'aria-label': _, onDragOver, onDrop, ...rest } = drops().getDropzoneProps({ disableClick: true }) as Record<string, any>; return { ...rest, onDragOver: (e: DragEvent) => { if (hasFiles(e)) onDragOver(e) }, onDrop: (e: DragEvent) => { if (hasFiles(e)) onDrop(e) } } })
@@ -171,21 +171,21 @@ export function Composer(p: {
     <Show when={pop().open}><Portal><div {...pop().getPositionerProps()}><div {...pop().getContentProps()} class="pop suggest" role="listbox" aria-label={list()?.kind === '@' ? 'Files' : 'Commands'} onMouseDown={(e) => e.preventDefault()}>
       <For each={options()}>{(x, i) => <div id={menuId + i()} role="option" aria-selected={i() === pick()} ref={(e) => createEffect(() => { if (i() === pick()) e.scrollIntoView({ block: 'nearest' }) })} onMouseMove={() => setPick(i())} onMouseDown={() => choose(x)}><Icon n={x.icon ?? 'cmd'} /><span class="opt">{x.label}</span><small class="path"><bdi>{x.hint}</bdi></small></div>}</For>
       <Show when={!options().length}><p class="mut">{found() ? 'No matching files.' : 'Searching files…'}</p></Show></div></div></Portal></Show>
-    <Show when={files().length || up()}><div class="thumbs"><For each={files()}>{(f) => <figure><img src={`/api/attachments/${f.id}`} alt={f.name} /><button aria-label={`Remove ${f.name}`} onClick={() => drop(f)}><Icon n="x" /></button></figure>}</For><Show when={up()}><figure class="loading" role="status">Uploading…</figure></Show></div></Show>
+    <Show when={files().length || up()}><div class="thumbs"><For each={files()}>{(f) => <figure class={isImage(f) ? '' : 'file'} title={f.name}><Show when={isImage(f)} fallback={<FileLabel a={f} />}><img src={`/api/attachments/${f.id}`} alt={f.name} /></Show><button aria-label={`Remove ${f.name}`} onClick={() => drop(f)}><Icon n="x" /></button></figure>}</For><Show when={up()}><figure class="loading" role="status">Uploading…</figure></Show></div></Show>
     <textarea ref={box} class={tall() ? 'tall' : ''} rows={p.rows ?? 1} style={p.rows ? { 'min-height': `${p.rows * 1.55 + 0.5}em` } : undefined} aria-label="Message" placeholder={plan() ? 'What should be planned?' : p.placeholder} value={text()} role="combobox" aria-expanded={shown()} aria-controls={menuId} aria-autocomplete="list" aria-activedescendant={list() && options().length ? menuId + pick() : undefined}
-      onInput={(e) => { change(e.target.value); locate(e.target.value, e.target.selectionStart) }} onKeyDown={keys} onPaste={(e) => { if ([...e.clipboardData?.files ?? []].some((x) => x.type.startsWith('image/'))) { e.preventDefault(); drops().setClipboardFiles(e.clipboardData) } }} />
+      onInput={(e) => { change(e.target.value); locate(e.target.value, e.target.selectionStart) }} onKeyDown={keys} onPaste={(e) => { if (e.clipboardData?.files.length) { e.preventDefault(); drops().setClipboardFiles(e.clipboardData) } }} />
     <Err m={err() || p.blocked} /><Show when={text().length > LIMITS.prompt * 0.8}><small class={text().length > LIMITS.prompt ? 'err' : 'mut'}>{text().length.toLocaleString()} of {LIMITS.prompt.toLocaleString()} characters</small></Show>
     <Show when={long()}><button class="icon corner desk" aria-label={tall() ? 'Shrink editor' : 'Expand editor'} title={tall() ? 'Shrink editor' : 'Expand editor'} aria-pressed={tall()} onClick={() => { setTall(!tall()); box.focus() }}><Icon n={tall() ? 'fold' : 'expand'} /></button></Show>
     <input {...drops().getHiddenInputProps()} />
     <div class="controls">
-      <button {...drops().getTriggerProps()} class="ctl" aria-label="Attach image" title="Attach image"><Icon n="image" /></button>
+      <button {...drops().getTriggerProps()} class="ctl" aria-label="Attach files" title="Attach files"><Icon n="clip" /></button>
       <button class={'ctl plan-btn' + (plan() ? ' on' : '')} aria-label="Plan" aria-pressed={plan()} title="Plan first (Shift+Tab)" onClick={() => set({ mode: plan() ? 'default' : 'plan' })}><Icon n="list" /><span>Plan</span></button>
       <Show when={p.profile?.permission}><Permissions value={permission()} onChange={(v) => void permit(v)} /></Show>
       <span class="push" />
       <Show when={models().length + efforts().length ? p.profile : undefined}>{(x) => <Tuning profile={x()} model={model()} effort={effort()} onModel={(model) => set({ model })} onEffort={(effort) => set({ effort })} />}</Show>
       <Show when={p.running && p.onStop}><button class="act stop" aria-label="Stop" title="Stop" onClick={() => { setErr(''); p.onStop!().catch((e) => setErr(e.message)) }}><Icon n="stop" /></button></Show>
       <Show when={!p.running || filled()}><button class="act primary" aria-label="Send" title="Send" onClick={send} disabled={!can()} aria-busy={busy()}><Icon n="arrow" /></button></Show></div>
-    <Show when={drops().dragging}><div class="dropzone"><span class="row"><Icon n="image" />Drop images to attach</span></div></Show>
+    <Show when={drops().dragging}><div class="dropzone"><span class="row"><Icon n="clip" />Drop files to attach</span></div></Show>
   </div>
   <div class="under">{p.target}<span class={'keys desk' + (text().trim() ? ' on' : '')} aria-hidden="true"><kbd>{tall() ? mod + '↵' : '↵'}</kbd> send<kbd>{tall() ? '↵' : '⇧↵'}</kbd> new line</span></div></div>
 }
@@ -193,8 +193,8 @@ export function Composer(p: {
 /** Follow-ups the agent has not read. */
 export function Queued(p: { t: ThreadSummary; onEdit: (text: string) => void }) {
   const [err, setErr] = createSignal(''), go = (m: string, path: string) => { setErr(''); return api(m, `/api/threads/${p.t.id}/queue/${path}`, m === 'DELETE' ? undefined : {}).catch((e) => { setErr(e.message); throw e }) }
-  const about = (q: Pending) => (q.paused ? `Not sent. ${q.paused}` : q.given ? `${cap(p.t.label.adapter)} reads this at its next step` : 'Sends when this turn completes') + (q.attachments.length ? ` · ${q.attachments.length} image(s)` : '')
-  return <><For each={p.t.pending}>{(q, i) => <div class={'queued' + (q.paused ? ' paused' : '')} role="group" aria-label="Follow-up"><Icon n={q.paused ? 'hand' : 'clock'} /><div class="grow"><div class="clip">{q.text || 'Image'}</div><small>{about(q)}</small></div>
+  const about = (q: Pending) => (q.paused ? `Not sent. ${q.paused}` : q.given ? `${cap(p.t.label.adapter)} reads this at its next step` : 'Sends when this turn completes') + (q.text && q.attachments.length ? ` · ${named(q.attachments)}` : '')
+  return <><For each={p.t.pending}>{(q, i) => <div class={'queued' + (q.paused ? ' paused' : '')} role="group" aria-label="Follow-up"><Icon n={q.paused ? 'hand' : 'clock'} /><div class="grow"><div class="clip">{q.text || named(q.attachments)}</div><small>{about(q)}</small></div>
     <Show when={q.paused && !i()}><button class="line" disabled={!!p.t.run} onClick={() => void go('POST', 'send').catch(() => {})}>{p.t.pending.length > 1 ? 'Send all' : 'Send now'}</button></Show>
     <Show when={!q.given}><Show when={!q.attachments.length}><button aria-label="Edit follow-up" class="icon" onClick={() => { const { text } = q; void go('DELETE', encodeURIComponent(q.id)).then(() => p.onEdit(text), () => {}) }}><Icon n="edit" /></button></Show><button aria-label="Discard follow-up" class="icon" onClick={() => void go('DELETE', encodeURIComponent(q.id)).catch(() => {})}><Icon n="x" /></button></Show></div>}</For><Err m={err()} /></>
 }
