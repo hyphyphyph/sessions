@@ -17,7 +17,7 @@ export function SubSessions(p: { t: ThreadSummary }) {
   }) })
   const busy = () => rows().filter((r) => r.busy).length, asks = createMemo(() => rows().filter((r) => r.word === 'Needs you')), done = () => rows().length - busy()
   /** Finished, but this session was stopped or failed, so nothing goes on by itself. */
-  const held = () => !t.run && !busy() && !!t.lastStatus && t.lastStatus !== 'completed' && t.subs.some((s) => !s.told)
+  const held = () => !t.run && !t.resumes && !busy() && !!t.lastStatus && t.lastStatus !== 'completed' && t.subs.some((s) => !s.told)
   const act = (f: Promise<any>) => { setErr(''); f.then((r) => { if (r.stopped === false) setErr('The machine is offline. The stop request will be delivered when it returns.') }, (e) => setErr(e.message)) }
   const stop = (id: string | null) => act(api('POST', `/api/threads/${t.id}/subs/stop`, { id }))
   return <div class="subs">

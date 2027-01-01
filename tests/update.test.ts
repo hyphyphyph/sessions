@@ -49,5 +49,12 @@ test('an installed daemon follows its hub, waits for running work, and survives 
   writeFileSync(broken, ''); await publish(() => { cpSync(join(import.meta.dirname, '../dist/download/sessions.mjs'), client); appendFileSync(client, '// third\n') })
   await until('npm failure', async () => (await machine()).update?.error?.includes('registry unreachable')); rmSync(broken); expect(existsSync(broken)).toBe(false)
   const sam = await new Client(w.origin).login('sam'); expect((await sam.req('POST', `/api/machines/${m.id}/update`, {})).status).toBe(404)
-  await w.admin.ok('POST', `/api/machines/${m.id}/update`, {}); await current(second); expect(starts).toBe(3)
-}, 60_000)
+  await w.admin.ok('POST', `/api/machines/${m.id}/update`, {}); const third = await current(second); expect(starts).toBe(3); await ready()
+
+  // Where systemd gives each turn a group of its own, here a stand-in that only starts the command, an update does not wait for turns.
+  writeFileSync(join(bin, 'systemd-run'), '#!/bin/sh\nwhile [ "${1#-}" != "$1" ]; do [ "$1" != -- ] || { shift; break; }; [ "$1" != -p ] || shift; shift; done\nexec "$@"\n'); chmodSync(join(bin, 'systemd-run'), 0o755)
+  const was = m.proc!; was.kill('SIGTERM'); await until('restarted', () => m.proc !== was); await until('online', async () => starts === 4 && (await machine()).online); await ready()
+  const long = await w.admin.start(await w.target('snotrock'), '!sleep 9000\n!say on the old version'); await until('running', async () => (await w.admin.thread(long)).run?.status === 'running')
+  await publish(() => appendFileSync(client, '// fourth\n')); await current(third); expect(starts).toBe(5); await until('still running', async () => (await w.admin.thread(long)).run?.status === 'running')
+  expect(await w.admin.idle(long)).toBe('completed'); expect(await w.admin.text(long)).toContain('on the old version'); expect((await w.admin.events(long)).filter((e) => e.body.type === 'user_message')).toHaveLength(1)
+}, 90_000)

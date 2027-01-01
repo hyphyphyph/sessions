@@ -9,7 +9,7 @@ export function buildContext(events: ThreadEvent[], from: string, insp: Inspecti
   let test: { cmd: string; out: string; status: string; code?: number | null } | undefined, toolCount = 0, images = 0, error = ''
   const texts = new Map<string, { who: string; text: string }>()
   for (const { body: b, runId } of events) {
-    if (b.type === 'user_message') { images += b.attachments?.length ?? 0; if (b.from !== 'subs') users.push(b.text); turns.push({ who: b.from === 'subs' ? 'Sub-sessions' : b.from ? 'Parent session' : 'User', text: b.text }) }
+    if (b.type === 'user_message') { images += b.attachments?.length ?? 0; if (b.from !== 'subs' && b.from !== 'restart') users.push(b.text); turns.push({ who: b.from === 'subs' ? 'Sub-sessions' : b.from === 'restart' ? 'Sessions' : b.from ? 'Parent session' : 'User', text: b.text }) }
     else if (b.type === 'text') {
       if (b.parent) continue // a subagent; its result is in the answer
       const k = runId + b.item, t = texts.get(k)
@@ -54,7 +54,7 @@ export function toMarkdown(title: string, events: ThreadEvent[]) {
   const put = (k: string, s: string) => { out += (k && k === open ? '' : '\n\n') + s; open = k }
   for (const e of events) {
     const b: EventBody = e.body
-    if (b.type === 'user_message') put('', `## ${b.from === 'subs' ? 'Results of sub-sessions' : b.from ? 'From the parent session' : 'User'}\n\n${b.text}${b.attachments?.map((a) => `\n\n[image: ${a.name}]`).join('') ?? ''}`)
+    if (b.type === 'user_message') put('', `## ${b.from === 'subs' ? 'Results of sub-sessions' : b.from === 'restart' ? 'Continued after a restart' : b.from ? 'From the parent session' : 'User'}\n\n${b.text}${b.attachments?.map((a) => `\n\n[image: ${a.name}]`).join('') ?? ''}`)
     else if (b.type === 'text' && b.parent) put(e.runId + b.item, '> Subagent: ' + b.delta.replaceAll('\n', '\n> '))
     else if (b.type === 'text') put(e.runId + b.item, b.delta)
     else if (b.type === 'tool_started') put('', `> ${b.name}: \`${b.summary.replaceAll('\n', ' ')}\``)

@@ -10,7 +10,9 @@ import { CONFIG_DIR, DATA_DIR, expand, loadConfig, loadCredential, LocalProfile,
 import { baseEnv, exec, profileEnv, quiesce } from './env.ts'
 import { branch, identity, toplevel } from './git.ts'
 import { Link } from './link.ts'
-import { adapterFor, Runner, usable } from './runs.ts'
+import { adapterFor, usable } from './adapters/index.ts'
+import { Runner } from './runs.ts'
+import { carryOut } from './turn.ts'
 import { idFor, projectsFolder } from './projects.ts'
 import { Updater } from './update.ts'
 
@@ -122,19 +124,26 @@ async function run() {
     if (next.hub !== cfg.hub || next.machineId !== cfg.machineId) console.log('The enrollment changed. Restart the daemon to use it.')
     r.reload(next)
   })
-  await r.recover()
+  r.store.tidy(); await r.turns.check()
+  const survive = await r.turns.survive(); if (!survive) console.log('systemd does not give turns a group of their own here, so they end when this daemon does.')
   const link = new Link(r, cfg.hub, `${cfg.machineId}.${secret}`)
   let closing = false
-  const stop = async () => { if (closing) return; closing = r.closing = true; clearInterval(t); await r.stopAll('interrupted'); await link.stop(); process.exit(0) }
+  // Turns go on without the daemon and are found again by the next one, unless someone ends it by hand in a terminal.
+  const stop = async (all = !survive) => {
+    if (closing) return; closing = r.closing = true; clearInterval(t); clearInterval(c)
+    if (all) await r.stopAll('interrupted'); else { r.turns.leave(); await r.terminals.keep([]) }
+    await link.stop(all ? 2000 : 300); process.exit(0)
+  }
   const up = new Updater(cfg.hub, {
-    busy: () => r.active.size > 0 || r.calls > 0 || r.terminals.busy(), changed: () => r.onInventory(), restart: () => void stop(), // systemd starts it again
-    prepare: () => import('@anthropic-ai/claude-agent-sdk').catch(() => {}), // kept in memory: npm may replace the files under a running turn
+    busy: () => (!survive && r.store.running().length > 0) || r.calls > 0 || r.terminals.busy(), changed: () => r.onInventory(), restart: () => void stop(), // systemd starts it again
+    prepare: () => import('@anthropic-ai/claude-agent-sdk').catch(() => {}), // kept in memory: npm may replace the files while it is in use
   })
   r.self = () => ({ build: up.build, selfUpdate: up.able, update: up.state }); r.onUpdate = () => up.retry(); link.onBuild = (b) => up.offer(b)
   await r.scan() // the hub must not see an inventory without them
   link.connect(); void r.checkProfiles()
   const t = setInterval(() => void r.checkProfiles(), 5 * 60_000)
-  for (const s of ['SIGINT', 'SIGTERM'] as const) process.on(s, () => void stop())
+  const c = setInterval(() => void r.turns.check().catch((e) => console.error('turns:', e.message)), 60_000)
+  process.on('SIGINT', () => void stop(true)); process.on('SIGTERM', () => void stop())
   console.log(`sessions ${VERSION} running. Data: ${DATA_DIR}`)
 }
 
@@ -144,6 +153,7 @@ else if (cmd === 'profile') await profile()
 else if (cmd === 'project') await project()
 else if (cmd === 'doctor') await doctor()
 else if (cmd === 'run') await run()
+else if (cmd === 'turn' && a1) { await carryOut(a1); process.exit(0) } // started by the daemon only
 else if (cmd === 'login') {
   const p = cfg.profiles.find((x) => x.id === a1) ?? die('Unknown login. See: sessions profile list')
   const c = spawn(p.command, p.adapter === 'claude' ? ['auth', 'login'] : ['login'], { stdio: 'inherit', env: { ...profileEnv(p), TERM: process.env.TERM ?? 'xterm', ...(process.env.DISPLAY ? { DISPLAY: process.env.DISPLAY } : {}), ...(process.env.WAYLAND_DISPLAY ? { WAYLAND_DISPLAY: process.env.WAYLAND_DISPLAY } : {}) } })

@@ -1,10 +1,10 @@
 # Verification status
 
-Last run: 2026-12-30 on one Arch Linux host with Node 26.15, Claude Code 2.1.358, Codex 0.180.0, Keycloak 26.8.4, PostgreSQL 19.0.
+Last run: 2027-01-01 on one Arch Linux host with Node 26.15, Claude Code 2.1.358, Codex 0.180.0, Keycloak 26.8.4, PostgreSQL 19.0.
 
 ## Automated: `pnpm test`
 
-46 tests against real PostgreSQL, a real OIDC provider library, the real hub and separate daemon processes. **Providers are simulated here**; commands, Git transfers and process handling are real. Includes the opening demo in Chromium at desktop and phone sizes; screenshots go to `test-results/`.
+137 tests against real PostgreSQL, a real OIDC provider library, the real hub and separate daemon processes. **Providers are simulated here**; commands, Git transfers and process handling are real. Includes the opening demo in Chromium at desktop and phone sizes; screenshots go to `test-results/`. The test of the daemon as a systemd service is skipped where systemd has no session for the user.
 
 ## Automated: CI
 
@@ -17,6 +17,7 @@ Every pull request and push to `main` runs the tests, builds the Docker image an
 | `LIVE_CLAUDE_DIR=~/.claude pnpm check:live` | Claude Code on a subscription: approval, diff, exact resume, portable handoff between two daemons, stop, reading an attached image, a question card, plan mode with approval, context usage | Both daemons ran on one host with one login |
 | `LIVE_CLAUDE_DIR=~/.claude pnpm check:live-subs` | Claude Code (Haiku) splits a task into three sub-sessions in a worktree session; they are merged, cleaned up and reported, and it goes on. The steps of its own subagent are told apart | Conflicts and approvals were only tested with simulated agents |
 | `LIVE_CLAUDE_DIR=~/.claude pnpm check:live-background` | Claude Code (Haiku) answers while its background command runs, gets a second message meanwhile, and the command finishes; one that never ends is stopped | Images and plan mode in such a message |
+| `LIVE_CLAUDE_DIR=~/.claude CODEX_BIN=codex pnpm check:live-restart` | Claude Code (Haiku) and the Codex program each run a command while the systemd service of the daemon is restarted; the same turn goes on and answers. A Claude turn whose processes were all killed is told to continue, and still knows the conversation | Codex had a local fake model. The reboot of a whole machine was only imitated |
 | `CODEX_BIN=codex pnpm check:codex` | Codex binary and app-server protocol: approval, denial, resume, interrupt, the tools for sub-sessions, a commit in a worktree | The model was a local fake; no ChatGPT login. Images, effort, plan mode and step lists were not exercised |
 | `pnpm check:keycloak` | Keycloak sign-in, group mapping, group removal, session end, sign-out | |
 

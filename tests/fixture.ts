@@ -102,7 +102,7 @@ export async function world(opts: { machines?: string[]; approvalTtl?: number; h
     async addMachine(name: string, o: { seed?: string; approve?: (code: string, terminal: string) => Promise<void> } = {}) {
       const d = join(dir, name), repo = join(d, 'outboard')
       mkdirSync(d, { recursive: true }); git(d, 'clone', '-q', o.seed ?? seed, repo)
-      const env = { PATH: process.env.PATH, HOME: d, USER: 'agent', LANG: 'C.UTF-8', SESSIONS_SIMULATE: '1', SESSIONS_CONFIG_DIR: join(d, 'config'), SESSIONS_DATA_DIR: join(d, 'data'), SESSIONS_APPROVAL_TTL_MS: String(opts.approvalTtl ?? 600_000), ANTHROPIC_API_KEY: 'sk-ant-should-never-reach-a-child-0000', CLAUDE_CONFIG_DIR: '/nonexistent/inherited' }
+      const env = { PATH: process.env.PATH, HOME: d, USER: 'agent', LANG: 'C.UTF-8', SESSIONS_SIMULATE: '1', SESSIONS_CONFIG_DIR: join(d, 'config'), SESSIONS_DATA_DIR: join(d, 'data'), SESSIONS_APPROVAL_TTL_MS: String(opts.approvalTtl ?? 600_000), SESSIONS_ALONE_MS: '20000', ANTHROPIC_API_KEY: 'sk-ant-should-never-reach-a-child-0000', CLAUDE_CONFIG_DIR: '/nonexistent/inherited' }
       const p = spawn(process.execPath, [cli, 'enroll', origin, '--name', name], { env, stdio: ['ignore', 'pipe', 'pipe'] })
       let out = ''; p.stdout.on('data', (x) => out += x); p.stderr.on('data', (x) => out += x)
       const code = (await until('enrollment code', () => out.match(/^\s+([A-Z2-9]{4} [A-Z2-9]{4})$/m)))[1]!
@@ -126,7 +126,7 @@ export async function world(opts: { machines?: string[]; approvalTtl?: number; h
     target(name: string, profileId = 'personal') { return admin.state().then((s) => { const m = s.machines.find((x: any) => x.id === machines[name]!.id); return { machineId: m.id, checkoutId: m.inventory.checkouts.find((c: any) => !c.worktree).id, profileId } }) },
     async restartHub(during?: () => Promise<void>) { await hub.close(); await during?.(); hub = await startHub(cfg) },
     async close() {
-      for (const m of Object.values(machines)) m.proc?.kill('SIGTERM')
+      for (const m of Object.values(machines)) m.proc?.kill('SIGINT') // also ends its turns, which SIGTERM does not
       await Promise.all(Object.values(machines).map((m) => m.proc && m.proc.exitCode === null && m.proc.signalCode === null ? Promise.race([new Promise((r) => m.proc!.once('exit', r)), sleep(6000).then(() => m.proc!.kill('SIGKILL'))]) : null))
       await hub.close(); idp?.close(); proxy?.close(); await pg.stop(); rmSync(dir, { recursive: true, force: true })
     },

@@ -45,7 +45,7 @@ export class Link {
       const p = ToDaemon.safeParse(JSON.parse(raw.toString()))
       if (!p.success) return ws.close(4400)
       const m = p.data
-      if (m.t === 'welcome') { console.log('connected to', this.hub); this.ready = true; this.r.images = !!m.images; this.r.background = !!m.background; this.r.askHub = m.subs ? (runId, ask) => this.ask(runId, ask) : null; this.sent = 0; this.inFlight = false; this.delay = 500; this.pump(); this.onBuild(m.build) }
+      if (m.t === 'welcome') { console.log('connected to', this.hub); this.ready = true; this.r.turns.connected({ images: !!m.images, background: !!m.background }, m.subs ? (runId, ask) => this.ask(runId, ask) : null); this.sent = 0; this.inFlight = false; this.delay = 500; this.pump(); this.onBuild(m.build) }
       else if (m.t === 'ack') { this.r.store.ack(m.upTo); this.sent = m.upTo; this.inFlight = false; this.pump() }
       else if (m.t === 'answer') this.asked.get(m.id)?.(m)
       else if (m.t !== 'req') this.r.terminals.handle(m)
@@ -54,7 +54,7 @@ export class Link {
           // Flush earlier events first so the hub sees them before this response.
           if (live()) this.send({ t: 'res', id: m.id, ...x })
         }
-        const go = async () => { if (m.method === 'runs.status') for (const end = Date.now() + 10_000; this.r.store.peek(0, 1).length && live() && Date.now() < end;) await new Promise((r) => setTimeout(r, 20)); return this.r.handle(m.method, m.params) }
+        const go = async () => { if (m.method === 'runs.status') for (const end = Date.now() + 10_000, last = this.r.store.last(); (this.r.store.peek(0, 1)[0]?.n ?? Infinity) <= last && live() && Date.now() < end;) await new Promise((r) => setTimeout(r, 20)); return this.r.handle(m.method, m.params) }
         go().then((data) => reply({ ok: true, data }), (e) => reply({ ok: false, error: e.issues ? 'The hub sent an invalid request.' : clean(String(e.message)).slice(0, 1500) }))
       }
     })
@@ -66,15 +66,15 @@ export class Link {
     ws.on('close', (code, why) => {
       clearInterval(watch)
       if (this.ws !== ws) return
-      this.ready = false; this.inFlight = false; this.r.askHub = null; for (const f of this.asked.values()) f(null); this.asked.clear(); this.r.terminals.leaveAll()
+      this.ready = false; this.inFlight = false; this.r.turns.connected(null); for (const f of this.asked.values()) f(null); this.asked.clear(); this.r.terminals.leaveAll()
       if (code === 4401) { console.error('This machine was disconnected by an administrator. Stopping its work.'); this.delay = 60_000; void this.r.stopAll('interrupted') }
       if (code === 4426) { console.error('Version mismatch:', why.toString(), '- update this daemon from the hub.'); this.delay = 60_000; this.onBuild(why.toString().match(/build ([0-9a-f]{64})/)?.[1]) }
       if (this.stopped) return
       this.timer = setTimeout(() => this.connect(), this.delay * (0.7 + Math.random() * 0.6)); this.delay = Math.min(this.delay * 2, 30_000)
     })
   }
-  async stop() {
-    for (const end = Date.now() + 2000; this.ready && this.r.store.peek(0, 1).length && Date.now() < end;) await new Promise((r) => setTimeout(r, 25))
+  async stop(wait = 2000) {
+    for (const end = Date.now() + wait; this.ready && this.r.store.peek(0, 1).length && Date.now() < end;) await new Promise((r) => setTimeout(r, 25))
     this.stopped = true; clearTimeout(this.timer); this.ws?.close()
   }
 }

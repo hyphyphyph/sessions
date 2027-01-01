@@ -74,7 +74,7 @@ export type DaemonBody = z.infer<typeof DaemonBody>
 
 export const EventBody = z.discriminatedUnion('type', [
   ...daemonBodies,
-  z.object({ type: z.literal('user_message'), text: z.string(), attachments: z.array(Attachment).optional(), mode: Mode.optional(), effort: Effort.nullish(), /** Not written by the user: the results of sub-sessions, or a task from the session that started this one. */ from: z.enum(['subs', 'parent']).optional() }),
+  z.object({ type: z.literal('user_message'), text: z.string(), attachments: z.array(Attachment).optional(), mode: Mode.optional(), effort: Effort.nullish(), /** Not written by the user: the results of sub-sessions, a task from the session that started this one, or what lets the agent go on after a restart. */ from: z.enum(['subs', 'parent', 'restart']).optional() }),
   z.object({ ...image, file: Attachment }),
   z.object({ type: z.literal('boundary'), from: TargetLabel, to: TargetLabel, mode: z.enum(['native', 'portable']), context: z.string(), files: z.number(), provenance: z.string() }),
 ])
@@ -309,7 +309,7 @@ export type SubView = { id: string; name: string; threadId: string | null; statu
 export type ThreadSummary = {
   id: string; title: string; /** Null without a project. */ project: string | null; projectId: string | null; pinned: boolean; archived: boolean; updatedAt: number
   target: Target; label: TargetLabel; path: string; branch: string | null; /** Works in a worktree. */ worktree: boolean; permission: Permission | null
-  run: { id: string; status: RunStatus; startedAt: number; /** It has answered, and waits for these. */ background: string[] | null } | null; waiting: boolean; lastStatus: RunStatus | null; contextPending: boolean; seq: number; /** Started by a schedule. */ scheduled: boolean; /** The session that started this one. */ parentId: string | null; subs: SubView[]; /** Its worktree was deleted after merging, and comes back with the next message. */ tidied: boolean
+  run: { id: string; status: RunStatus; startedAt: number; /** It has answered, and waits for these. */ background: string[] | null } | null; waiting: boolean; lastStatus: RunStatus | null; contextPending: boolean; seq: number; /** The last turn was cut short by a restart and goes on by itself. */ resumes: boolean; /** Started by a schedule. */ scheduled: boolean; /** The session that started this one. */ parentId: string | null; subs: SubView[]; /** Its worktree was deleted after merging, and comes back with the next message. */ tidied: boolean
   queued: { text: string; attachments: Attachment[]; paused: string | null } | null
 }
 export type MachineView = { id: string; name: string; online: boolean; revoked: boolean; lastSeen: number | null; fingerprint: string; inventory: Inventory | null; granted: boolean

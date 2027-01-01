@@ -2,9 +2,9 @@ import { randomBytes } from 'node:crypto'
 import { rmSync } from 'node:fs'
 import { createServer, type Socket } from 'node:net'
 import { join } from 'node:path'
-import { createInterface } from 'node:readline'
 import { DATA_DIR, VERSION } from './config.ts'
 import { clean } from './redact.ts'
+import { lines } from './wire.ts'
 
 /** How an agent reaches the tools: a program that only passes everything on to this daemon. */
 export type Tools = { command: string; args: string[]; /** For the agent: when to use them. */ about: string }
@@ -22,7 +22,7 @@ export async function serveTools(call: (tool: string, input: any) => Promise<str
   const srv = createServer((s) => {
     open.add(s); s.on('close', () => open.delete(s)); s.on('error', () => {})
     const send = (m: object) => { if (!s.destroyed) s.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\n') }
-    createInterface({ input: s }).on('line', (l) => void (async () => {
+    lines(s, (l) => void (async () => {
       let m: any; try { m = JSON.parse(l) } catch { return }
       if (m.id === undefined || !m.method) return
       if (m.method === 'initialize') return send({ id: m.id, result: { protocolVersion: m.params?.protocolVersion ?? '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'sessions', version: VERSION }, instructions: ABOUT } })
