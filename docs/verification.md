@@ -26,6 +26,7 @@ Every pull request and push to `main` runs the tests, builds the Docker image an
 - The model list and used limits of a real Codex login. Claude Code marks its own call for used limits as experimental; if it changes, the numbers disappear and nothing else is affected. The one of Claude Code was checked once by hand against version 2.1.358.
 - Images, effort, plan mode and step lists with a real Codex model, and the effort setting with real Claude through the hub.
 - Sessions in a new worktree with real Claude or Codex. Tests use simulated agents with real Git. Codex may ask before it commits there, since the repository data is outside the worktree.
+- The terminal in Firefox, Safari or on a physical phone, and with shells other than bash.
 - Two physical hosts, TLS through Caddy, and a physical phone.
 - Real usage-limit responses from either provider.
 

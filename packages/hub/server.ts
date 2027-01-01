@@ -274,10 +274,11 @@ export async function startHub(cfg: Config) {
           let alive = true
           const t = setInterval(() => { if (!alive) return ws.terminate(); alive = false; ws.ping() }, 20_000)
           ws.on('pong', () => { alive = true }); ws.on('error', () => {})
-          ws.on('close', () => { clearInterval(t); svc.clients.delete(cl) })
+          ws.on('close', () => { clearInterval(t); svc.clients.delete(cl); svc.leaveTerminals(cl) })
           ws.on('message', (raw) => {
             let m
             try { m = FromBrowser.parse(JSON.parse(raw.toString())) } catch { return ws.close(4400, 'invalid') }
+            if ('machineId' in m) return void svc.terminal(cl, m).catch((e) => { console.error('terminal:', e.message); ws.close(1011) })
             if (!Uuid.safeParse(m.threadId).success) return svc.send(cl, { t: 'removed', threadId: m.threadId })
             if (m.t === 'unsubscribe') cl.subs.delete(m.threadId)
             else if (cl.subs.size < 20) svc.subscribe(cl, m.threadId, m.after, m.recent).catch((e) => { console.error('subscribe:', e.message); ws.close(1011) })

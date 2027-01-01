@@ -9,6 +9,7 @@ import { profileEnv, quiesce } from './env.ts'
 import { bound, clean, TextBatch } from './redact.ts'
 import { deleteBranch, listBranches } from './branches.ts'
 import * as git from './git.ts'
+import { Terminals, terminalSupport } from './terminals.ts'
 import * as worktrees from './worktrees.ts'
 import { activeAt, create, createFolder, discover, each, homeFolder, list, projectsFolder } from './projects.ts'
 import { ImageRefs, readImage, sniff } from './images.ts'
@@ -32,6 +33,7 @@ export class Runner {
   /** Requests being answered, so a restart does not cut one short. */
   calls = 0
   closing = false
+  terminals = new Terminals()
   /** Whether the connected hub accepts images. */
   images = false
   self: () => Pick<Inventory, 'build' | 'selfUpdate' | 'update'> = () => ({})
@@ -88,7 +90,7 @@ export class Runner {
     const checkouts = await each(this.checkouts().filter((c) => existsSync(c.path)).slice(0, MAX_CHECKOUTS), async (c): Promise<Checkout> => ({ id: c.id, projectId: c.projectId, project: c.label, path: c.path, branch: await git.branch(c.path), worktree: c.worktree, activeAt: activeAt(c.path) }))
     return {
       folder: projectsFolder(this.cfg.folder) ?? undefined, home: homeFolder(),
-      hostname: hostname(), osUser: userInfo().username, daemonVersion: VERSION, branches: true, worktrees: true, ...this.self(), checkouts,
+      hostname: hostname(), osUser: userInfo().username, daemonVersion: VERSION, branches: true, worktrees: true, terminal: homeFolder() ? terminalSupport() : undefined, ...this.self(), checkouts,
       profiles: this.cfg.profiles.filter(usable).map((p) => ({ id: p.id, label: p.label, adapter: p.adapter, simulated: p.simulated, permission: p.permission === 'acceptEdits' ? 'edits' as const : 'ask' as const, ...(this.health.get(p.id) ?? { status: 'checking' as const, models: [], efforts: [] }) })),
     }
   }
@@ -187,6 +189,8 @@ export class Runner {
       this.onInventory(await this.inventory())
       return { checkoutId: p.id }
     },
+    'terminal.open': (p) => { if (this.closing) throw new Error('The daemon is restarting. Try again in a few seconds.'); return this.terminals.open(p.owner, { cols: p.cols, rows: p.rows }, this.checkout(HOME).path) },
+    'terminal.keep': async (p) => { await this.terminals.keep(p.owners); return { ok: true } },
     'profiles.check': async () => { await this.checkProfiles(); return { ok: true } },
     'daemon.update': () => { this.onUpdate(); return { ok: true } },
   }
@@ -282,6 +286,7 @@ export class Runner {
   }
   async stopAll(reason: 'cancelled' | 'interrupted') {
     for (const a of this.active.values()) this.cancel(a, reason)
+    await this.terminals.keep([])
     for (const end = Date.now() + 15_000; this.active.size && Date.now() < end;) await new Promise((r) => setTimeout(r, 50))
   }
 }

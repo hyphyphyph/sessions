@@ -1,6 +1,6 @@
 import { batch, createEffect, createSignal, on, onCleanup } from 'solid-js'
 import { createStore, reconcile } from 'solid-js/store'
-import type { Attachment, MachineView, ProjectView, ScheduleView, ThreadEvent, ThreadSummary, ToBrowser } from '../protocol/index.ts'
+import type { Attachment, FromBrowser, MachineView, ProjectView, ScheduleView, ThreadEvent, ThreadSummary, ToBrowser } from '../protocol/index.ts'
 
 export type State = { me: { id: string; name: string; email: string | null; isAdmin: boolean; csrf: string }; contact: string; threads: ThreadSummary[]; projects: ProjectView[]; schedules: ScheduleView[]; machines: MachineView[] }
 let csrf = ''
@@ -60,6 +60,12 @@ async function load() {
   } catch (e: any) { if (e.status === 401) signedOut(); else setAuth((a) => a === 'loading' ? 'unreachable' : a) } finally { loading = null }
 }
 
+/** For terminals, which are not part of the state. */
+export const tellHub = (m: FromBrowser) => { if (ws?.readyState === 1) ws.send(JSON.stringify(m)) }
+type TermMessage = Extract<ToBrowser, { machineId: string }>
+const terminals = new Set<(m: TermMessage) => void>()
+export const onTerminal = (f: (m: TermMessage) => void) => { terminals.add(f); return () => { terminals.delete(f) } }
+
 const subscribe = (id: string) => { if (ws?.readyState === 1) ws.send(JSON.stringify({ t: 'subscribe', threadId: id, after: logs.get(id)?.events.at(-1)?.seq ?? 0, recent: true })) }
 function view(id: string | null) {
   if (open && open !== id && ws?.readyState === 1) ws.send(JSON.stringify({ t: 'unsubscribe', threadId: open }))
@@ -68,7 +74,8 @@ function view(id: string | null) {
   if (id) subscribe(id)
 }
 function receive(m: ToBrowser) {
-  if (m.t === 'state') void refresh()
+  if ('machineId' in m) terminals.forEach((f) => f(m))
+  else if (m.t === 'state') void refresh()
   else if (m.t === 'signed_out') signedOut()
   else if (m.t === 'removed') {
     logs.delete(m.threadId); for (const k of ['draft:', 'opts:', 'seen:']) local.set(k + m.threadId, '')

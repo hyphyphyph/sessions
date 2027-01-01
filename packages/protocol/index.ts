@@ -121,7 +121,7 @@ export const Inventory = z.object({ hostname: z.string().max(255), osUser: z.str
   /** The home directory. Absent on daemons that cannot run sessions without a project. */
   home: z.string().max(4096).optional(),
   /** SHA-256 of the running client, and whether it can update itself. Absent on daemons that predate updates. */
-  build: Build.optional(), selfUpdate: z.boolean().optional(), /** Can list and delete branches. */ branches: z.boolean().optional(), /** Can make worktrees. */ worktrees: z.boolean().optional(), update: UpdateState.optional() })
+  build: Build.optional(), selfUpdate: z.boolean().optional(), /** Can list and delete branches. */ branches: z.boolean().optional(), /** Can make worktrees. */ worktrees: z.boolean().optional(), /** Can open a terminal. `sudo`: whether the daemon may gain privileges at all. */ terminal: z.object({ sudo: z.boolean() }).optional(), update: UpdateState.optional() })
 export type Inventory = z.infer<typeof Inventory>
 
 // ---- git transfer ----
@@ -161,6 +161,10 @@ export type WorktreeSetup = z.infer<typeof WorktreeSetup>
 /** What a new worktree of a folder could start from. `why` says why there can be none, `changed` counts uncommitted files, which stay behind. */
 export type WorktreeLook = { why: string | null; branch: string | null; branches: string[]; changed: number | null }
 
+/** How much terminal output may be under way before the program has to wait. */
+export const TERM_WINDOW = 400_000
+const TermSize = { cols: z.number().int().min(2).max(1000), rows: z.number().int().min(1).max(500) }, TermIn = z.string().max(20_000), TermSeen = z.number().int().min(0)
+
 export const Rpc = {
   'run.start': z.object({
     runId: Id, threadId: Id, generation: z.number(), checkoutId: Id, profileId: Id, model: Model.nullish(), nativeId: z.string().max(200).nullish(),
@@ -189,6 +193,10 @@ export const Rpc = {
   'folders.list': z.object({ path: FolderPath }),
   'folders.create': z.object({ name: ProjectName, in: FolderPath }),
   'projects.create': z.object({ name: ProjectName, in: FolderPath }),
+  /** Each person has one terminal on a machine, which goes on without anyone looking. Opens it, or shows it again. What it says arrives as `term` frames, first all that is on the screen. */
+  'terminal.open': z.object({ owner: Id, ...TermSize }),
+  /** Ends the terminals of everyone else, with all they started. */
+  'terminal.keep': z.object({ owners: z.array(Id).max(10_000) }),
   'profiles.check': z.object({}),
   'daemon.update': z.object({}),
 } as const
@@ -215,6 +223,8 @@ export type RpcResult = {
   'folders.list': { folders: Folder[] }
   'folders.create': { ok: true }
   'projects.create': { checkoutId: string }
+  'terminal.open': { created: boolean }
+  'terminal.keep': { ok: true }
   'profiles.check': { ok: true }
   'daemon.update': { ok: true }
 }
@@ -223,12 +233,22 @@ export const ToHub = z.discriminatedUnion('t', [
   z.object({ t: z.literal('hello'), protocol: z.number(), inventory: Inventory }),
   z.object({ t: z.literal('inventory'), inventory: Inventory }),
   z.object({ t: z.literal('events'), events: z.array(DaemonEvent).max(200) }),
+  /** `reset`: what follows replaces the screen. `fresh`: the shell was started just now. */
+  z.object({ t: z.literal('term'), owner: Id, data: z.string(), reset: z.boolean().optional(), fresh: z.boolean().optional() }),
+  z.object({ t: z.literal('term_end'), owner: Id, code: z.number().nullable() }),
   z.object({ t: z.literal('res'), id: z.string(), ok: z.boolean(), data: z.unknown().optional(), error: z.string().max(2000).optional() }),
 ])
 export type ToHub = z.infer<typeof ToHub>
 export const ToDaemon = z.discriminatedUnion('t', [
   z.object({ t: z.literal('welcome'), protocol: z.number(), machineId: Id, build: Build.optional(), /** This hub accepts image events. */ images: z.boolean().optional() }),
   z.object({ t: z.literal('ack'), upTo: z.number() }),
+  z.object({ t: z.literal('term_in'), owner: Id, data: TermIn }),
+  z.object({ t: z.literal('term_size'), owner: Id, ...TermSize }),
+  /** So much output was drawn. */
+  z.object({ t: z.literal('term_seen'), owner: Id, n: TermSeen }),
+  /** Nobody is looking any more. */
+  z.object({ t: z.literal('term_leave'), owner: Id }),
+  z.object({ t: z.literal('term_close'), owner: Id }),
   z.object({ t: z.literal('req'), id: z.string(), method: z.enum(Object.keys(Rpc) as [RpcName, ...RpcName[]]), params: z.unknown() }),
 ])
 export type ToDaemon = z.infer<typeof ToDaemon>
@@ -273,8 +293,14 @@ export type HandoffPreview = {
 }
 export type ToBrowser =
   | { t: 'events'; threadId: string; events: ThreadEvent[]; caughtUp?: boolean; /** Only the recent part was asked for, and there is more before it. */ more?: boolean }
+  | { t: 'term'; machineId: string; data: string; reset?: boolean; fresh?: boolean } | { t: 'term_end'; machineId: string; code: number | null }
+  /** Not shown here any more: it was opened elsewhere, the machine is offline, or it could not be opened. */
+  | { t: 'term_gone'; machineId: string; why: 'taken' | 'offline' | 'error'; message?: string }
   | { t: 'state' } | { t: 'removed'; threadId: string } | { t: 'signed_out' }
 export const FromBrowser = z.discriminatedUnion('t', [
   z.object({ t: z.literal('subscribe'), threadId: Id, after: z.number().int().min(0), /** Without anything yet, only the recent turns are needed. */ recent: z.boolean().optional() }),
   z.object({ t: z.literal('unsubscribe'), threadId: Id }),
+  z.object({ t: z.literal('term_open'), machineId: z.uuid(), ...TermSize }), z.object({ t: z.literal('term_in'), machineId: z.uuid(), data: TermIn }), z.object({ t: z.literal('term_size'), machineId: z.uuid(), ...TermSize }),
+  z.object({ t: z.literal('term_seen'), machineId: z.uuid(), n: TermSeen }), z.object({ t: z.literal('term_leave'), machineId: z.uuid() }), z.object({ t: z.literal('term_close'), machineId: z.uuid() }),
 ])
+export type FromBrowser = z.infer<typeof FromBrowser>

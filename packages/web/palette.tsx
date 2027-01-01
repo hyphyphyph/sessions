@@ -87,6 +87,7 @@ export function Palette(p: { kind: keyof typeof KINDS; actions: Action[]; /** Th
 
 const KEYS: [string, [string, string][]][] = [
   ['Anywhere', [[`${KEY.twice}  or  ${KEY.find}`, 'Search sessions and commands'], [KEY.recent, 'Recent sessions. Enter goes back to the previous one'], [KEY.waiting, 'Next session that needs you'], [KEY.here, 'What you can do here: allow, answer, retry, copy'], [KEY.step, 'Previous or next session'], [KEY.write, 'Close what is open, or back to writing'], [KEY.keys, 'Show these shortcuts']]],
+  ['In a terminal', [[KEY.twice, 'Search sessions and commands. All other keys go to the terminal'], ['Ctrl+Shift+C', 'Copy the selection']]],
   ['Writing', [['Enter', 'Send, or queue while a turn runs'], ['Shift+Enter', 'New line'], ['Shift+Tab', 'Plan first'], ['@', 'Mention a file'], ['/', 'Commands'], ['↑', 'Earlier prompts, in an empty box']]],
 ]
 export function Shortcuts(p: { onClose: () => void }) {
