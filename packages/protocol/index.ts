@@ -259,9 +259,9 @@ export type HandoffPreview = {
   inspection: Inspection | null; destination: string; crosses: string[]
 }
 export type ToBrowser =
-  | { t: 'events'; threadId: string; events: ThreadEvent[]; caughtUp?: boolean }
+  | { t: 'events'; threadId: string; events: ThreadEvent[]; caughtUp?: boolean; /** Only the recent part was asked for, and there is more before it. */ more?: boolean }
   | { t: 'state' } | { t: 'removed'; threadId: string } | { t: 'signed_out' }
 export const FromBrowser = z.discriminatedUnion('t', [
-  z.object({ t: z.literal('subscribe'), threadId: Id, after: z.number().int().min(0) }),
+  z.object({ t: z.literal('subscribe'), threadId: Id, after: z.number().int().min(0), /** Without anything yet, only the recent turns are needed. */ recent: z.boolean().optional() }),
   z.object({ t: z.literal('unsubscribe'), threadId: Id }),
 ])

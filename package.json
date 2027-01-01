@@ -62,6 +62,7 @@
     "test": "vitest run",
     "dev": "node scripts/build.mjs && tsx scripts/dev.ts",
     "check:live": "node scripts/build.mjs && tsx tests/live.check.ts",
+    "check:speed": "node scripts/build.mjs && tsx tests/speed.check.ts",
     "check:codex": "tsx tests/codex.check.ts",
     "check:keycloak": "node scripts/build.mjs && tsx tests/keycloak.check.ts"
   }
