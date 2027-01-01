@@ -143,11 +143,12 @@ export type Bundle = z.infer<typeof Bundle>
 const Sha = z.string().regex(/^[0-9a-f]{40,64}$/)
 export const BranchName = z.string().max(250).regex(/^[^-\x00-\x20\x7f~^:?*[\\][^\x00-\x20\x7f~^:?*[\\]*$/)
 /** The commits are those the user saw. Null leaves that copy alone. */
-export const BranchDelete = z.object({ name: BranchName, local: Sha.nullable(), remote: Sha.nullable(), force: z.boolean() })
+export const BranchDelete = z.object({ name: BranchName, local: Sha.nullable(), remote: Sha.nullable(), force: z.boolean(), /** The worktree that goes with the local branch, as the user saw it. */ worktree: z.object({ path: z.string().max(4096), changed: z.number().int().min(0) }).nullish() })
 export type BranchCopy = { sha: string; /** "content": the changes are in the default branch, but as other commits. */ merged: 'yes' | 'content' | 'no' }
 export type BranchView = {
   name: string; /** The default branch. */ base: boolean; local: BranchCopy | null; remote: BranchCopy | null; at: number; author: string; subject: string
   /** Against the default branch. */ ahead: number; behind: number; /** Commits only here, and only on the remote. */ unpushed: number; unpulled: number; /** The folder that has it checked out. */ usedIn: string | null
+  /** Set when that folder is a worktree, which is deleted with the branch: its uncommitted changes, and why it has to stay. Missing from older daemons. */ tree?: { changed: number; why: string | null } | null
 }
 export type BranchList = { base: string | null; remote: string | null; /** Why the remote could not be asked. */ error: string | null; /** Older branches left out. */ more: number; branches: BranchView[] }
 /** Whether deleting these copies leaves commits that are neither merged nor in the copy that stays. */

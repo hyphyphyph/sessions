@@ -1,12 +1,18 @@
 import { losesWork, type BranchCopy, type BranchList, type BranchView } from '../protocol/index.ts'
+import { existsSync, realpathSync, renameSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
+import { sep } from 'node:path'
 import { git, GitError, maybe, run, text } from './git.ts'
 import { each } from './projects.ts'
 import { clean } from './redact.ts'
 
-const MAX = 300, NET = 30_000, PATIENCE = 20_000
+const MAX = 300, NET = 30_000, CLEAR = 45_000, PATIENCE = 20_000
 type Ref = { sha: string; at: number; author: string; subject: string }
 /** `bases` are the commits a branch may be merged into: the default branch on the remote, then here. */
-type Repo = { remote: string | null; base: string | null; bases: string[]; local: Map<string, Ref>; there: Map<string, Ref>; used: Map<string, string> }
+type Repo = { remote: string | null; base: string | null; bases: string[]; local: Map<string, Ref>; there: Map<string, Ref>; used: Map<string, string>; trees: Tree[] }
+type Tree = { path: string; /** The repository itself, not a worktree of it. */ main: boolean; locked: boolean }
+/** Whether a session is working in a folder. */
+type Busy = (path: string) => boolean
 
 async function refs(cwd: string, prefix: string) {
   const out = await text(cwd, ['for-each-ref', '--sort=-committerdate', '--format=%(refname)%00%(objectname)%00%(committerdate:unix)%00%(authorname)%00%(symref)%00%(contents:subject)', prefix]), m = new Map<string, Ref>()
@@ -16,11 +22,33 @@ async function refs(cwd: string, prefix: string) {
 async function read(cwd: string): Promise<Repo> {
   const names = ((await maybe(cwd, ['remote'])) ?? '').split('\n').filter(Boolean), remote = names.includes('origin') ? 'origin' : names[0] ?? null
   const [local, there, trees, head] = await Promise.all([refs(cwd, 'refs/heads/'), remote ? refs(cwd, `refs/remotes/${remote}/`) : new Map<string, Ref>(), text(cwd, ['worktree', 'list', '--porcelain']), remote ? maybe(cwd, ['symbolic-ref', '-q', `refs/remotes/${remote}/HEAD`]) : null])
-  const used = new Map<string, string>()
-  for (const t of trees.split('\n\n')) { const f = t.split('\n'), at = f.find((x) => x.startsWith('worktree '))?.slice(9), b = f.find((x) => x.startsWith('branch refs/heads/'))?.slice(18); if (at && b) used.set(b, at) }
+  const used = new Map<string, string>(), all: Tree[] = []
+  for (const t of trees.split('\n\n')) { const f = t.split('\n'), at = f.find((x) => x.startsWith('worktree '))?.slice(9), b = f.find((x) => x.startsWith('branch refs/heads/'))?.slice(18); if (at) all.push({ path: at, main: !all.length, locked: f.some((x) => /^locked( |$)/.test(x)) }); if (at && b) used.set(b, at) }
   const told = head?.slice(`refs/remotes/${remote}/`.length), has = (n?: string | null) => !!n && (there.has(n) || local.has(n))
   const base = has(told) ? told! : ['main', 'master', 'trunk'].find(has) ?? [...used.keys()].find(has) ?? null
-  return { remote, base, bases: base ? [...new Set([there.get(base)?.sha, local.get(base)?.sha].filter((x) => x !== undefined))] : [], local, there, used }
+  return { remote, base, bases: base ? [...new Set([there.get(base)?.sha, local.get(base)?.sha].filter((x) => x !== undefined))] : [], local, there, used, trees: all }
+}
+const real = (p: string) => { try { return realpathSync(p) } catch { return p } }
+/** The worktree that has a branch checked out. Null for the repository itself and for the folder of the project, which always stay. */
+async function worktree(cwd: string, r: Repo, name: string, busy: Busy): Promise<BranchView['tree']> {
+  const path = r.used.get(name), t = r.trees.find((x) => x.path === path); if (!t || t.main || real(t.path) === real(cwd)) return null
+  if (t.locked) return { changed: 0, why: 'its worktree is locked' }
+  if (busy(t.path)) return { changed: 0, why: 'a session is working in it' }
+  if (r.trees.some((x) => x.path.startsWith(t.path + sep))) return { changed: 0, why: 'another worktree is inside it' }
+  if (!existsSync(t.path)) return { changed: 0, why: null } // deleted by hand, only Git still lists it
+  // Said explicitly, because settings can hide files that would be lost.
+  const s = await run(t.path, ['status', '--porcelain', '-z', '--no-renames', '--untracked-files=normal', '--ignore-submodules=none']).catch(() => null)
+  return s && !s.code ? { changed: s.out.toString().split('\0').filter(Boolean).length, why: null } : { changed: 0, why: 'its worktree could not be checked for changes' }
+}
+/** Moved aside first, so that it is gone at once or not at all. Returns what could not be deleted. */
+async function removeTree(cwd: string, path: string): Promise<string | null> {
+  const aside = `${path}.deleted-${Date.now().toString(36)}`, there = existsSync(path)
+  if (there) renameSync(path, aside)
+  try { await git(cwd, ['worktree', 'remove', '--force', '--', path]) } catch (e) { if (there) renameSync(aside, path); throw e }
+  if (!there) return null
+  const gone = rm(aside, { recursive: true, force: true, maxRetries: 2 }).then(() => null, (e) => `The worktree is removed, but some of its files could not be deleted from ${aside}: ${e.code ?? e.message}`)
+  // A very large one goes on being deleted after the answer.
+  let t: NodeJS.Timeout; return Promise.race([gone, new Promise<null>((ok) => { t = setTimeout(() => ok(null), CLEAR) })]).finally(() => clearTimeout(t))
 }
 const count = async (cwd: string, a: string, b: string) => { const [x, y] = (await text(cwd, ['rev-list', '--left-right', '--count', `${a}...${b}`])).split(/\s+/).map(Number); return { behind: x!, ahead: y! } }
 /** "content": squashed or rebased, so the commits differ, but merging the branch again would change nothing. */
@@ -29,12 +57,12 @@ async function merged(cwd: string, bases: string[], sha: string, late = () => fa
   for (const b of bases) { if (late()) break; const r = await run(cwd, ['merge-tree', '--write-tree', b, sha]); if (r.code === 0 && r.out.toString().trim() === await maybe(cwd, ['rev-parse', b + '^{tree}'])) return 'content' } // older versions of Git fail here, and the branch counts as not merged
   return 'no'
 }
-async function view(cwd: string, r: Repo, name: string, late?: () => boolean): Promise<BranchView> {
+async function view(cwd: string, r: Repo, name: string, late?: () => boolean, busy: Busy = () => false): Promise<BranchView> {
   const l = r.local.get(name), t = r.there.get(name), top = l && t ? (l.at >= t.at ? l : t) : (l ?? t)!, isBase = name === r.base
   const copy = async (x?: Ref): Promise<BranchCopy | null> => x ? { sha: x.sha, merged: isBase ? 'yes' : await merged(cwd, r.bases, x.sha, late) } : null
   const [local, same] = [await copy(l), l && t && l.sha === t.sha], there = same ? local : await copy(t)
   const apart = l && t && !same ? await count(cwd, t.sha, l.sha) : { ahead: 0, behind: 0 }, off = r.bases[0] && !isBase ? await count(cwd, r.bases[0], top.sha) : { ahead: 0, behind: 0 }
-  return { name, base: isBase, local, remote: there, at: top.at, author: top.author, subject: top.subject, ...off, unpushed: apart.ahead, unpulled: apart.behind, usedIn: r.used.get(name) ?? null }
+  return { name, base: isBase, local, remote: there, at: top.at, author: top.author, subject: top.subject, ...off, unpushed: apart.ahead, unpulled: apart.behind, usedIn: r.used.get(name) ?? null, tree: await worktree(cwd, r, name, busy) }
 }
 
 const fetching = new Map<string, Promise<string | null>>()
@@ -44,20 +72,28 @@ function refresh(cwd: string, remote: string) {
   const p = git(cwd, ['fetch', '--prune', '--no-tags', '--no-recurse-submodules', '--quiet', '--', remote], undefined, NET).then(() => null, (e) => e.message as string).finally(() => fetching.delete(cwd))
   fetching.set(cwd, p); return p
 }
-export async function listBranches(cwd: string, fetch: boolean): Promise<BranchList> {
+export async function listBranches(cwd: string, fetch: boolean, busy?: Busy): Promise<BranchList> {
   let r = await read(cwd), error: string | null = null
   if (fetch && r.remote) { error = await refresh(cwd, r.remote); r = await read(cwd) }
   const newest = (n: string) => Math.max(r.local.get(n)?.at ?? 0, r.there.get(n)?.at ?? 0), names = [...new Set([...r.local.keys(), ...r.there.keys()])].sort((a, b) => Number(b === r.base) - Number(a === r.base) || newest(b) - newest(a)), end = Date.now() + PATIENCE
-  return { base: r.base, remote: r.remote, error, more: Math.max(0, names.length - MAX), branches: await each(names.slice(0, MAX), (n) => view(cwd, r, n, () => Date.now() > end)) }
+  return { base: r.base, remote: r.remote, error, more: Math.max(0, names.length - MAX), branches: await each(names.slice(0, MAX), (n) => view(cwd, r, n, () => Date.now() > end, busy)) }
 }
 
-/** Deletes exactly the commits that were shown. `force` is needed when commits would be left nowhere. */
-export async function deleteBranch(cwd: string, p: { name: string; local: string | null; remote: string | null; force: boolean }) {
+/** Deletes exactly the commits that were shown, and the worktree of the branch. `force` is needed when commits or uncommitted changes would be lost. */
+export async function deleteBranch(cwd: string, p: { name: string; local: string | null; remote: string | null; force: boolean; worktree?: { path: string; changed: number } | null }, busy: Busy = () => false) {
   const r = await read(cwd), { name } = p, l = r.local.get(name), t = r.there.get(name)
   if (!p.local && !p.remote) throw new GitError('Nothing was chosen to delete.')
   if (!r.base || name === r.base) throw new GitError(r.base ? `${name} is the default branch.` : 'The default branch of this repository is not known.')
   if ((p.local && l?.sha !== p.local) || (p.remote && t?.sha !== p.remote)) throw new GitError(`${name} has changed since it was shown. Look at it again.`)
-  if (p.local && r.used.has(name)) throw new GitError(`${name} is checked out in ${r.used.get(name)}.`)
+  const path = p.local ? r.used.get(name) : undefined
+  const check = async (r: Repo) => {
+    const t = await worktree(cwd, r, name, busy)
+    if (!t || p.worktree?.path !== path || r.used.get(name) !== path) throw new GitError(`${name} is checked out in ${path}.`)
+    if (t.why) throw new GitError(`${name} cannot be deleted: ${t.why}.`)
+    if (t.changed !== p.worktree!.changed) throw new GitError(`The files in the worktree of ${name} have changed since it was shown. Look at it again.`)
+    if (t.changed && !p.force) throw new GitError(`The worktree of ${name} has uncommitted changes.`)
+  }
+  if (path) await check(r)
   if (!p.force) {
     const v = await view(cwd, r, name)
     // The other copy only counts as a safe place if it is really still there.
@@ -67,6 +103,6 @@ export async function deleteBranch(cwd: string, p: { name: string; local: string
   if (p.remote) await git(cwd, ['push', '--no-verify', '--quiet', `--force-with-lease=refs/heads/${name}:${p.remote}`, '--', r.remote!, `:refs/heads/${name}`], undefined, NET).catch((e) => { throw new GitError(`${r.remote} did not delete it: ${e.message}`) })
   let error: string | null = null
   // Git itself also refuses a branch that is being rebased or bisected.
-  if (p.local) try { if (await maybe(cwd, ['rev-parse', '--verify', `refs/heads/${name}`]) !== p.local) throw new GitError(`${name} has a new commit.`); await git(cwd, ['branch', '-D', '--quiet', '--', name]) } catch (e: any) { if (!p.remote) throw e; error = `Deleted on ${r.remote}, but not here: ${e.message}` }
+  if (p.local) try { if (await maybe(cwd, ['rev-parse', '--verify', `refs/heads/${name}`]) !== p.local) throw new GitError(`${name} has a new commit.`); if (path) { await check(await read(cwd)); error = await removeTree(cwd, path) } await git(cwd, ['branch', '-D', '--quiet', '--', name]) } catch (e: any) { if (!p.remote) throw e; error = `Deleted on ${r.remote}, but not here: ${e.message}` }
   return { error }
 }

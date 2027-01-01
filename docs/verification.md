@@ -32,7 +32,7 @@ Every pull request and push to `main` runs the tests, builds the Docker image an
 ## Known limits in 0.1
 
 - Two sessions cannot run in the same checkout at once. The second is refused; start it in a new worktree to work in parallel.
-- Worktrees are not cleaned up automatically, and schedules cannot use them.
+- Worktrees stay until their branch is deleted on the Branches page, and schedules cannot use them.
 - Submodules, changed symbolic links, shallow clones and changes over 10 MB cannot move between machines.
 - One follow-up can be queued per session. It is sent only after a turn that completed; otherwise it waits for you.
 - Codex plan mode is a read-only turn. It has no separate plan approval; send the next message without Plan to start the work.
