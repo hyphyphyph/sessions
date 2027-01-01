@@ -12,6 +12,7 @@ export type LinkHandlers = {
   connected(machineId: string): Promise<void>
   disconnected(machineId: string): Promise<void>
   events(machineId: string, events: DaemonEvent[]): Promise<void>
+  terminal(machineId: string, m: Extract<ToHub, { owner: string }>): void
 }
 
 export class Links {
@@ -23,6 +24,9 @@ export class Links {
     this.beat = setInterval(() => { for (const l of this.links.values()) { if (!l.alive) l.ws.terminate(); else { l.alive = false; l.ws.ping() } } }, 15_000)
   }
   online(id: string) { return this.links.get(id)?.ready ?? false }
+  ready() { return [...this.links].filter(([, l]) => l.ready).map(([id]) => id) }
+  /** Without an answer. Lost if the machine is offline. */
+  tell(id: string, m: ToDaemon) { const l = this.links.get(id); if (l?.ready) l.ws.send(JSON.stringify(m)) }
   close() { clearInterval(this.beat); for (const l of this.links.values()) l.ws.terminate() }
   drop(id: string, code: number, why: string) { this.links.get(id)?.ws.close(code, why) }
 
@@ -52,7 +56,8 @@ export class Links {
         else if (m.t === 'events') {
           await this.h.events(machineId, m.events)
           if (m.events.length) send({ t: 'ack', upTo: m.events.at(-1)!.n })
-        } else {
+        } else if (m.t !== 'res') this.h.terminal(machineId, m)
+        else {
           const w = link.pending.get(m.id)
           if (!w) return
           link.pending.delete(m.id); clearTimeout(w.timer)

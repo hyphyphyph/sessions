@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { WebSocket } from 'ws'
 import { effortsOf, HOME, imageType, LIMITS, type Attachment, type Checkout, type Mode, type Permission, type Profile } from '../protocol/index.ts'
-import type { DaemonEvent, EventBody, HandoffPreview, Inspection, Inventory, MachineView, ProjectView, RunOutcome, ScheduleEdit, ScheduleRun, ScheduleTarget, ScheduleView, Target, TargetLabel, ThreadEvent, ThreadSummary, ToBrowser } from '../protocol/index.ts'
+import type { DaemonEvent, EventBody, FromBrowser, HandoffPreview, Inspection, Inventory, MachineView, ProjectView, RunOutcome, ScheduleEdit, ScheduleRun, ScheduleTarget, ScheduleView, Target, TargetLabel, ThreadEvent, ThreadSummary, ToBrowser, ToHub } from '../protocol/index.ts'
 import type { Config } from './config.ts'
 import type { Db, Q } from './db.ts'
 import { Links, RemoteError, UncertainError } from './links.ts'
@@ -31,12 +31,14 @@ export class Service {
   constructor(private cfg: Config, public db: Db) {
     this.links = new Links({
       inventory: async (id, inv) => { await db.rows('update machines set inventory=$2, last_seen=now() where id=$1', [id, inv]); this.pokeMachine(id) },
-      connected: (id) => this.reconcileMachine(id),
+      connected: async (id) => { this.kept.delete(id); await this.keepTerminals(); await this.reconcileMachine(id) },
       disconnected: async (id) => {
         await db.rows('update machines set last_seen=now() where id=$1', [id])
         await db.rows(`update runs set status='unknown' where machine_id=$1 and status in ('dispatching','running')`, [id])
+        for (const [k, t] of this.terms) if (t.machineId === id) { this.terms.delete(k); this.send(t.c, { t: 'term_gone', machineId: id, why: 'offline' }) }
         this.pokeMachine(id)
       },
+      terminal: (id, m) => this.fromTerminal(id, m),
       events: (id, ev) => this.ingest(id, ev),
     }, cfg.RPC_TIMEOUT_MS)
   }
@@ -77,7 +79,51 @@ export class Service {
       }
       if (userId) this.send(c, { t: 'state' })
     }
+    await this.keepTerminals()
   }
+
+  // ---------- terminals ----------
+  /** Who is looking at which terminal. Each person has one on a machine, shown in one place at a time. */
+  private terms = new Map<string, { machineId: string; c: Client }>()
+  /** Whose terminals each machine was last told to keep. */
+  private kept = new Map<string, string>()
+  /** Ends terminals of people without access, also ones nobody is looking at, and after the hub or the machine was away. */
+  private async keepTerminals() {
+    const rows = await this.db.rows(`select m.id, array(select a.user_id::text from machine_access a where a.machine_id=m.id order by 1) as owners from machines m where m.id=any($1) and m.inventory->'terminal' is not null`, [this.links.ready()])
+    for (const r of rows) {
+      const now = r.owners.join(); if (this.kept.get(r.id) === now) continue
+      this.kept.set(r.id, now)
+      this.links.call(r.id, 'terminal.keep', { owners: r.owners }).catch(() => { if (this.kept.get(r.id) === now) this.kept.delete(r.id) })
+    }
+  }
+  private fromTerminal(machineId: string, m: Extract<ToHub, { owner: string }>) {
+    const k = machineId + ' ' + m.owner, t = this.terms.get(k); if (!t) return
+    if (m.t === 'term') return this.send(t.c, { t: 'term', machineId, data: m.data, reset: m.reset, fresh: m.fresh })
+    this.terms.delete(k); this.send(t.c, { t: 'term_end', machineId, code: m.code })
+  }
+  async terminal(c: Client, m: Extract<FromBrowser, { machineId: string }>) {
+    const { machineId } = m, owner = c.user.id, k = machineId + ' ' + owner
+    if (m.t !== 'term_open') {
+      if (this.terms.get(k)?.c !== c) return // shown elsewhere by now, or access has ended
+      if (m.t === 'term_leave') this.terms.delete(k)
+      const { machineId: _, ...rest } = m; return this.links.tell(machineId, { ...rest, owner })
+    }
+    const gone = (message: string) => this.send(c, { t: 'term_gone', machineId, why: 'error', message })
+    const r = await this.db.one('select m.inventory from machines m join machine_access a on a.machine_id=m.id where a.user_id=$1 and m.id=$2 and m.revoked_at is null', [owner, machineId])
+    if (!r) return gone('That machine is not available to you.')
+    if (!this.links.online(machineId)) return this.send(c, { t: 'term_gone', machineId, why: 'offline' })
+    if (!(r.inventory as Inventory | null)?.terminal) return gone('This machine cannot open a terminal. Its daemon may need an update.')
+    if (c.ws.readyState !== 1) return
+    const had = this.terms.get(k); if (had && had.c !== c) this.send(had.c, { t: 'term_gone', machineId, why: 'taken' })
+    const mine = { machineId, c }; this.terms.set(k, mine)
+    try {
+      const { created } = await this.links.call(machineId, 'terminal.open', { owner, cols: m.cols, rows: m.rows })
+      if (created) await this.audit(owner, 'terminal.opened', machineId)
+      if (!(await this.canUse(owner, machineId))) { this.kept.delete(machineId); await this.keepTerminals() } // access ended while it opened
+    } catch (e: any) { if (this.terms.get(k) === mine) { this.terms.delete(k); this.send(c, this.links.online(machineId) ? { t: 'term_gone', machineId, why: 'error', message: e.message } : { t: 'term_gone', machineId, why: 'offline' }) } }
+  }
+  /** The browser is gone. The shells go on. */
+  leaveTerminals(c: Client) { for (const [k, t] of this.terms) if (t.c === c) { this.terms.delete(k); this.links.tell(t.machineId, { t: 'term_leave', owner: c.user.id }) } }
 
   // ---------- browser fan-out ----------
   send(c: Client, m: ToBrowser) {

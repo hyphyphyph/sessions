@@ -10,6 +10,7 @@ export class Link {
   onBuild: (build?: string) => void = () => {}
   constructor(private r: Runner, private hub: string, private bearer: string) {
     r.onEvent = () => this.pump()
+    r.terminals.send = (m) => this.send(m)
     r.onInventory = (now) => { if (now) this.send({ t: 'inventory', inventory: now }); else void r.inventory().then((inventory) => this.send({ t: 'inventory', inventory })) }
   }
   private send(m: ToHub) { if (this.ready && this.ws?.readyState === 1) this.ws.send(JSON.stringify(m)) }
@@ -36,6 +37,7 @@ export class Link {
       const m = p.data
       if (m.t === 'welcome') { console.log('connected to', this.hub); this.ready = true; this.r.images = !!m.images; this.sent = 0; this.inFlight = false; this.delay = 500; this.pump(); this.onBuild(m.build) }
       else if (m.t === 'ack') { this.r.store.ack(m.upTo); this.sent = m.upTo; this.inFlight = false; this.pump() }
+      else if (m.t !== 'req') this.r.terminals.handle(m)
       else {
         const reply = (x: { ok: true; data: unknown } | { ok: false; error: string }) => {
           // Flush earlier events first so the hub sees them before this response.
@@ -53,7 +55,7 @@ export class Link {
     ws.on('close', (code, why) => {
       clearInterval(watch)
       if (this.ws !== ws) return
-      this.ready = false; this.inFlight = false
+      this.ready = false; this.inFlight = false; this.r.terminals.leaveAll()
       if (code === 4401) { console.error('This machine was disconnected by an administrator. Stopping its work.'); this.delay = 60_000; void this.r.stopAll('interrupted') }
       if (code === 4426) { console.error('Version mismatch:', why.toString(), '- update this daemon from the hub.'); this.delay = 60_000; this.onBuild(why.toString().match(/build ([0-9a-f]{64})/)?.[1]) }
       if (this.stopped) return

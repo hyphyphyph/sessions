@@ -3,7 +3,7 @@ import * as dialog from '@zag-js/dialog'
 import * as listbox from '@zag-js/listbox'
 import * as tree from '@zag-js/tree-view'
 import { normalizeProps, useMachine } from '@zag-js/solid'
-import { batch, createComputed, createEffect, createMemo, createSignal, createUniqueId, For, Match, on, onCleanup, onMount, Show, Switch, untrack, type JSX } from 'solid-js'
+import { batch, createComputed, createEffect, createMemo, createSignal, createUniqueId, ErrorBoundary, For, lazy, Match, on, onCleanup, onMount, Show, Suspense, Switch, untrack, type JSX } from 'solid-js'
 import { render } from 'solid-js/web'
 import './style.css'
 import { HOME } from '../protocol/index.ts'
@@ -77,6 +77,7 @@ function Main(p: { s: State; t?: ThreadSummary; children: JSX.Element }) {
     { id: 'new', label: 'New session', icon: 'plus', run: () => go('/new') }, { id: 'project', label: 'New project', icon: 'folder', run: () => go('/new-project') }, { id: 'free', label: 'New session without a project', icon: 'host', quiet: true, run: () => go('/new/home') },
     ...projects().map((x) => ({ id: 'in:' + x.id, label: `New session in ${x.name}`, icon: 'plus' as const, quiet: true, run: () => go('/p/' + x.id) })),
     ...projects().map((x) => ({ id: 'br:' + x.id, label: `Branches of ${x.name}`, icon: 'branch' as const, quiet: true, run: () => go(`/p/${x.id}/branches`) })),
+    ...usable().filter((m) => m.inventory?.terminal).map((m) => ({ id: 'term:' + m.id, label: `Terminal on ${m.name}`, icon: 'term' as const, quiet: usable().length > 1, run: () => go(`/m/${m.id}/terminal`) })),
     ...(p.t ? [{ id: 'move', label: 'Continue on another login or machine', icon: 'swap' as const, run: () => setSheet('move') }, ...(p.t.projectId ? [{ id: 'diff', label: 'Show changes', icon: 'diff' as const, run: () => setSheet('diff') }] : []), { id: 'opts', label: 'Session options', icon: 'more' as const, run: () => setSheet('thread') }] : []),
     { id: 'schedules', label: 'Schedules', icon: 'clock', run: () => go('/schedules') }, { id: 'usage', label: 'Usage', icon: 'gauge', run: () => setSheet('usage') }, { id: 'machines', label: 'Machines', icon: 'host', run: () => setSheet('machines') }, { id: 'user', label: 'Settings', icon: 'tune', run: () => setSheet('user') }, { id: 'keys', label: 'Keyboard shortcuts', icon: 'cmd', key: KEY.keys, run: () => setSheet('keys') },
   ]
@@ -84,7 +85,7 @@ function Main(p: { s: State; t?: ThreadSummary; children: JSX.Element }) {
     <Sidebar s={p.s} many={usable().length > 1} />
     <section class="main">{p.children}</section><Told />
     <Switch>
-      <Match when={sheet() === 'machines'}><Machines s={p.s} onBack={close} onAdd={() => setSheet('enroll')} /></Match>
+      <Match when={sheet() === 'machines'}><Machines s={p.s} onBack={close} onAdd={() => setSheet('enroll')} onTerminal={(id) => { close(); go(`/m/${id}/terminal`) }} /></Match>
       <Match when={sheet() === 'usage'}><UsageSheet onClose={close} /></Match>
       <Match when={sheet() === 'enroll'}><Enroll onClose={() => setSheet('machines')} /></Match>
       <Match when={sheet() === 'move' && p.t} keyed>{(t) => <MoveSheet t={t} draft={local.get('draft:' + t.id)} onClose={close} onDone={(sent) => { if (sent) local.set('draft:' + t.id, ''); close() }} />}</Match>
@@ -126,6 +127,12 @@ function InProject() {
 function ProjectBranches() {
   const params = useParams(), x = createMemo(() => projects().find((x) => x.id === params.id)), m = createMemo(() => usable().find((m) => m.id === x()?.machineId))
   return <Show when={x()} keyed fallback={<Gone />}>{(x) => <><Title>{x.name}</Title><Branches p={x} machine={m()} /></>}</Show>
+}
+// Its library is large, so it is only fetched when a terminal is opened.
+const Terminal = lazy(() => import('./terminal.tsx'))
+function OnMachine() {
+  const params = useParams(), m = createMemo(() => usable().find((m) => m.id === params.id)), mid = createMemo(() => m()?.id)
+  return <Show when={mid()} keyed fallback={<><header class="top row"><Nav /></header><div class="center"><h2>This machine is not available</h2><p class="mut">It was removed, or you no longer have access to it.</p></div></>}>{(_) => <ErrorBoundary fallback={<><Title>Terminal</Title><div class="center"><p>The terminal could not be loaded.</p><button class="primary" onClick={() => location.reload()}>Try again</button></div></>}><Suspense fallback={<><Title>Terminal</Title><p class="center mut">Loading…</p></>}><Terminal m={m()!} nav={<Nav />} /></Suspense></ErrorBoundary>}</Show>
 }
 function Open() {
   const { id, t } = useThread()
@@ -369,5 +376,5 @@ function UserMenu(p: { s: State; onClose: () => void; onKeys: () => void }) {
 }
 
 // Only links made with <A> are the router's: signing in and exports are pages of the hub itself.
-render(() => <Router root={App} explicitLinks><Route path="/" component={Home} /><Route path="/new" component={New} /><Route path="/new/home" component={NewFree} /><Route path="/new-project" component={NewProject} /><Route path="/p/:id" component={InProject} matchFilters={{ id: ID }} /><Route path="/p/:id/branches" component={ProjectBranches} matchFilters={{ id: ID }} /><Route path="/schedules" component={() => <Usable><Title>Schedules</Title><Schedules projects={projects()} schedules={hub.state!.schedules} machines={usable()} /></Usable>} /><Route path="/s/:id" component={Open} matchFilters={{ id: ID }} /><Route path="*" component={Home} /></Router>, document.getElementById('root')!)
+render(() => <Router root={App} explicitLinks><Route path="/" component={Home} /><Route path="/new" component={New} /><Route path="/new/home" component={NewFree} /><Route path="/new-project" component={NewProject} /><Route path="/p/:id" component={InProject} matchFilters={{ id: ID }} /><Route path="/p/:id/branches" component={ProjectBranches} matchFilters={{ id: ID }} /><Route path="/schedules" component={() => <Usable><Title>Schedules</Title><Schedules projects={projects()} schedules={hub.state!.schedules} machines={usable()} /></Usable>} /><Route path="/m/:id/terminal" component={OnMachine} matchFilters={{ id: ID }} /><Route path="/s/:id" component={Open} matchFilters={{ id: ID }} /><Route path="*" component={Home} /></Router>, document.getElementById('root')!)
 if ('serviceWorker' in navigator && import.meta.env.PROD) navigator.serviceWorker.register('/sw.js').catch(() => {})

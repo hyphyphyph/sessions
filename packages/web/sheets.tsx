@@ -95,14 +95,14 @@ export function ProjectSheet(p: { p: ProjectView; ms: MachineView[]; onClose: ()
     <div class="actions"><Show when={x.empty}><button type="button" class="danger" disabled={busy()} title="The folder on the machine stays" onClick={() => void act(() => api('DELETE', `/api/projects/${x.id}`), p.onRemoved)}>Remove project</button></Show><button class="primary push" disabled={busy() || !name().trim() || !cid()}>Save</button></div></form></Sheet>
 }
 
-export function Machines(p: { s: State; onBack: () => void; onAdd: () => void }) {
+export function Machines(p: { s: State; onBack: () => void; onAdd: () => void; onTerminal: (id: string) => void }) {
   const [acc, setAcc] = createSignal<MachineView | null>(null), [checking, setChecking] = createSignal(''), [err, setErr] = createSignal('')
   const check = (id: string) => { setChecking(id); setErr(''); api('POST', `/api/machines/${id}/check`, {}).catch((e) => setErr(e.message)).finally(() => setChecking('')) }
   return <Sheet title="Machines" onClose={p.onBack} side>
     <Show when={p.s.me.isAdmin}><button class="line" style={{ 'justify-self': 'start' }} onClick={p.onAdd}><Icon n="plus" />Add machine</button></Show><Err m={err()} />
     <Show when={!p.s.machines.length}><p>{p.s.me.isAdmin ? 'No machines yet. Add one to start.' : `No machine is assigned to you. Ask ${p.s.contact} for access.`}</p></Show>
     <div><For each={p.s.machines}>{(m) => <div class="machine">
-      <div class="row wrap"><span class={'dot ' + (m.online ? 'on' : '')} /><b>{m.name}</b><small>{m.revoked ? 'Disconnected' : m.online ? 'Online' : `Offline · last seen ${ago(m.lastSeen)}`}</small><span class="push row" style={{ gap: '4px' }}><Show when={m.online}><button class="quiet" disabled={checking() === m.id} onClick={() => check(m.id)}>{checking() === m.id ? 'Checking…' : 'Check'}</button></Show><Show when={p.s.me.isAdmin && !m.revoked}><button class="quiet" onClick={() => setAcc(m)}>Access</button></Show></span></div>
+      <div class="row wrap"><span class={'dot ' + (m.online ? 'on' : '')} /><b>{m.name}</b><small>{m.revoked ? 'Disconnected' : m.online ? 'Online' : `Offline · last seen ${ago(m.lastSeen)}`}</small><span class="push row" style={{ gap: '4px' }}><Show when={m.online && m.granted && m.inventory?.terminal}><button class="quiet" onClick={() => p.onTerminal(m.id)}><Icon n="term" />Terminal</button></Show><Show when={m.online}><button class="quiet" disabled={checking() === m.id} onClick={() => check(m.id)}>{checking() === m.id ? 'Checking…' : 'Check'}</button></Show><Show when={p.s.me.isAdmin && !m.revoked}><button class="quiet" onClick={() => setAcc(m)}>Access</button></Show></span></div>
       <small>{m.inventory ? `Runs as ${m.inventory.osUser} on ${m.inventory.hostname} · daemon ${m.inventory.daemonVersion}` : 'Has not connected yet'} · {m.fingerprint}</small>
       <UpdateNote m={m} />
       <Show when={!m.granted}><small>You administer this machine but cannot run work on it.</small></Show>

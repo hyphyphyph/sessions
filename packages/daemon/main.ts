@@ -127,7 +127,7 @@ async function run() {
   let closing = false
   const stop = async () => { if (closing) return; closing = r.closing = true; clearInterval(t); await r.stopAll('interrupted'); await link.stop(); process.exit(0) }
   const up = new Updater(cfg.hub, {
-    busy: () => r.active.size > 0 || r.calls > 0, changed: () => r.onInventory(), restart: () => void stop(), // systemd starts it again
+    busy: () => r.active.size > 0 || r.calls > 0 || r.terminals.busy(), changed: () => r.onInventory(), restart: () => void stop(), // systemd starts it again
     prepare: () => import('@anthropic-ai/claude-agent-sdk').catch(() => {}), // kept in memory: npm may replace the files under a running turn
   })
   r.self = () => ({ build: up.build, selfUpdate: up.able, update: up.state }); r.onUpdate = () => up.retry(); link.onBuild = (b) => up.offer(b)
