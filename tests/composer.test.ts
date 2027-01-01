@@ -13,7 +13,7 @@ const msg = (text: string, o = {}) => ({ text, actionId: 'm' + Math.random(), ..
 
 test('images reach the agent, stay private to their owner, and are checked by content', async () => {
   const data = await png(), a = await upload(w.admin, data); expect(a.status).toBe(200)
-  expect((await upload(w.admin, Buffer.from('<svg onload=alert(1)>'))).status).toBe(400); expect((await upload(w.admin, data, 'image/svg+xml')).status).toBe(400); expect((await upload(w.admin, Buffer.concat([data, Buffer.alloc(4_100_000)]))).status).toBe(413)
+  expect((await upload(w.admin, Buffer.from('<svg onload=alert(1)>'))).body.mime).toBe('application/octet-stream'); expect((await upload(w.admin, data, 'image/svg+xml')).body.mime).toBe('image/png'); expect((await upload(w.admin, Buffer.concat([data, Buffer.alloc(4_100_000)]))).status).toBe(413)
   const sam = await new Client(w.origin).login('sam'); expect((await sam.req('GET', `/api/attachments/${a.body.id}`)).status).toBe(404)
   const { id } = await w.admin.ok('POST', '/api/threads', { target: await w.target('snotrock'), ...msg('', { attachments: [a.body.id], effort: 'high', mode: 'plan' }) }); await w.admin.idle(id)
   expect(await w.admin.text(id)).toContain(`Plan mode. Effort high. Images: trace.png ${data.length}B.`); expect((await w.admin.events(id))[0]!.body).toMatchObject({ attachments: [{ name: 'trace.png' }], mode: 'plan' })

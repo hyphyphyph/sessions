@@ -95,7 +95,7 @@ export const claude: Adapter = {
       q = sdk.query({
         prompt: input(),
         options: {
-          cwd: c.cwd, env: c.env, pathToClaudeCodeExecutable: c.profile.command, model: c.model ?? undefined, resume: c.nativeId ?? undefined,
+          cwd: c.cwd, env: c.env, pathToClaudeCodeExecutable: c.profile.command, model: c.model ?? undefined, resume: c.nativeId ?? undefined, additionalDirectories: c.files ? [c.files] : undefined,
           settingSources: c.home ? [] : ['project'], /* there, they would be the user's own settings */ effort: (c.effort as 'low' | null) ?? undefined, permissionMode: planning ? 'plan' : claudeMode(), includePartialMessages: true, forwardSubagentText: c.nested, disallowedTools: DISALLOWED,
           systemPrompt: { type: 'preset', preset: 'claude_code', append: SHOW(c.home) + (c.tools ? '\n\n' + c.tools.about : '') },
           ...(c.tools ? { mcpServers: { sessions: { type: 'stdio' as const, command: c.tools.command, args: c.tools.args, alwaysLoad: true } }, allowedTools: ['mcp__sessions'] /* the daemon asks by itself */ } : {}),

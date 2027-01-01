@@ -9,7 +9,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { extname, join, normalize } from 'node:path'
 import { createHash, randomInt } from 'node:crypto'
 import { z } from 'zod'
-import { BranchDelete, BranchName, ScheduleEdit, Effort, FolderPath, FromBrowser, Id, imageType, Mode, LIMITS, Model, Permission, ProjectName, Target } from '../protocol/index.ts'
+import { BranchDelete, BranchName, ScheduleEdit, Effort, FolderPath, FromBrowser, FILE_TYPE, Id, imageType, isImage, Mode, LIMITS, Model, Permission, ProjectName, Target } from '../protocol/index.ts'
 import type { Config } from './config.ts'
 import { Db } from './db.ts'
 import { Auth, type Env } from './auth.ts'
@@ -52,8 +52,8 @@ export async function startHub(cfg: Config) {
   })
   // Not the downloads: machines compare those with a checksum.
   const packed = compress(); app.use((c, next) => c.req.path.startsWith('/download/') ? next() : packed(c, next))
-  const small = bodyLimit({ maxSize: 1_000_000, onError: () => fail(413, 'That is too large to send.') }), image = bodyLimit({ maxSize: LIMITS.imageBytes, onError: () => fail(413, 'Images can be up to 4 MB.') })
-  app.use((c, next) => (c.req.path === '/api/attachments' ? image : small)(c, next))
+  const small = bodyLimit({ maxSize: 1_000_000, onError: () => fail(413, 'That is too large to send.') }), attached = bodyLimit({ maxSize: LIMITS.attachBytes, onError: () => fail(413, 'Files can be up to 10 MB.') })
+  app.use((c, next) => (c.req.path === '/api/attachments' ? attached : small)(c, next))
 
   app.get('/healthz', async (c) => { await db.one('select 1'); return c.text('ok') })
   app.get('/auth/login', (c) => loginLimit(ip(c)) ? auth.login(c) : fail(429, 'Too many attempts.'))
@@ -132,10 +132,10 @@ export async function startHub(cfg: Config) {
   api.delete('/threads/:id/queue/:action', async (c) => { await svc.unqueue(c.get('user'), uuid(c), c.req.param('action')); return c.json({ ok: true }) })
   api.post('/threads/:id/queue/send', async (c) => { await svc.sendQueued(c.get('user'), uuid(c)); return c.json({ ok: true }) })
   api.post('/attachments', async (c) => {
-    const u = c.get('user'), mime = c.req.header('content-type') ?? '', data = Buffer.from(await c.req.arrayBuffer())
-    if (imageType(data) !== mime) return fail(400, 'Attach a PNG, JPEG, WebP or GIF image.')
-    if ((await db.one('select count(*)::int as n from attachments where owner=$1 and thread_id is null', [u.id])).n >= 40) return fail(429, 'Too many unsent images. Send or remove some first.')
-    const name = (c.req.query('name') ?? 'image').replace(/[^\w. -]/g, '_').slice(0, 120) || 'image'
+    const u = c.get('user'), data = Buffer.from(await c.req.arrayBuffer()), mime = imageType(data) ?? FILE_TYPE
+    if (mime !== FILE_TYPE && data.length > LIMITS.imageBytes) return fail(413, 'Images can be up to 4 MB.')
+    if ((await db.one('select count(*)::int as n from attachments where owner=$1 and thread_id is null', [u.id])).n >= 40) return fail(429, 'Too many unsent files. Send or remove some first.')
+    const name = [...(c.req.query('name') ?? '').replace(/[^\p{L}\p{M}\p{N}_. -]/gu, '_')].slice(0, 120).join('') || (mime === FILE_TYPE ? 'file' : 'image')
     return c.json(await db.one('insert into attachments(owner,name,mime,size,data) values ($1,$2,$3,$4,$5) returning id, name, mime, size', [u.id, name, mime, data.length, data]))
   })
   api.get('/attachments/:id', async (c) => {
@@ -143,6 +143,7 @@ export async function startHub(cfg: Config) {
     if (!a) return fail(404, 'Not found.')
     if (a.thread_id) await svc.thread(u.id, a.thread_id)
     c.header('content-type', a.mime)
+    if (!isImage(a)) c.header('content-disposition', `attachment; filename*=UTF-8''${encodeURIComponent(a.name)}`) // never opened as a page of this site
     return c.body(a.data)
   })
   api.delete('/attachments/:id', async (c) => { await db.rows('delete from attachments where id=$1 and owner=$2 and thread_id is null', [uuid(c), c.get('user').id]); return c.json({ ok: true }) })

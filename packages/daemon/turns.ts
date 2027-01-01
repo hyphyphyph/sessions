@@ -5,6 +5,7 @@ import { connect, type Socket } from 'node:net'
 import { join } from 'node:path'
 import type { RpcParams, SubAsk } from '../protocol/index.ts'
 import { DATA_DIR, type LocalProfile } from './config.ts'
+import { sweepFiles } from './files.ts'
 import { baseEnv, exec, OWNED, owned, procId, quiesce } from './env.ts'
 import type { RunRow, Store, TurnRow } from './store.ts'
 import { lines, socketAt, tell, type FromTurn, type Hub, type Orders, type Spec, type ToTurn } from './wire.ts'
@@ -35,8 +36,10 @@ export class Turns {
     if (!this.store.begin({ id: run.runId, thread: run.threadId, generation: run.generation, checkout: c.id }, { path: c.path, sock: 'r' + randomUUID().replaceAll('-', '').slice(0, 12), unit, spec: JSON.stringify(spec) })) return false
     const t = this.know(this.store.run(run.runId)!); this.launch(t); void this.follow(t); return true
   }
-  async order(method: Orders, p: { runId: string; generation: number }): Promise<{ ok: true }> {
+  async order(method: Orders, p: { runId: string; generation: number; files?: unknown[] }): Promise<{ ok: true }> {
     const t = this.live.get(p.runId); if (!t || t.run.generation !== p.generation || !this.store.isRunning(p.runId)) throw new Error('This turn is not running.')
+    // One started before this daemon may be of an older version, which would drop the files without a word. The message then waits for the next turn.
+    if (p.files?.length && !t.child) throw new Error('This turn cannot take files.')
     await Promise.race([t.met, wait(10_000)])
     if (!t.conn) throw new Error(this.live.has(p.runId) ? 'This turn cannot be reached right now. Try again.' : 'This turn is not running.')
     const id = ++this.n
@@ -137,7 +140,7 @@ export class Turns {
       if (r?.spec && !this.alive(t) && Date.now() - run.started < 120_000) this.launch(t)
       settled.push(r ? (void this.follow(t), Promise.race([t.met, wait(5000)])) : this.lost(t)) // one of a daemon from before turns had their own process
     }
-    await Promise.all(settled)
+    await Promise.all(settled); sweepFiles()
     void this.sweep().catch((e) => console.error('Looking for leftovers failed:', e.message))
   }
   private async sweep() {
