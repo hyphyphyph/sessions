@@ -43,6 +43,16 @@ const spreads = (id: string, on: boolean) => { const l = new Set([...spread()].f
 /** The session it is listed under, unless it is pinned or only one of the two is archived. */
 const above = (t: ThreadSummary) => { const up = t.parentId && !t.pinned ? threads().find((x) => x.id === t.parentId) : undefined; return up && up.archived === t.archived ? up : undefined }
 
+/** What people see before they sign in. The text follows ISO 24495-1, plain language: what JibJarb is, then what to do next. */
+const Welcome = () => <div class="app"><main class="welcome">
+  <img src="/logo.svg" alt="" width="96" height="96" />
+  <h1>JibJarb</h1>
+  <p>JibJarb lets you manage agents across all your machines from one place. Start a session on one agent, switch it to another, or move it to a different machine, from either your computer or your phone.</p>
+  <Show when={location.search.includes('error=signin')}><Err m="Sign-in did not complete. Try again." /></Show>
+  <a class="btn primary" href="/auth/login">Sign in</a>
+  <small class="mut">No account? Ask whoever runs {location.host}.</small>
+</main></div>
+
 /** What every page shares: the connection, the sidebar, shortcuts and dialogs. */
 function App(p: RouteSectionProps) {
   const go = useGo(), visit = useOpen(), { id, t } = useThread()
@@ -71,7 +81,7 @@ function App(p: RouteSectionProps) {
   })
   return <Switch fallback={<div class="app"><p class="center mut">Loading…</p></div>}>
     <Match when={auth() === 'unreachable'}><div class="app"><div class="center"><h2>The hub cannot be reached</h2><p class="mut">Check your connection. Work already running continues on its machine.</p><button class="primary" onClick={() => location.reload()}>Try again</button></div></div></Match>
-    <Match when={auth() === 'out'}><div class="app"><div class="center"><img src="/logo.svg" alt="" width="96" height="96" /><h2>Sign in to JibJarb</h2><p class="mut">{location.host}</p><Show when={location.search.includes('error=signin')}><Err m="Sign-in did not complete. Try again." /></Show><a class="btn primary" href="/auth/login">Sign in with your organization</a></div></div></Match>
+    <Match when={auth() === 'out'}><Welcome /></Match>
     <Match when={hub.state} keyed>{(s) => <Main s={s} t={t()}>{p.children}</Main>}</Match>
   </Switch>
 }
