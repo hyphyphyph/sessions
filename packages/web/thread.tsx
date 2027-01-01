@@ -1,10 +1,10 @@
 import { createComputed, createEffect, createMemo, createSignal, For, Index, Match, on, onCleanup, onMount, Show, Switch, untrack } from 'solid-js'
 import { createStore, reconcile, unwrap } from 'solid-js/store'
-import type { Attachment, FileDiff, ThreadSummary } from '../protocol/index.ts'
+import { isImage, type Attachment, type FileDiff, type ThreadSummary } from '../protocol/index.ts'
 import { api, ago, earlier, local, log, now } from './api.ts'
 import { Md } from './markdown.tsx'
 import { KEY, offer, type Action } from './palette.tsx'
-import { Shot, type OnImage } from './shot.tsx'
+import { FileLabel, named, Shot, type OnImage } from './shot.tsx'
 import { answerText, changed, duration, group, kind, summarize, turns, type Ask as AskItem, type Block, type Tool, type Turn } from './turns.ts'
 import { cap, Check, Copy, Diff, Err, Fold, Icon, labelText, modelName, Radios, Sheet, tell } from './ui.tsx'
 
@@ -87,7 +87,7 @@ export function Ask(p: { thread: string; a: AskItem; machine: string; live: bool
 function UserMessage(p: { t: Row; onReuse: (s: string) => void; onImage: OnImage }) {
   const u = p.t.user!, long = u.text.length > 1400 || u.text.split('\n').length > 18, [all, setAll] = createSignal(false), at = new Date(p.t.at)
   if (u.from === 'subs' || u.from === 'restart') return <Fold class="box results" summary={<><Icon n={u.from === 'subs' ? 'branch' : 'retry'} /><b>{u.from === 'subs' ? 'Results of the sub-sessions' : 'Continued after a restart'}</b><span class="amt">{at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span></>}><div class="pad"><Md text={u.text} /></div></Fold>
-  return <div class="user"><div class="bubble"><Show when={u.attachments?.length}><div class="thumbs"><For each={u.attachments}>{(a) => <button aria-label={`Open ${a.name}`} onClick={() => p.onImage(a)}><img src={`/api/attachments/${a.id}`} alt={a.name} loading="lazy" /></button>}</For></div></Show>
+  return <div class="user"><div class="bubble"><Show when={u.attachments?.length}><div class="thumbs"><For each={u.attachments}>{(a) => <Show when={isImage(a)} fallback={<a class="file" href={`/api/attachments/${a.id}`} download={a.name} title={`Download ${a.name}`}><FileLabel a={a} /></a>}><button aria-label={`Open ${a.name}`} onClick={() => p.onImage(a)}><img src={`/api/attachments/${a.id}`} alt={a.name} loading="lazy" /></button></Show>}</For></div></Show>
     <Show when={u.text}><div class={long && !all() ? 'clamp' : ''}>{u.text}</div></Show><Show when={long}><button class="more" aria-expanded={all()} onClick={() => setAll(!all())}>{all() ? 'Show less' : 'Show all'}</button></Show></div>
     <div class="meta-row"><Show when={u.text}><Copy text={u.text} label="Copy message" /><button class="copy" aria-label="Edit and send again" title="Edit and send again" onClick={() => p.onReuse(u.text)}><Icon n="edit" /></button></Show><time dateTime={at.toISOString()} title={at.toLocaleString()}>{at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time><Show when={u.from === 'parent'}><span class="tag">From the parent session</span></Show><Show when={u.mode === 'plan'}><span class="tag">Plan</span></Show><Show when={u.effort}><span class="tag">{cap(u.effort!)} effort</span></Show></div></div>
 }
@@ -153,7 +153,7 @@ function view(all: Turn[], t: ThreadSummary, start: Place, unread: number, opene
 }
 
 /** A message in one line. */
-const brief = (x: Turn) => x.user!.text.replace(/\s+/g, ' ').trim().slice(0, 300) || ((n) => n === 1 ? 'An image' : `${n} images`)(x.user!.attachments?.length ?? 0)
+const brief = (x: Turn) => x.user!.text.replace(/\s+/g, ' ').trim().slice(0, 300) || named(x.user!.attachments ?? [])
 /** Whether a turn begins with a message someone wrote, and not one from the hub. */
 const written = (x: Turn) => !!x.user && x.user.from !== 'subs' && x.user.from !== 'restart'
 

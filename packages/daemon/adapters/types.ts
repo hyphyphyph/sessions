@@ -17,7 +17,7 @@ export type RunContext = {
   /** The agent has read a message that `say` accepted. */ read(actionId: string): void
   /** The hub can tell what subagents do from the rest. */ nested?: boolean
   /** Lets the agent start sub-sessions. */ tools?: Tools | null
-  mode: Mode; effort?: string | null; images: RpcParams<'run.start'>['images']; /** Private directory, deleted when the turn ends. */ scratch: string
+  mode: Mode; effort?: string | null; images: RpcParams<'run.start'>['images']; /** Private directory, deleted when the turn ends. */ scratch: string; /** Holds the files the user attached, which the agent may read without asking. */ files?: string
 }
 export type Outcome = { status: RunOutcome; error?: string; nativeId?: string; usage?: { contextTokens?: number | null; contextWindow?: number | null; outputTokens?: number | null } }
 export type Said = Pick<RpcParams<'run.say'>, 'actionId' | 'text' | 'model' | 'mode' | 'effort' | 'images'>

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { WebSocket } from 'ws'
-import { effortsOf, HOME, imageType, LIMITS, type Attachment, type Pending, type Checkout, type Mode, type Permission, type Profile } from '../protocol/index.ts'
+import { effortsOf, HOME, imageType, isImage, LIMITS, type Attachment, type ImageType, type Pending, type Checkout, type Mode, type Permission, type Profile } from '../protocol/index.ts'
 import type { DaemonEvent, EventBody, FromBrowser, HandoffPreview, Inspection, Inventory, MachineView, ProjectView, RunOutcome, ScheduleEdit, ScheduleRun, ScheduleTarget, ScheduleView, Target, TargetLabel, ThreadEvent, ThreadSummary, ToBrowser, ToHub, WorktreeDelete, WorktreeList } from '../protocol/index.ts'
 import type { Config } from './config.ts'
 import type { Db, Q } from './db.ts'
@@ -516,7 +516,8 @@ export class Service {
     const base = await this.resolveTarget(user.id, target, true, undefined, msg.effort)
     this.checkPermission(base.p, permission)
     if (projectId) await this.project(user.id, projectId)
-    const line = msg.text.trim().split('\n')[0]!, title = name ?? ((line.length > 80 ? line.slice(0, 79).trimEnd() + '…' : line) || 'Image')
+    const first = msg.text.trim() ? null : await this.db.one('select name, mime from attachments where id=$1 and owner=$2', [msg.attachments[0] ?? null, user.id])
+    const line = first && !isImage(first) ? first.name as string : msg.text.trim().split('\n')[0]!, title = name ?? ((line.length > 80 ? line.slice(0, 79).trimEnd() + '…' : line) || 'Image')
     const made = tree ? await this.addWorktree(user.id, base, target, msg.actionId, title, tree.from, projectId) : null
     const run = await this.guard(async () => { const r = made ? await this.resolveTarget(user.id, { ...target, checkoutId: made }, true, undefined, msg.effort) : base; return this.db.tx(async (q) => {
       const t = (await this.db.one('insert into threads(owner,title,parent) values ($1,$2,$3) returning id', [user.id, title, target.checkoutId === HOME ? null : projectId ?? await this.projectFor(q, user.id, base.m.id, base.c, target)], q))!
@@ -601,7 +602,7 @@ export class Service {
     const s = (await this.db.one('select * from segments where id=$1', [t.segment_id], q))!
     const r = (await this.db.one(`insert into runs(thread_id,segment_id,machine_id,checkout_id,owner,generation,client_action_id,status) values ($1,$2,$3,$4,$5,$6,$7,'dispatching') returning id`,
       [threadId, s.id, s.machine_id, s.checkout_id, owner, t.generation, msg.actionId], q))!
-    const files = await this.claim(q, owner, threadId, msg.attachments)
+    const files = await this.claim(q, owner, threadId, msg.attachments, s.machine_id)
     const ev = (await this.append(q, threadId, r.id, written(msg, files)))!
     if (msg.subs) await q.query('update subs set told=true, asked=false where id=any($1)', [msg.subs])
     return { duplicate: false as const, threadId, owner, ev, s, runId: r.id as string, generation: t.generation as number, msg, files }
@@ -611,8 +612,7 @@ export class Service {
     const s = r.s, m = (await this.db.one(`select m.inventory->'subs' as able, exists(select 1 from subs where thread_id=$2) as sub from machines m where m.id=$1`, [s.machine_id, r.threadId]))!
     const prompt = (s.pending_context ? `${s.pending_context}\n\n# Current instruction from the user\n\n${r.msg.text}` : r.msg.text) + (m.sub && r.generation === 1 ? '\n\n' + NOTE : '')
     try {
-      const images = await this.images(r.files)
-      await this.links.call(s.machine_id, 'run.start', { runId: r.runId, threadId: r.threadId, generation: r.generation, checkoutId: s.checkout_id, profileId: s.profile_id, model: s.model, nativeId: s.native_id, prompt, mode: r.msg.mode, effort: r.msg.effort, permission: s.permission, images, ...(m.able && !m.sub && r.msg.mode !== 'plan' && s.checkout_id !== HOME ? { tools: true } : {}) })
+      await this.links.call(s.machine_id, 'run.start', { runId: r.runId, threadId: r.threadId, generation: r.generation, checkoutId: s.checkout_id, profileId: s.profile_id, model: s.model, nativeId: s.native_id, prompt, mode: r.msg.mode, effort: r.msg.effort, permission: s.permission, ...await this.contents(r.files), ...(m.able && !m.sub && r.msg.mode !== 'plan' && s.checkout_id !== HOME ? { tools: true } : {}) })
       await this.db.rows(`update runs set status='running' where id=$1 and status='dispatching'`, [r.runId])
       await this.enforce(r.owner) // access may have changed between the check and the launch
     } catch (e: any) {
@@ -623,12 +623,18 @@ export class Service {
     this.poke(r.owner)
   }
 
-  private async images(files: Attachment[]) { return files.length ? (await this.db.rows('select name, mime, data from attachments where id = any($1) order by array_position($1, id)', [files.map((f) => f.id)])).map((f) => ({ name: f.name as string, mime: f.mime as Attachment['mime'], data: f.data.toString('base64') as string })) : [] }
-  private async claim(q: Q, owner: string, threadId: string, ids: string[]): Promise<Attachment[]> {
+  /** As the daemon gets them: images for the model itself, other files for the disk. */
+  private async contents(files: Attachment[]) {
+    const all = files.length ? (await this.db.rows('select name, mime, data from attachments where id = any($1) order by array_position($1, id)', [files.map((f) => f.id)])).map((f) => ({ name: f.name as string, mime: f.mime as string, data: f.data.toString('base64') as string })) : []
+    const images = all.filter(isImage).map((f) => ({ ...f, mime: f.mime as ImageType })), rest = all.filter((f) => !isImage(f)).map(({ name, data }) => ({ name, data }))
+    return { images, ...(rest.length ? { files: rest } : {}) }
+  }
+  private async claim(q: Q, owner: string, threadId: string, ids: string[], machineId: string): Promise<Attachment[]> {
     if (!ids.length) return []
     const got = await this.db.rows<Attachment>('update attachments set thread_id=$3 where id = any($1::uuid[]) and owner=$2 and (thread_id is null or thread_id=$3) returning id, name, mime, size', [ids, owner, threadId], q)
-    if (got.length !== new Set(ids).size) return fail(409, 'An attached image is no longer available. Attach it again.')
-    if (got.reduce((n, f) => n + f.size, 0) > LIMITS.imageTotal) return fail(413, 'The attached images are too large together.')
+    if (got.length !== new Set(ids).size) return fail(409, 'An attached file is no longer available. Attach it again.')
+    if (got.reduce((n, f) => n + f.size, 0) > LIMITS.attachTotal) return fail(413, 'The attachments of a message can be up to 12 MB together.')
+    if (!got.every(isImage)) { const m = (await this.db.one(`select name, inventory->'files' as able from machines where id=$1`, [machineId], q))!; if (!m.able) return fail(409, `Update the daemon on ${m.name} to attach files other than images.`) }
     return ids.map((id) => got.find((g) => g.id === id)!)
   }
 
@@ -637,7 +643,7 @@ export class Service {
     await this.db.tx(async (q) => {
       const t = await this.thread(user.id, threadId, q, true)
       if ((await this.db.one('select count(*)::int as n from queued where thread_id=$1', [threadId], q))!.n >= 20) return fail(409, 'Twenty messages are waiting already.')
-      const files = await this.claim(q, user.id, threadId, msg.attachments)
+      const files = await this.claim(q, user.id, threadId, msg.attachments, (await this.db.one('select machine_id from segments where id=$1', [t.segment_id], q))!.machine_id)
       await q.query('insert into queued(thread_id,owner,segment_id,message) values ($1,$2,$3,$4) on conflict do nothing', [threadId, user.id, t.segment_id, { ...msg, files }])
     })
     // Most are with the agent at once, so they are not shown as waiting first.
@@ -675,7 +681,7 @@ export class Service {
         if (x.given === r.run) continue
         if (x.segment_id !== r.current) return
         const m = x.message as Draft & { files: Attachment[] }
-        try { await this.links.call(r.machine_id, 'run.say', { runId: r.run, generation: r.generation, actionId: m.actionId, text: m.text, model: m.model, mode: m.mode, effort: m.effort, images: await this.images(m.files) }) } catch (e) {
+        try { await this.links.call(r.machine_id, 'run.say', { runId: r.run, generation: r.generation, actionId: m.actionId, text: m.text, model: m.model, mode: m.mode, effort: m.effort, ...await this.contents(m.files) }) } catch (e) {
           if (e instanceof RemoteError || e instanceof UncertainError) return // it cannot take one now: sent later, or after the turn
           throw e
         }

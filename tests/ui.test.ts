@@ -78,7 +78,7 @@ test('menus, lists and dialogs work by keyboard and give focus back', async () =
   await p.mouse.click(200, 400); await machines.waitFor({ state: 'detached' }); await until('page usable again', () => p.evaluate(() => getComputedStyle(document.body).pointerEvents !== 'none')); await p.context().close()
 }, 30_000)
 
-test('dropped and pasted images are attached, dragged text is not swallowed', async () => {
+test('dropped and pasted files are attached, dragged text is not swallowed', async () => {
   const p = await open(); await p.getByRole('link', { name: 'New session' }).click(); const box = p.getByLabel('Message', { exact: true }), thumbs = p.locator('.composer .thumbs img'); await box.waitFor()
   const send = (type: string, what: 'image' | 'text' | 'tiff') => box.evaluate(async (e, [type, what]) => {
     const d = new DataTransfer(), c = document.createElement('canvas'); c.width = c.height = 8
@@ -88,9 +88,9 @@ test('dropped and pasted images are attached, dragged text is not swallowed', as
   // A real drag, as the browser itself would deliver it.
   const dir = mkdtempSync(join(tmpdir(), 'sessions-ui-')), file = join(dir, 'a.png'); writeFileSync(file, Buffer.from(await box.evaluate(() => { const c = document.createElement('canvas'); c.width = c.height = 8; return c.toDataURL('image/png').split(',')[1]! }), 'base64'))
   const cdp = await p.context().newCDPSession(p), at = (await box.boundingBox())!, drag = (type: 'dragEnter' | 'dragOver' | 'drop') => cdp.send('Input.dispatchDragEvent', { type, x: at.x + 40, y: at.y + 20, data: { items: [], files: [file], dragOperationsMask: 1 } })
-  await drag('dragEnter'); await drag('dragOver'); await p.getByText('Drop images to attach').waitFor(); await drag('drop'); await until('dropped', async () => await thumbs.count() === 1); await p.getByText('Drop images to attach').waitFor({ state: 'detached' })
+  await drag('dragEnter'); await drag('dragOver'); await p.getByText('Drop files to attach').waitFor(); await drag('drop'); await until('dropped', async () => await thumbs.count() === 1); await p.getByText('Drop files to attach').waitFor({ state: 'detached' })
   await send('paste', 'image'); await until('pasted', async () => await thumbs.count() === 2); expect(await send('paste', 'text')).toBe(true); expect(await send('dragover', 'text')).toBe(true); expect(await send('drop', 'text')).toBe(true) // left to the browser
-  await send('paste', 'tiff'); await p.getByText('Attach a PNG, JPEG, WebP or GIF image.').waitFor(); await p.getByRole('button', { name: 'Remove a.png' }).first().click(); await until('removed', async () => await thumbs.count() === 1); rmSync(dir, { recursive: true }); await p.context().close()
+  await send('paste', 'tiff'); await p.locator('.composer .thumbs .file', { hasText: 'a.tiff' }).waitFor(); expect(await thumbs.count()).toBe(2); await p.getByRole('button', { name: 'Remove a.png' }).first().click(); await until('removed', async () => await thumbs.count() === 1); rmSync(dir, { recursive: true }); await p.context().close()
 })
 
 test('phones get bottom sheets, and history moves between sessions', async () => {
