@@ -7,6 +7,7 @@ import type { Db, Q } from './db.ts'
 import { Links, RemoteError, UncertainError } from './links.ts'
 import { nextRun, validZone } from './schedule.ts'
 import { buildContext } from './context.ts'
+import { NOTE, Subs } from './subs.ts'
 import { fail, sha } from './util.ts'
 import type { User } from './auth.ts'
 
@@ -16,29 +17,33 @@ const VISIBLE = `t.owner=$1 and not exists (select 1 from thread_machines tm whe
   and not exists (select 1 from machine_access a where a.user_id=$1 and a.machine_id=tm.machine_id))`
 
 /** Everything the composer sends. Attachments are uploaded first and claimed when the message is committed. */
-export type Draft = { text: string; actionId: string; model?: string | null; mode: Mode; effort?: string | null; attachments: string[] }
+export type Draft = { text: string; actionId: string; model?: string | null; mode: Mode; effort?: string | null; attachments: string[]; /** Written by the hub. */ from?: 'subs' | 'parent'; /** The sub-sessions whose results are in it. */ subs?: string[] }
 /** How long a scheduled run waits for an offline machine or a busy folder. */
 const PATIENCE = 3_600_000
 /** A folder the machine reports, or its home directory. */
 const placeOf = (inv: Inventory | null, id: string): Checkout | undefined => id !== HOME ? inv?.checkouts.find((x) => x.id === id) : inv?.home ? { id: HOME, projectId: HOME, project: 'Home', path: inv.home, worktree: false } : undefined
+const setupFor = (p?: ProjectView) => ({ command: p?.setup ?? '', copy: [...new Set((p?.copy ?? '').split('\n').map((l) => l.trim()).filter(Boolean))].slice(0, 50) })
 const noHome = (machine: string) => `Update the daemon on ${machine} to work without a project.`
-export type ProjectEdit = Pick<ProjectView, 'name' | 'machineId' | 'checkoutId' | 'profileId' | 'model' | 'permission'> & /** Left as they are by a page from before worktrees. */ Partial<Pick<ProjectView, 'worktree' | 'setup' | 'copy'>>
+export type ProjectEdit = Pick<ProjectView, 'name' | 'machineId' | 'checkoutId' | 'profileId' | 'model' | 'permission'> & /** Left as they are by a page from before worktrees. */ Partial<Pick<ProjectView, 'worktree' | 'setup' | 'copy' | 'parallel'>>
 type Client = { ws: WebSocket; user: User; subs: Map<string, { busy: boolean; buffer: ThreadEvent[] }> }
 
 export class Service {
   links: Links
+  subs: Subs
   clients = new Set<Client>()
   constructor(private cfg: Config, public db: Db) {
+    this.subs = new Subs(this, db)
     this.links = new Links({
       inventory: async (id, inv) => { await db.rows('update machines set inventory=$2, last_seen=now() where id=$1', [id, inv]); this.pokeMachine(id) },
       connected: async (id) => { this.kept.delete(id); await this.keepTerminals(); await this.reconcileMachine(id) },
       disconnected: async (id) => {
         await db.rows('update machines set last_seen=now() where id=$1', [id])
-        await db.rows(`update runs set status='unknown' where machine_id=$1 and status in ('dispatching','running')`, [id])
+        if (!this.links.online(id)) await db.rows(`update runs set status='unknown' where machine_id=$1 and status in ('dispatching','running')`, [id]) // otherwise it is back already, and was asked
         for (const [k, t] of this.terms) if (t.machineId === id) { this.terms.delete(k); this.send(t.c, { t: 'term_gone', machineId: id, why: 'offline' }) }
         this.pokeMachine(id)
       },
       terminal: (id, m) => this.fromTerminal(id, m),
+      ask: (id, m) => void this.subs.ask(id, m.runId, m.ask).then((text) => ({ ok: true, text }), (e) => { if (!e.status) console.error('sub-sessions:', e.message); return { ok: false, text: e.status ? e.message : 'Something went wrong on the hub.' } }).then((a) => this.links.tell(id, { t: 'answer', id: m.id, ...a })),
       events: (id, ev) => this.ingest(id, ev),
     }, cfg.RPC_TIMEOUT_MS)
   }
@@ -215,7 +220,7 @@ export class Service {
     })
     for (const [id, o] of byThread) {
       this.publish(o.owner, id, o.events); if (o.state) this.poke(o.owner)
-      if (o.events.some((e) => e.body.type === 'run_finished')) void this.drain(id).catch((e) => console.error('queue:', e.message))
+      if (o.events.some((e) => e.body.type === 'run_finished')) this.ended(id)
     }
   }
   private async closeRun(q: Q, id: string, status: string) {
@@ -233,8 +238,9 @@ export class Service {
       await this.closeRun(q, runId, runStatus)
       return { ...x, ev: ev.filter((e) => e !== null) }
     })
-    if (r) { this.publish(r.owner, r.id, r.ev); this.poke(r.owner); void this.drain(r.id).catch((e) => console.error('queue:', e.message)) }
+    if (r) { this.publish(r.owner, r.id, r.ev); this.poke(r.owner); this.ended(r.id) }
   }
+  private ended(id: string) { void this.drain(id).catch((e) => console.error('queue:', e.message)).then(() => this.subs.ended(id)).catch((e) => console.error('sub-sessions:', e.message)) }
 
   private async reconcileMachine(machineId: string) {
     this.pokeMachine(machineId)
@@ -268,9 +274,10 @@ export class Service {
   }
   async threads(user: string, search = '', id?: string): Promise<ThreadSummary[]> {
     const rows = await this.db.rows(`select t.*, p.name as project, s.machine_id, s.checkout_id, s.profile_id, s.profile_label, s.adapter, s.simulated, s.model, s.permission, s.path, s.branch, s.worktree, s.pending_context is not null as ctx, qd.message as queued, qd.paused, m.name as machine,
-        r.id as run_id, r.status as run_status, r.started_at, exists(select 1 from approvals a where a.thread_id=t.id and a.status='pending' and a.expires_at>now()) as waiting, exists(select 1 from schedule_runs sr where sr.thread_id=t.id) as scheduled
+        r.id as run_id, r.status as run_status, r.started_at, exists(select 1 from approvals a where a.thread_id=t.id and a.status='pending' and a.expires_at>now()) as waiting, exists(select 1 from schedule_runs sr where sr.thread_id=t.id) as scheduled, me.parent_id, me.clean,
+        (select json_agg(json_build_object('id',x.id,'name',x.name,'threadId',x.thread_id,'status',x.status,'note',x.note,'told',x.told) order by x.position) from subs x where x.parent_id=t.id) as subs
       from threads t left join projects p on p.id=t.parent join segments s on s.id=t.segment_id join machines m on m.id=s.machine_id
-      left join queued qd on qd.thread_id=t.id
+      left join queued qd on qd.thread_id=t.id left join subs me on me.thread_id=t.id
       left join lateral (select * from runs where thread_id=t.id order by generation desc limit 1) r on true
       where ${VISIBLE} and ($3::uuid is null or t.id=$3) and ($2='' or t.title ilike $2 or p.name ilike $2 or exists(select 1 from events e where e.thread_id=t.id and e.body->>'type'='user_message' and e.body->>'text' ilike $2))
       order by t.updated_at desc limit 500`, [user, search && '%' + search.replace(/[\\%_]/g, '\\$&') + '%', id ?? null])
@@ -280,7 +287,7 @@ export class Service {
         id: t.id, title: t.title, project: t.project, projectId: t.parent, pinned: t.pinned, archived: t.archived, updatedAt: t.updated_at, path: t.path, branch: t.branch, worktree: t.worktree, permission: t.permission,
         target: { machineId: t.machine_id, checkoutId: t.checkout_id, profileId: t.profile_id, model: t.model },
         label: { machine: t.machine, adapter: t.adapter, profile: t.profile_label, model: t.model, simulated: t.simulated },
-        run: active ? { id: t.run_id, status: t.run_status, startedAt: t.started_at } : null, waiting: active && t.waiting, lastStatus: t.run_status, contextPending: t.ctx, seq: t.seq, scheduled: t.scheduled,
+        run: active ? { id: t.run_id, status: t.run_status, startedAt: t.started_at } : null, waiting: active && t.waiting, lastStatus: t.run_status, contextPending: t.ctx, seq: t.seq, scheduled: t.scheduled, parentId: t.parent_id, subs: t.subs ?? [], tidied: !!t.clean,
         queued: t.queued && { text: t.queued.text, attachments: t.queued.files, paused: t.paused },
       }
     })
@@ -291,7 +298,7 @@ export class Service {
   async projects(user: string): Promise<ProjectView[]> {
     const rows = await this.db.rows(`select * from (select p.*, exists(select 1 from machine_access a where a.user_id=$1 and a.machine_id=p.machine_id) as granted,
         exists(select 1 from threads t where t.parent=p.id and ${VISIBLE}) as seen, not exists(select 1 from threads t where t.parent=p.id) as empty from projects p where p.owner=$1) x where granted or seen order by name`, [user])
-    return rows.map((p) => ({ id: p.id, name: p.name, key: p.key, createdAt: p.created_at, machineId: p.machine_id, checkoutId: p.checkout_id, path: p.granted ? p.path : '', profileId: p.profile_id, model: p.model, permission: p.permission, worktree: p.worktree, setup: p.setup, copy: p.copy, empty: p.empty }))
+    return rows.map((p) => ({ id: p.id, name: p.name, key: p.key, createdAt: p.created_at, machineId: p.machine_id, checkoutId: p.checkout_id, path: p.granted ? p.path : '', profileId: p.profile_id, model: p.model, permission: p.permission, worktree: p.worktree, setup: p.setup, copy: p.copy, parallel: p.parallel, empty: p.empty }))
   }
   private async project(user: string, id: string) { return (await this.projects(user)).find((p) => p.id === id) ?? fail(404, 'This project does not exist or is no longer available to you.') }
   /** The project a folder belongs to: the one that has it as its default, or one for the same repository on another machine. Otherwise a new one. Without `start` the user asked for a project in this very folder. */
@@ -320,8 +327,8 @@ export class Service {
     if (f && b.profileId && !p) return fail(409, 'That login is no longer configured on the machine.')
     if (b.model && (!b.profileId || (p && !p.models.includes(b.model)))) return fail(400, 'That model is not offered by this login.')
     if (p) this.checkPermission(p, b.permission)
-    await this.db.rows('update projects set name=$2, machine_id=$3, checkout_id=$4, path=coalesce($5,path), key=coalesce($6,key), profile_id=$7, model=$8, permission=$9, worktree=coalesce($10,worktree), setup=coalesce($11,setup), copy=coalesce($12,copy) where id=$1',
-      [id, b.name, b.machineId, b.checkoutId, f?.c.path ?? null, f?.c.projectId ?? null, b.profileId, b.model, b.permission, b.worktree ?? null, b.setup ?? null, b.copy ?? null]).catch((e) => e.code === '23505' ? fail(409, 'Another project already has that folder.') : Promise.reject(e))
+    await this.db.rows('update projects set name=$2, machine_id=$3, checkout_id=$4, path=coalesce($5,path), key=coalesce($6,key), profile_id=$7, model=$8, permission=$9, worktree=coalesce($10,worktree), setup=coalesce($11,setup), copy=coalesce($12,copy), parallel=coalesce($13,parallel) where id=$1',
+      [id, b.name, b.machineId, b.checkoutId, f?.c.path ?? null, f?.c.projectId ?? null, b.profileId, b.model, b.permission, b.worktree ?? null, b.setup ?? null, b.copy ?? null, b.parallel ?? null]).catch((e) => e.code === '23505' ? fail(409, 'Another project already has that folder.') : Promise.reject(e))
     if (b.permission !== old.permission) await this.audit(user.id, 'project.permission', id, { permission: b.permission })
     if (b.setup !== undefined && b.setup !== old.setup) await this.audit(user.id, 'project.setup', id, { setup: b.setup })
     this.poke(user.id)
@@ -460,7 +467,7 @@ export class Service {
     return s.id as string
   }
 
-  async create(user: { id: string }, target: Target, msg: Draft, permission: Permission | null = null, projectId?: string | null, name?: string, /** Works in a new worktree of the folder, from a branch or from what the folder is at. */ tree?: { from: string | null } | null) {
+  async create(user: { id: string }, target: Target, msg: Draft, permission: Permission | null = null, projectId?: string | null, name?: string, /** Works in a new worktree of the folder, from a branch or from what the folder is at. */ tree?: { from: string | null } | null, /** The sub-session that this becomes. */ sub?: string) {
     const again = await this.db.one('select thread_id from runs where owner=$1 and client_action_id=$2', [user.id, msg.actionId])
     if (again) return again.thread_id as string
     const base = await this.resolveTarget(user.id, target, true, undefined, msg.effort)
@@ -470,6 +477,7 @@ export class Service {
     const made = tree ? await this.addWorktree(user.id, base, target, msg.actionId, title, tree.from, projectId) : null
     const run = await this.guard(async () => { const r = made ? await this.resolveTarget(user.id, { ...target, checkoutId: made }, true, undefined, msg.effort) : base; return this.db.tx(async (q) => {
       const t = (await this.db.one('insert into threads(owner,title,parent) values ($1,$2,$3) returning id', [user.id, title, target.checkoutId === HOME ? null : projectId ?? await this.projectFor(q, user.id, base.m.id, base.c, target)], q))!
+      if (sub && !(await this.db.one(`update subs set thread_id=$2, status='running', note=null where id=$1 and status='queued' returning id`, [sub, t.id], q))) return fail(409, 'This was stopped before it started.')
       await this.addSegment(q, t.id, r, target.model, null, permission)
       if (permission) await this.audit(user.id, 'permission', t.id, { permission }, q)
       return this.beginRun(q, user.id, t.id, msg)
@@ -486,9 +494,9 @@ export class Service {
     if (base.c.id === HOME) return fail(400, 'Only projects can have worktrees.')
     if (!(base.m.inventory as Inventory).worktrees) return fail(409, `Update the daemon on ${base.m.name} to start in a new worktree.`)
     const mine = await this.projects(user), p = mine.find((p) => projectId ? p.id === projectId : p.machineId === target.machineId && p.checkoutId === target.checkoutId) ?? mine.find((p) => p.key === base.c.projectId)
-    const setup = { command: p?.setup ?? '', copy: [...new Set((p?.copy ?? '').split('\n').map((l) => l.trim()).filter(Boolean))].slice(0, 50) }
-    return (await this.remote(this.links.call(base.m.id, 'worktree.create', { id: 'wt-' + sha(`${user} ${actionId}`).slice(0, 32), checkoutId: base.c.id, name: name.slice(0, 200), from, setup }, 330_000))).checkoutId
+    return (await this.remote(this.links.call(base.m.id, 'worktree.create', { id: 'wt-' + sha(`${user} ${actionId}`).slice(0, 32), checkoutId: base.c.id, name: name.slice(0, 200), from, setup: setupFor(p) }, 330_000))).checkoutId
   }
+  async setupOf(user: string, project: string | null) { return setupFor((await this.projects(user)).find((p) => p.id === project)) }
   async lookWorktree(user: User, machineId: string, checkoutId: string) {
     const { inv, c } = await this.folder(user.id, machineId, checkoutId)
     if (!inv?.worktrees) return fail(409, 'Update the daemon on this machine to use worktrees.')
@@ -500,6 +508,7 @@ export class Service {
   async message(user: { id: string }, threadId: string, msg: Draft, queued = false) {
     await this.thread(user.id, threadId)
     if (await this.db.one('select 1 from runs where owner=$1 and client_action_id=$2', [user.id, msg.actionId])) return
+    await this.subs.restore(user.id, threadId)
     const s = (await this.db.one('select s.* from threads t join segments s on s.id=t.segment_id where t.id=$1', [threadId]))!
     await this.resolveTarget(user.id, { machineId: s.machine_id, checkoutId: s.checkout_id, profileId: s.profile_id, model: msg.model }, true, undefined, msg.effort)
     const run = await this.guard(() => this.db.tx(async (q) => {
@@ -548,20 +557,22 @@ export class Service {
     const r = (await this.db.one(`insert into runs(thread_id,segment_id,machine_id,checkout_id,owner,generation,client_action_id,status) values ($1,$2,$3,$4,$5,$6,$7,'dispatching') returning id`,
       [threadId, s.id, s.machine_id, s.checkout_id, owner, t.generation, msg.actionId], q))!
     const files = await this.claim(q, owner, threadId, msg.attachments)
-    const ev = (await this.append(q, threadId, r.id, { type: 'user_message', text: msg.text, ...(files.length ? { attachments: files } : {}), ...(msg.mode === 'plan' ? { mode: msg.mode } : {}), ...(msg.effort ? { effort: msg.effort } : {}) }))!
+    const ev = (await this.append(q, threadId, r.id, { type: 'user_message', text: msg.text, ...(files.length ? { attachments: files } : {}), ...(msg.mode === 'plan' ? { mode: msg.mode } : {}), ...(msg.effort ? { effort: msg.effort } : {}), ...(msg.from ? { from: msg.from } : {}) }))!
+    if (msg.subs) await q.query('update subs set told=true, asked=false where id=any($1)', [msg.subs])
     return { duplicate: false as const, threadId, owner, ev, s, runId: r.id as string, generation: t.generation as number, msg, files }
   }
   private async dispatch(r: Extract<Awaited<ReturnType<Service['beginRun']>>, { duplicate: false }>) {
     this.publish(r.owner, r.threadId, [r.ev]); this.poke(r.owner)
-    const s = r.s, prompt = s.pending_context ? `${s.pending_context}\n\n# Current instruction from the user\n\n${r.msg.text}` : r.msg.text
+    const s = r.s, m = (await this.db.one(`select m.inventory->'subs' as able, exists(select 1 from subs where thread_id=$2) as sub from machines m where m.id=$1`, [s.machine_id, r.threadId]))!
+    const prompt = (s.pending_context ? `${s.pending_context}\n\n# Current instruction from the user\n\n${r.msg.text}` : r.msg.text) + (m.sub && r.generation === 1 ? '\n\n' + NOTE : '')
     try {
       const images = r.files.length ? (await this.db.rows('select name, mime, data from attachments where id = any($1) order by array_position($1, id)', [r.files.map((f) => f.id)])).map((f) => ({ name: f.name, mime: f.mime, data: f.data.toString('base64') })) : []
-      await this.links.call(s.machine_id, 'run.start', { runId: r.runId, threadId: r.threadId, generation: r.generation, checkoutId: s.checkout_id, profileId: s.profile_id, model: s.model, nativeId: s.native_id, prompt, mode: r.msg.mode, effort: r.msg.effort, permission: s.permission, images })
+      await this.links.call(s.machine_id, 'run.start', { runId: r.runId, threadId: r.threadId, generation: r.generation, checkoutId: s.checkout_id, profileId: s.profile_id, model: s.model, nativeId: s.native_id, prompt, mode: r.msg.mode, effort: r.msg.effort, permission: s.permission, images, ...(m.able && !m.sub && r.msg.mode !== 'plan' && s.checkout_id !== HOME ? { tools: true } : {}) })
       await this.db.rows(`update runs set status='running' where id=$1 and status='dispatching'`, [r.runId])
       await this.enforce(r.owner) // access may have changed between the check and the launch
     } catch (e: any) {
       if (e instanceof UncertainError) await this.db.rows(`update runs set status='unknown' where id=$1 and status='dispatching'`, [r.runId]) // reconciled when the daemon returns
-      else if (e instanceof RemoteError) await this.conclude(r.runId, 'rejected', 'failed', { code: 'rejected', message: e.message, recovery: 'Nothing ran. Fix the cause and send again.' })
+      else if (e instanceof RemoteError) { if (r.msg.subs) await this.db.rows('update subs set told=false where id=any($1)', [r.msg.subs]); await this.conclude(r.runId, 'rejected', 'failed', { code: 'rejected', message: e.message, recovery: 'Nothing ran. Fix the cause and send again.' }) }
       else throw e
     }
     this.poke(r.owner)
@@ -576,7 +587,7 @@ export class Service {
   }
 
   // ---------- queued follow-up ----------
-  async queue(user: User, threadId: string, msg: Draft) {
+  async queue(user: { id: string }, threadId: string, msg: Draft) {
     await this.db.tx(async (q) => {
       const t = await this.thread(user.id, threadId, q, true)
       const files = await this.claim(q, user.id, threadId, msg.attachments)
@@ -634,6 +645,7 @@ export class Service {
       const t = await this.thread(user.id, threadId, q, true)
       if (await this.db.one(`select 1 from runs where thread_id=$1 and status in ${ACTIVE}`, [t.id], q)) return fail(409, 'A turn is still running. Stop it before deleting the session.')
       if (await this.db.one(`select 1 from handoffs where thread_id=$1 and status='transferring'`, [t.id], q)) return fail(409, 'This session is moving. Try again when that has finished.')
+      await q.query(`update subs set status='stopped', note='The user deleted it.' where thread_id=$1 and status not in ('merged','empty')`, [t.id])
       await this.db.rows('delete from threads where id=$1', [t.id], q)
       await this.audit(user.id, 'thread.deleted', t.id, null, q)
     })
@@ -641,7 +653,7 @@ export class Service {
     this.poke(user.id)
   }
 
-  async stop(user: User, threadId: string) {
+  async stop(user: { id: string }, threadId: string) {
     await this.thread(user.id, threadId)
     const r = await this.db.one(`update runs set cancel_requested=true where thread_id=$1 and status in ${ACTIVE} returning *`, [threadId])
     if (!r) return { stopped: true }
@@ -674,6 +686,7 @@ export class Service {
   async diff(user: User, threadId: string) {
     await this.thread(user.id, threadId)
     const s = (await this.db.one('select s.* from threads t join segments s on s.id=t.segment_id where t.id=$1', [threadId]))!
+    if (await this.db.one('select 1 from subs where thread_id=$1 and clean', [threadId])) return fail(409, 'Its worktree was deleted, because nothing in it was left to merge. The changes are in the session that started this one.')
     const d = await this.remote(this.links.call(s.machine_id, 'checkout.diff', { checkoutId: s.checkout_id }))
     await this.thread(user.id, threadId) // access can be removed while the machine is answering
     return d

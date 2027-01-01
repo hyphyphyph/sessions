@@ -88,8 +88,9 @@ export const claude: Adapter = {
         prompt: input(),
         options: {
           cwd: c.cwd, env: c.env, pathToClaudeCodeExecutable: c.profile.command, model: c.model ?? undefined, resume: c.nativeId ?? undefined,
-          settingSources: c.home ? [] : ['project'], /* there, they would be the user's own settings */ effort: (c.effort as 'low' | null) ?? undefined, permissionMode: planning ? 'plan' : claudeMode(), includePartialMessages: true, disallowedTools: DISALLOWED,
-          systemPrompt: { type: 'preset', preset: 'claude_code', append: SHOW(c.home) },
+          settingSources: c.home ? [] : ['project'], /* there, they would be the user's own settings */ effort: (c.effort as 'low' | null) ?? undefined, permissionMode: planning ? 'plan' : claudeMode(), includePartialMessages: true, forwardSubagentText: c.nested, disallowedTools: DISALLOWED,
+          systemPrompt: { type: 'preset', preset: 'claude_code', append: SHOW(c.home) + (c.tools ? '\n\n' + c.tools.about : '') },
+          ...(c.tools ? { mcpServers: { sessions: { type: 'stdio' as const, command: c.tools.command, args: c.tools.args, alwaysLoad: true } }, allowedTools: ['mcp__sessions'] /* the daemon asks by itself */ } : {}),
           spawnClaudeCodeProcess: (o) => spawn(o.command, o.args, { cwd: o.cwd, env: o.env as Record<string, string>, stdio: ['pipe', 'pipe', 'ignore'], signal: o.signal }) as any,
           canUseTool: async (tool, i, o) => {
             if (tool === 'AskUserQuestion') {
@@ -125,9 +126,10 @@ export const claude: Adapter = {
             if (u && !m.parent_tool_use_id) context = u.input_tokens + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + u.output_tokens
             if (m.error === 'authentication_failed') c.emit({ type: 'notice', level: 'error', code: 'auth', message: `${c.profile.label} is signed out.`, recovery: `On the machine, run: sessions login ${c.profile.id}` })
             for (const [n, b] of m.message.content.entries()) {
-              if (b.type === 'text' && !m.parent_tool_use_id && !streamed.has(m.message.id)) c.text(`${m.message.id}:${m.uuid}:${n}`, b.text)
+              if (b.type === 'text' && m.parent_tool_use_id) { if (c.nested && b.text.trim()) c.emit({ type: 'text', item: `${m.message.id}:${m.uuid}:${n}`, delta: bound(clean(b.text), LIMITS.output), parent: m.parent_tool_use_id }) }
+              else if (b.type === 'text' && !streamed.has(m.message.id)) c.text(`${m.message.id}:${m.uuid}:${n}`, b.text)
               else if (b.type === 'tool_use' && b.name === 'TodoWrite' && !m.parent_tool_use_id) c.emit({ type: 'plan', steps: ((b.input as any).todos ?? []).slice(0, 100).map((t: any) => ({ text: clean(String(t.content)).slice(0, 1000), status: t.status === 'completed' ? 'done' : t.status === 'in_progress' ? 'active' : 'pending' })) })
-              else if (b.type === 'tool_use') c.emit({ type: 'tool_started', item: b.id, name: b.name, summary: brief(b.name, b.input, c.cwd) })
+              else if (b.type === 'tool_use') c.emit({ type: 'tool_started', item: b.id, name: b.name, summary: brief(b.name, b.input, c.cwd), ...(c.nested && m.parent_tool_use_id ? { parent: m.parent_tool_use_id } : {}) })
             }
           } else if (m.type === 'user' && Array.isArray(m.message.content)) {
             for (const b of m.message.content) {

@@ -1,6 +1,6 @@
 import type { Attachment, EventBody, FileDiff, ThreadEvent } from '../protocol/index.ts'
 type Of<T extends EventBody['type']> = Extract<EventBody, { type: T }>
-export type Tool = { k: 'tool'; id: string; name: string; summary: string; waiting: boolean; approved?: boolean; said?: string | null; images?: Attachment[]; done?: Of<'tool_finished'> }
+export type Tool = { k: 'tool'; id: string; name: string; summary: string; waiting: boolean; approved?: boolean; said?: string | null; images?: Attachment[]; done?: Of<'tool_finished'>; /** What a subagent did. */ kids?: Item[] }
 export type Ask = { k: 'ask'; id: string; b: Of<'approval_requested'>; decision?: string; reply?: string | null; tool?: Tool }
 export type Item = { k: 'text'; id: string; text: string; images?: Record<string, Attachment> } | Tool | Ask | { k: 'notice'; id: string; b: Of<'notice'> }
 export type Turn = { id: string; rev: number; seq: number; at: number; user?: Of<'user_message'>; items: Item[]; plan?: Of<'plan'>; end?: Of<'run_finished'>; endAt?: number; boundary?: Of<'boundary'>; model?: string | null }
@@ -17,10 +17,10 @@ export function turns(events: ThreadEvent[]): Turn[] {
     t.rev = e.seq
     // Finds an item by key and marks its turn: a late result may belong to an earlier one.
     const hit = (key: string) => { const x = by.get(key); if (x) x.turn.rev = e.seq; return x?.item }
-    const add = (key: string | null, item: Item) => { t.items.push(item); if (key) by.set(key, { turn: t, item }) }
-    if (b.type === 'text') { const x = hit(r + 't' + b.item); if (x?.k === 'text' && t.items.at(-1) === x) x.text += b.delta; else add(r + 't' + b.item, { k: 'text', id: e.id, text: b.delta }) }
+    const add = (key: string | null, item: Item, parent?: string) => { const up = parent ? hit(r + 'x' + parent) : undefined; (up?.k === 'tool' ? up.kids ??= [] : t.items).push(item); if (key) by.set(key, { turn: t, item }) }
+    if (b.type === 'text') { const x = hit(r + 't' + b.item); if (x?.k === 'text' && (b.parent || t.items.at(-1) === x)) x.text += b.delta; else add(r + 't' + b.item, { k: 'text', id: e.id, text: b.delta }, b.parent) }
     else if (b.type === 'run_started') t.model = b.model
-    else if (b.type === 'tool_started') { if (!by.has(r + 'x' + b.item)) add(r + 'x' + b.item, { k: 'tool', id: e.id, name: b.name, summary: b.summary, waiting: false }) }
+    else if (b.type === 'tool_started') { if (!by.has(r + 'x' + b.item)) add(r + 'x' + b.item, { k: 'tool', id: e.id, name: named(b.name), summary: b.summary, waiting: false }, b.parent) }
     else if (b.type === 'tool_finished') { const x = hit(r + 'x' + b.item); if (x?.k === 'tool') x.done = b }
     else if (b.type === 'image') { const x = hit(r + (b.src ? 't' : 'x') + b.item); if (x?.k === 'text') (x.images ??= {})[b.src!] = b.file; else if (x?.k === 'tool') (x.images ??= []).push(b.file) }
     else if (b.type === 'approval_requested') { const x = hit(r + 'x' + b.item); if (x?.k === 'tool') x.waiting = true; add('a' + b.approvalId, { k: 'ask', id: e.id, b, tool: x?.k === 'tool' ? x : undefined }) }
@@ -32,6 +32,8 @@ export function turns(events: ThreadEvent[]): Turn[] {
   return out
 }
 
+/** The tools for sub-sessions have a different name in each agent. */
+const named = (name: string) => { const x = name.match(/(start|list|message)_subsessions?$/)?.[1]; return x ? { start: 'Start sub-sessions', list: 'Look at sub-sessions', message: 'Message a sub-session' }[x]! : name }
 export type Kind = 'command' | 'read' | 'edit' | 'search' | 'web' | 'agent' | 'other'
 export function kind(name: string): Kind {
   if (/^(Bash|Command)$/.test(name)) return 'command'
@@ -63,7 +65,8 @@ export function group(items: Item[]): Block[] {
 }
 export function changed(items: Item[]) {
   const m = new Map<string, Omit<FileDiff, 'diff'>>()
-  for (const i of items) if (i.k === 'tool') for (const f of i.done?.files ?? []) { const p = m.get(f.path) ?? { path: f.path, additions: 0, deletions: 0 }; m.set(f.path, { path: f.path, additions: p.additions + f.additions, deletions: p.deletions + f.deletions }) }
+  const all = (l: Item[]): Item[] => l.flatMap((i) => i.k === 'tool' && i.kids ? [i, ...all(i.kids)] : [i])
+  for (const i of all(items)) if (i.k === 'tool') for (const f of i.done?.files ?? []) { const p = m.get(f.path) ?? { path: f.path, additions: 0, deletions: 0 }; m.set(f.path, { path: f.path, additions: p.additions + f.additions, deletions: p.deletions + f.deletions }) }
   return [...m.values()]
 }
 export const answerText = (t: Pick<Turn, 'items'>) => t.items.flatMap((i) => i.k === 'text' ? [i.text] : []).join('\n\n').trim()

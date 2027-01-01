@@ -10,7 +10,16 @@ import { cap, Check, Copy, Diff, Err, Fold, Icon, labelText, modelName, Radios, 
 
 const ICONS = { command: 'cmd', read: 'file', edit: 'edit', search: 'search', web: 'globe', agent: 'agent', other: 'tool' } as const
 const status = (t: Tool, live: boolean) => !t.done ? (!live ? 'not finished' : t.waiting ? 'waiting' : 'running') : t.done.status === 'declined' ? 'declined' : t.done.exitCode != null ? `exit ${t.done.exitCode}` : t.done.status === 'failed' ? 'failed' : ''
+/** The tools its subagents used. */
+const within = (t: Tool): Tool[] => (t.kids ?? []).flatMap((i) => i.k === 'tool' ? [i, ...within(i)] : [])
 const isBad = (t: Tool) => !!t.done && t.done.status !== 'completed'
+/** What a subagent did, and what it answered. */
+function AgentRow(p: { t: Tool; live: boolean }) {
+  const kids = () => p.t.kids!, tools = createMemo(() => kids().filter((i) => i.k === 'tool')), now = () => { const x = tools().at(-1); return p.live && !p.t.done && x ? x.summary : '' }, out = () => p.t.done?.output?.trim()
+  return <Fold class="tool" open={isBad(p.t)} summary={<><Icon n="agent" /><span class="clip"><b>{p.t.name} </b><span class="mono">{p.t.summary}</span><Show when={now()}><span class="mut"> › {now()}</span></Show></span><span class={'amt ' + (isBad(p.t) ? 'del-t' : '')}><Show when={!p.t.done && p.live}><span class="dot on pulse" /></Show>{[tools().length && `${tools().length} step${tools().length === 1 ? '' : 's'}`, status(p.t, p.live)].filter(Boolean).join(' · ')}</span></>}>
+    <div class="inner"><For each={kids()}>{(i) => i.k === 'tool' ? i.kids ? <AgentRow t={i} live={p.live} /> : <ToolRow t={i} live={p.live} /> : i.k === 'text' ? <Md text={i.text} /> : null}</For>
+      <Show when={out()}><Fold head="summary fold" summary={<><Icon n="chev" />What it reported</>}><Md text={out()!} /></Fold></Show></div></Fold>
+}
 function ToolRow(p: { t: Tool; live: boolean }) {
   const cmd = () => kind(p.t.name) === 'command', out = () => p.t.done?.output?.trim(), s = () => [p.t.approved && 'allowed once', status(p.t, p.live)].filter(Boolean).join(' · ')
   return <><Fold class="tool" open={isBad(p.t) && p.t.done!.status === 'failed' && cmd()} summary={<><Icon n={ICONS[kind(p.t.name)]} /><span class="clip"><Show when={!cmd()}><b>{p.t.name} </b></Show><span class="mono">{p.t.summary}</span></span><Show when={s()}><span class={'amt ' + (isBad(p.t) ? 'del-t' : p.t.waiting ? 'warn-t' : '')}><Show when={!p.t.done && p.live && !p.t.waiting}><span class="dot on pulse" /></Show> {s()}</span></Show></>}>
@@ -19,14 +28,14 @@ function ToolRow(p: { t: Tool; live: boolean }) {
 }
 function Tools(p: { tools: Tool[]; live: boolean; last: boolean; onImage: OnImage }) {
   const [open, setOpen] = createSignal<boolean | null>(null), few = () => p.tools.length < 3, show = () => few() || (open() ?? (p.live && p.last))
-  const shots = createMemo(() => p.tools.flatMap((t) => t.images ?? [])), bad = () => p.tools.filter(isBad).length
+  const shots = createMemo(() => p.tools.flatMap((t) => [t, ...within(t)]).flatMap((t) => t.images ?? [])), bad = () => p.tools.filter(isBad).length
   const asDiff = (t: Tool) => kind(t.name) === 'edit' && t.done?.status === 'completed' && !!t.done.files?.length
   const listed = createMemo(() => few() ? p.tools.filter((t) => !asDiff(t)) : p.tools) // a lone edit is already described by its diff
   const rows = createMemo(() => p.live && p.last && open() === null && listed().length > 5 ? listed().slice(-5) : listed())
-  const files = createMemo(() => p.tools.flatMap((t) => t.done?.files ?? [])), approved = (f: FileDiff) => few() && p.tools.some((t) => t.approved && t.done?.files?.includes(f))
+  const files = createMemo(() => p.tools.flatMap((t) => [t, ...within(t)]).flatMap((t) => t.done?.files ?? [])), approved = (f: FileDiff) => few() && p.tools.some((t) => t.approved && t.done?.files?.includes(f))
   return <div class="activity">
     <Fold bare={few()} open={show()} onOpen={setOpen} head="sum" body={few() ? '' : 'rows'} summary={<><span class="chev"><Icon n="chev" /></span><Show when={p.live && p.tools.some((t) => !t.done)}><span class="dot on pulse" /></Show><span class="clip">{summarize(p.tools)}</span><Show when={bad()}><span class="del-t">{bad()} not successful</span></Show></>}>
-      <Show when={rows().length < listed().length}><small class="mut pad-s">{listed().length - rows().length} earlier</small></Show><For each={rows()}>{(t) => <ToolRow t={t} live={p.live} />}</For></Fold>
+      <Show when={rows().length < listed().length}><small class="mut pad-s">{listed().length - rows().length} earlier</small></Show><For each={rows()}>{(t) => <Show when={t.kids} fallback={<ToolRow t={t} live={p.live} />}><AgentRow t={t} live={p.live} /></Show>}</For></Fold>
     <Show when={shots().length}><div class={'shots' + (shots().length > 1 ? ' many' : '')}><For each={shots()}>{(a) => <Shot a={a} onImage={p.onImage} />}</For></div></Show>
     <For each={files()}>{(f) => <Diff f={f} note={approved(f) ? 'allowed once' : ''} open={f.diff.length < 3000 && files().length < 5} />}</For></div>
 }
@@ -41,7 +50,7 @@ function Decided(p: { a: AskItem }) {
 /** The session whose open request should be shown and focused, once it is there. */
 const [sought, seek] = createSignal<string | null>(null)
 export { seek }
-function Ask(p: { thread: string; a: AskItem; machine: string; live: boolean; online: boolean; agent: string }) {
+export function Ask(p: { thread: string; a: AskItem; machine: string; live: boolean; online: boolean; agent: string }) {
   const [busy, setBusy] = createSignal(''), [err, setErr] = createSignal(''), [say, setSay] = createSignal(''), [reply, setReply] = createSignal(false), [pick, setPick] = createStore<Record<string, string[]>>({}), [other, setOther] = createStore<Record<string, string>>({})
   const b = p.a.b, qs = b.questions, plan = b.tool === 'Plan', expired = () => b.expiresAt < now()
   const go = async (decision: 'allow' | 'deny', extra: object = {}) => { setBusy(decision); setErr(''); try { await api('POST', `/api/approvals/${b.approvalId}`, { decision, ...extra }) } catch (e: any) { setErr(e.message); setBusy('') } }
@@ -66,7 +75,7 @@ function Ask(p: { thread: string; a: AskItem; machine: string; live: boolean; on
           <input type="text" aria-label={`Other answer: ${q.question}`} placeholder="Something else" value={other[q.question] ?? ''} onInput={(e) => { setOther(q.question, e.target.value); if (!q.multiSelect && e.target.value) setPick(q.question, []) }} /></div> }}</For>
       {problem()}<div class="row go"><button class="line push" disabled={off()} onClick={() => go('deny')}>Skip</button><button class="primary" disabled={off() || Object.values(answers()).some((x) => !x)} onClick={() => go('allow', { answers: answers() })}>{busy() === 'allow' ? 'Sending…' : 'Answer'}</button></div></div>}>
     <div class={'box pad approve' + (plan ? ' plan-card' : '')} role="group" tabIndex={-1} aria-label="Approval needed">
-      <div class="row"><span class="warn-t"><Icon n={plan ? 'list' : 'hand'} /></span><b>{plan ? 'Approve this plan?' : kind(b.tool) === 'command' ? 'Allow this command?' : `Allow ${b.tool}?`}</b></div>
+      <div class="row"><span class="warn-t"><Icon n={plan ? 'list' : 'hand'} /></span><b>{plan ? 'Approve this plan?' : kind(b.tool) === 'command' ? 'Allow this command?' : b.tool === 'Sub-sessions' ? 'Start these sub-sessions?' : `Allow ${b.tool}?`}</b></div>
       <Show when={plan} fallback={<><small class="row" style={{ 'margin-top': '4px' }}><b>{p.machine}</b><span class="path" title={b.cwd}><bdi>{b.cwd}</bdi></span></small>
         <pre tabIndex={0}>{kind(b.tool) === 'edit' ? b.command.split('\n').map((l, i) => <span class={i && l[0] === '+' ? 'add ln' : i && l[0] === '-' ? 'del ln' : 'ln'}>{l || ' '}</span>) : b.command}</pre></>}><div class="plan-body"><Md text={b.command} /></div></Show>
       <Show when={b.reason}><p class="mut" style={{ 'font-size': '13px', 'margin-bottom': '10px' }}>{b.reason}</p></Show><Show when={plan}><small>Approving starts the work. This session's permission setting then applies.</small></Show>{problem()}
@@ -77,9 +86,10 @@ function Ask(p: { thread: string; a: AskItem; machine: string; live: boolean; on
 
 function UserMessage(p: { t: Row; onReuse: (s: string) => void; onImage: OnImage }) {
   const u = p.t.user!, long = u.text.length > 1400 || u.text.split('\n').length > 18, [all, setAll] = createSignal(false), at = new Date(p.t.at)
+  if (u.from === 'subs') return <Fold class="box results" summary={<><Icon n="branch" /><b>Results of the sub-sessions</b><span class="amt">{at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span></>}><div class="pad"><Md text={u.text} /></div></Fold>
   return <div class="user"><div class="bubble"><Show when={u.attachments?.length}><div class="thumbs"><For each={u.attachments}>{(a) => <button aria-label={`Open ${a.name}`} onClick={() => p.onImage(a)}><img src={`/api/attachments/${a.id}`} alt={a.name} loading="lazy" /></button>}</For></div></Show>
     <Show when={u.text}><div class={long && !all() ? 'clamp' : ''}>{u.text}</div></Show><Show when={long}><button class="more" aria-expanded={all()} onClick={() => setAll(!all())}>{all() ? 'Show less' : 'Show all'}</button></Show></div>
-    <div class="meta-row"><Show when={u.text}><Copy text={u.text} label="Copy message" /><button class="copy" aria-label="Edit and send again" title="Edit and send again" onClick={() => p.onReuse(u.text)}><Icon n="edit" /></button></Show><time dateTime={at.toISOString()} title={at.toLocaleString()}>{at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time><Show when={u.mode === 'plan'}><span class="tag">Plan</span></Show><Show when={u.effort}><span class="tag">{cap(u.effort!)} effort</span></Show></div></div>
+    <div class="meta-row"><Show when={u.text}><Copy text={u.text} label="Copy message" /><button class="copy" aria-label="Edit and send again" title="Edit and send again" onClick={() => p.onReuse(u.text)}><Icon n="edit" /></button></Show><time dateTime={at.toISOString()} title={at.toLocaleString()}>{at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time><Show when={u.from === 'parent'}><span class="tag">From the parent session</span></Show><Show when={u.mode === 'plan'}><span class="tag">Plan</span></Show><Show when={u.effort}><span class="tag">{cap(u.effort!)} effort</span></Show></div></div>
 }
 function Steps(p: { p: NonNullable<Turn['plan']>; live: boolean }) {
   return <Fold class="box steps" open={p.live} summary={<><Icon n="list" /><b>Steps</b><span class="amt">{p.p.steps.filter((s) => s.status === 'done').length} of {p.p.steps.length} done</span></>}><ol><Index each={p.p.steps}>{(s) => <li class={s().status}><Icon n={s().status === 'done' ? 'check' : s().status === 'active' ? 'chev' : 'circle'} /><span>{s().text}<span class="sr"> ({s().status})</span></span></li>}</Index></ol></Fold>
@@ -96,7 +106,7 @@ function TurnView(p: TurnProps) {
     <For each={t.blocks}>{(b, i) => b.k === 'text' ? <Md text={b.text} images={b.images} onImage={p.onImage} /> : b.k === 'tools' ? <Tools tools={b.tools} live={live()} last={i() === t.blocks.length - 1} onImage={p.onImage} /> : b.k === 'ask' ? <Ask thread={p.thread} a={b} machine={p.machine} live={live()} online={p.online} agent={agent()} />
       : <div class={'notice ' + b.b.level} role={b.b.level === 'error' && t.last ? 'alert' : undefined}><Icon n={b.b.level === 'info' ? 'fold' : 'hand'} /><div><div>{b.b.message}</div><Show when={b.b.resetsAt}><div class="mut">Resets {new Date(b.b.resetsAt!).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}</div></Show><Show when={b.b.recovery}><div class="mut">{b.b.recovery}</div></Show><Show when={b.b.code === 'limit' && t.last}><button class="line" style={{ 'margin-top': '8px' }} onClick={p.onMove}><Icon n="swap" />Switch login</button></Show></div></div>}</For>
     <Show when={live() && !t.blocks.some((b) => b.k === 'ask' && !b.decision)}><div class="working" aria-hidden="true"><span class="dot on pulse" />{t.blocks.length ? 'Working' : 'Starting'}</div></Show>
-    <Show when={t.end && t.end.status !== 'completed'}><div class={'notice ' + (end().status === 'cancelled' ? '' : 'error')}><Icon n={end().status === 'cancelled' ? 'stop' : 'hand'} /><div class="grow">{end().status === 'cancelled' ? 'Stopped.' : end().status === 'interrupted' ? 'Interrupted.' : 'The turn failed.'} {end().error}</div><Show when={t.last && t.user?.text}><button class="line" onClick={() => p.onReuse(t.user!.text)}><Icon n="retry" />Edit and retry</button></Show></div></Show>
+    <Show when={t.end && t.end.status !== 'completed'}><div class={'notice ' + (end().status === 'cancelled' ? '' : 'error')}><Icon n={end().status === 'cancelled' ? 'stop' : 'hand'} /><div class="grow">{end().status === 'cancelled' ? 'Stopped.' : end().status === 'interrupted' ? 'Interrupted.' : 'The turn failed.'} {end().error}</div><Show when={t.last && t.user?.text && t.user.from !== 'subs'}><button class="line" onClick={() => p.onReuse(t.user!.text)}><Icon n="retry" />Edit and retry</button></Show></div></Show>
     <Show when={t.end}><div class={'foot' + (t.last ? ' last' : '')}><Show when={t.files.length}><button onClick={p.onDiff} title={t.files.map((f) => f.path).join('\n')}><Icon n="diff" />{t.files.length} file{t.files.length > 1 ? 's' : ''} <span class="add-t">+{count('additions')}</span> <span class="del-t">−{count('deletions')}</span></button></Show>
       <small>{end().durationMs != null && duration(end().durationMs!)}<Show when={t.last && end().usage?.contextTokens && end().usage?.contextWindow}><span class={end().usage!.contextTokens! / end().usage!.contextWindow! > 0.8 ? 'warn-t' : ''}> · {tokens(end().usage!.contextTokens!)} of {tokens(end().usage!.contextWindow!)} context</span></Show></small><Show when={t.text}><Copy text={t.text} label="Copy response" /></Show></div></Show>
   </section>
@@ -172,7 +182,7 @@ export function Transcript(p: { t: ThreadSummary; online: boolean; onMove: () =>
   }))
   offer(1, () => {
     const x = all().findLast((x) => !x.boundary), done = x?.end, copy = all().findLast((x) => x.end && answerText(x)), list: Action[] = []
-    if (done && done.status !== 'completed' && x.user?.text && !t.run) list.push({ id: 'retry', label: 'Edit and retry', hint: x.user.text.slice(0, 80), icon: 'retry', run: () => p.onReuse(x.user!.text) })
+    if (done && done.status !== 'completed' && x.user?.text && x.user.from !== 'subs' && !t.run) list.push({ id: 'retry', label: 'Edit and retry', hint: x.user.text.slice(0, 80), icon: 'retry', run: () => p.onReuse(x.user!.text) })
     if (copy) list.push({ id: 'copy', label: 'Copy the last answer', icon: 'copy', run: () => void navigator.clipboard.writeText(answerText(copy)).then(() => tell('Copied.'), () => tell('This browser did not allow copying.')) })
     if (away()) list.push({ id: 'latest', label: 'Jump to latest', icon: 'down', run: latest })
     return list

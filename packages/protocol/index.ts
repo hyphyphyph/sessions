@@ -45,8 +45,8 @@ export type TargetLabel = z.infer<typeof TargetLabel>
 /** Events a daemon may emit. Everything else in EventBody is written by the hub only. */
 const daemonBodies = [
   z.object({ type: z.literal('run_started'), nativeId: z.string().max(200).nullish(), model: z.string().max(200).nullish() }),
-  z.object({ type: z.literal('text'), item: z.string().max(200), delta: z.string().max(100_000) }),
-  z.object({ type: z.literal('tool_started'), item: z.string().max(200), name: z.string().max(200), summary: z.string().max(LIMITS.output) }),
+  z.object({ type: z.literal('text'), item: z.string().max(200), delta: z.string().max(100_000), /** The tool call of the subagent that wrote it. */ parent: z.string().max(200).optional() }),
+  z.object({ type: z.literal('tool_started'), item: z.string().max(200), name: z.string().max(200), summary: z.string().max(LIMITS.output), /** The tool call of the subagent that made it. */ parent: z.string().max(200).optional() }),
   z.object({
     type: z.literal('tool_finished'), item: z.string().max(200), status: z.enum(['completed', 'failed', 'declined']),
     output: z.string().max(LIMITS.output + 200).nullish(), exitCode: z.number().nullish(), files: z.array(FileDiff).max(LIMITS.files).nullish(),
@@ -70,7 +70,7 @@ export type DaemonBody = z.infer<typeof DaemonBody>
 
 export const EventBody = z.discriminatedUnion('type', [
   ...daemonBodies,
-  z.object({ type: z.literal('user_message'), text: z.string(), attachments: z.array(Attachment).optional(), mode: Mode.optional(), effort: Effort.nullish() }),
+  z.object({ type: z.literal('user_message'), text: z.string(), attachments: z.array(Attachment).optional(), mode: Mode.optional(), effort: Effort.nullish(), /** Not written by the user: the results of sub-sessions, or a task from the session that started this one. */ from: z.enum(['subs', 'parent']).optional() }),
   z.object({ ...image, file: Attachment }),
   z.object({ type: z.literal('boundary'), from: TargetLabel, to: TargetLabel, mode: z.enum(['native', 'portable']), context: z.string(), files: z.number(), provenance: z.string() }),
 ])
@@ -121,7 +121,7 @@ export const Inventory = z.object({ hostname: z.string().max(255), osUser: z.str
   /** The home directory. Absent on daemons that cannot run sessions without a project. */
   home: z.string().max(4096).optional(),
   /** SHA-256 of the running client, and whether it can update itself. Absent on daemons that predate updates. */
-  build: Build.optional(), selfUpdate: z.boolean().optional(), /** Can list and delete branches. */ branches: z.boolean().optional(), /** Can make worktrees. */ worktrees: z.boolean().optional(), /** Can open a terminal. `sudo`: whether the daemon may gain privileges at all. */ terminal: z.object({ sudo: z.boolean() }).optional(), update: UpdateState.optional() })
+  build: Build.optional(), selfUpdate: z.boolean().optional(), /** Can list and delete branches. */ branches: z.boolean().optional(), /** Can make worktrees. */ worktrees: z.boolean().optional(), /** Can open a terminal. `sudo`: whether the daemon may gain privileges at all. */ terminal: z.object({ sudo: z.boolean() }).optional(), /** Can give agents the tools for sub-sessions. */ subs: z.boolean().optional(), update: UpdateState.optional() })
 export type Inventory = z.infer<typeof Inventory>
 
 // ---- git transfer ----
@@ -165,10 +165,20 @@ export type WorktreeLook = { why: string | null; branch: string | null; branches
 export const TERM_WINDOW = 400_000
 const TermSize = { cols: z.number().int().min(2).max(1000), rows: z.number().int().min(1).max(500) }, TermIn = z.string().max(20_000), TermSeen = z.number().int().min(0)
 
+/** `left`: committed but not merged, see `note`. `empty`: nothing was changed. */
+export type SubMerge = { status: 'merged' | 'empty' | 'conflict' | 'left'; head: string; branch: string | null; files: number; conflicts: string[]; note: string | null }
+/** What an agent can ask for through its tools. */
+export const SubAsk = z.discriminatedUnion('tool', [
+  z.object({ tool: z.literal('start_subsessions'), input: z.object({ tasks: z.array(z.object({ name: z.string().trim().min(1).max(80), prompt: z.string().trim().min(1).max(50_000) })).min(1).max(20), ignore_uncommitted: z.boolean().optional() }) }),
+  z.object({ tool: z.literal('list_subsessions'), input: z.object({}) }),
+  z.object({ tool: z.literal('message_subsession'), input: z.object({ name: z.string().trim().min(1).max(200), text: z.string().trim().min(1).max(50_000) }) }),
+])
+export type SubAsk = z.infer<typeof SubAsk>
+
 export const Rpc = {
   'run.start': z.object({
     runId: Id, threadId: Id, generation: z.number(), checkoutId: Id, profileId: Id, model: Model.nullish(), nativeId: z.string().max(200).nullish(),
-    prompt: z.string().max(LIMITS.prompt + LIMITS.context + 5000), mode: Mode, effort: Effort.nullish(), permission: Permission.nullish(),
+    prompt: z.string().max(LIMITS.prompt + LIMITS.context + 5000), mode: Mode, effort: Effort.nullish(), permission: Permission.nullish(), /** The agent may start sub-sessions. */ tools: z.boolean().optional(),
     images: z.array(z.object({ name: z.string().max(200), mime: z.enum(IMAGE_TYPES), data: z.string() })).max(LIMITS.images),
   }),
   'run.cancel': z.object({ runId: Id, generation: z.number() }),
@@ -188,6 +198,10 @@ export const Rpc = {
   'worktree.look': z.object({ checkoutId: Id }),
   /** The same id gives the same worktree again. It is made ready by the first turn in it. `handoff.discard` takes back one that was never used. */
   'worktree.create': z.object({ id: Id, checkoutId: Id, name: z.string().max(200), from: BranchName.nullable(), setup: WorktreeSetup }),
+  /** Commits the work in `child` and merges it into the checkout `into`. Without `merge` it only commits. */
+  'sub.merge': z.object({ child: Id, into: Id, merge: z.boolean(), name: z.string().max(200) }),
+  /** Deletes the worktree and branch of `child` if everything in it is in `into`. */
+  'sub.tidy': z.object({ child: Id, into: Id }),
   /** Looks again in the background. The result arrives as an inventory. */
   'projects.scan': z.object({}),
   'folders.list': z.object({ path: FolderPath }),
@@ -219,6 +233,8 @@ export type RpcResult = {
   'branches.delete': { error: string | null }
   'worktree.look': WorktreeLook
   'worktree.create': { checkoutId: string }
+  'sub.merge': SubMerge
+  'sub.tidy': { gone: boolean; /** Why it stays, or what is left of it. */ why: string | null }
   'projects.scan': { ok: true }
   'folders.list': { folders: Folder[] }
   'folders.create': { ok: true }
@@ -233,6 +249,8 @@ export const ToHub = z.discriminatedUnion('t', [
   z.object({ t: z.literal('hello'), protocol: z.number(), inventory: Inventory }),
   z.object({ t: z.literal('inventory'), inventory: Inventory }),
   z.object({ t: z.literal('events'), events: z.array(DaemonEvent).max(200) }),
+  /** From an agent's tool, answered with `answer`. */
+  z.object({ t: z.literal('ask'), id: Id, runId: Id, ask: SubAsk }),
   /** `reset`: what follows replaces the screen. `fresh`: the shell was started just now. */
   z.object({ t: z.literal('term'), owner: Id, data: z.string(), reset: z.boolean().optional(), fresh: z.boolean().optional() }),
   z.object({ t: z.literal('term_end'), owner: Id, code: z.number().nullable() }),
@@ -240,7 +258,8 @@ export const ToHub = z.discriminatedUnion('t', [
 ])
 export type ToHub = z.infer<typeof ToHub>
 export const ToDaemon = z.discriminatedUnion('t', [
-  z.object({ t: z.literal('welcome'), protocol: z.number(), machineId: Id, build: Build.optional(), /** This hub accepts image events. */ images: z.boolean().optional() }),
+  z.object({ t: z.literal('welcome'), protocol: z.number(), machineId: Id, build: Build.optional(), /** This hub accepts image events. */ images: z.boolean().optional(), /** This hub knows sub-sessions. */ subs: z.boolean().optional() }),
+  z.object({ t: z.literal('answer'), id: Id, ok: z.boolean(), text: z.string().max(200_000) }),
   z.object({ t: z.literal('ack'), upTo: z.number() }),
   z.object({ t: z.literal('term_in'), owner: Id, data: TermIn }),
   z.object({ t: z.literal('term_size'), owner: Id, ...TermSize }),
@@ -276,12 +295,14 @@ export type RunStatus = 'dispatching' | 'running' | 'unknown' | 'rejected' | 'qu
 /** What new sessions in a project start with. A session may use something else and still belong to it. */
 export type ProjectView = {
   id: string; name: string; /** Shared by all clones of the repository. */ key: string; createdAt: number; machineId: string; checkoutId: string; path: string
-  /** Null leaves the choice to the session. */ profileId: string | null; model: string | null; permission: Permission | null; /** New sessions get a worktree of their own. */ worktree: boolean; /** Run in a new worktree. */ setup: string; /** Ignored files a new worktree gets, one on each line. */ copy: string; /** Has no sessions, so it can be removed. */ empty: boolean
+  /** Null leaves the choice to the session. */ profileId: string | null; model: string | null; permission: Permission | null; /** New sessions get a worktree of their own. */ worktree: boolean; /** Run in a new worktree. */ setup: string; /** Ignored files a new worktree gets, one on each line. */ copy: string; /** How many sub-sessions of one session work at a time. */ parallel: number; /** Has no sessions, so it can be removed. */ empty: boolean
 }
+/** One task of a session that was split up. `left`: done, but not merged. Without a session it has not started, or the session was deleted. */
+export type SubView = { id: string; name: string; threadId: string | null; status: 'queued' | 'running' | 'finished' | 'merged' | 'empty' | 'conflict' | 'left' | 'failed' | 'stopped'; note: string | null; /** The parent knows the result. */ told: boolean }
 export type ThreadSummary = {
   id: string; title: string; /** Null without a project. */ project: string | null; projectId: string | null; pinned: boolean; archived: boolean; updatedAt: number
   target: Target; label: TargetLabel; path: string; branch: string | null; /** Works in a worktree. */ worktree: boolean; permission: Permission | null
-  run: { id: string; status: RunStatus; startedAt: number } | null; waiting: boolean; lastStatus: RunStatus | null; contextPending: boolean; seq: number; /** Started by a schedule. */ scheduled: boolean
+  run: { id: string; status: RunStatus; startedAt: number } | null; waiting: boolean; lastStatus: RunStatus | null; contextPending: boolean; seq: number; /** Started by a schedule. */ scheduled: boolean; /** The session that started this one. */ parentId: string | null; subs: SubView[]; /** Its worktree was deleted after merging, and comes back with the next message. */ tidied: boolean
   queued: { text: string; attachments: Attachment[]; paused: string | null } | null
 }
 export type MachineView = { id: string; name: string; online: boolean; revoked: boolean; lastSeen: number | null; fingerprint: string; inventory: Inventory | null; granted: boolean

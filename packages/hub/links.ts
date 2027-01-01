@@ -13,6 +13,8 @@ export type LinkHandlers = {
   disconnected(machineId: string): Promise<void>
   events(machineId: string, events: DaemonEvent[]): Promise<void>
   terminal(machineId: string, m: Extract<ToHub, { owner: string }>): void
+  /** Answered later with `answer`. It must not wait here, because answering can need the same machine. */
+  ask(machineId: string, m: Extract<ToHub, { t: 'ask' }>): void
 }
 
 export class Links {
@@ -49,14 +51,15 @@ export class Links {
           if (m.protocol !== PROTOCOL_VERSION) return ws.close(4426, `hub speaks protocol ${PROTOCOL_VERSION}${this.build ? `, build ${this.build}` : ''}`)
           await this.h.inventory(machineId, m.inventory)
           link.ready = true
-          send({ t: 'welcome', protocol: PROTOCOL_VERSION, machineId, build: this.build, images: true })
+          send({ t: 'welcome', protocol: PROTOCOL_VERSION, machineId, build: this.build, images: true, subs: true })
           void this.h.connected(machineId).catch((e) => console.error('reconcile:', e.message))
         } else if (!link.ready) ws.close(4400, 'hello expected')
         else if (m.t === 'inventory') await this.h.inventory(machineId, m.inventory)
         else if (m.t === 'events') {
           await this.h.events(machineId, m.events)
           if (m.events.length) send({ t: 'ack', upTo: m.events.at(-1)!.n })
-        } else if (m.t !== 'res') this.h.terminal(machineId, m)
+        } else if (m.t === 'ask') this.h.ask(machineId, m)
+        else if (m.t !== 'res') this.h.terminal(machineId, m)
         else {
           const w = link.pending.get(m.id)
           if (!w) return
@@ -70,7 +73,8 @@ export class Links {
       link.pending.clear()
       if (this.links.get(machineId) !== link) return
       this.links.delete(machineId)
-      void this.h.disconnected(machineId).catch((e) => console.error('disconnect:', e.message))
+      // After what is still being stored, which would otherwise set a turn back to running.
+      void link.queue.then(() => this.h.disconnected(machineId)).catch((e) => console.error('disconnect:', e.message))
     })
   }
 

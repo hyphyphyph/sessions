@@ -1,5 +1,6 @@
+import { randomUUID } from 'node:crypto'
 import WebSocket from 'ws'
-import { PROTOCOL_VERSION, ToDaemon, type Inventory, type ToHub } from '../protocol/index.ts'
+import { PROTOCOL_VERSION, ToDaemon, type Inventory, type SubAsk, type ToHub } from '../protocol/index.ts'
 import { clean } from './redact.ts'
 import type { Runner } from './runs.ts'
 
@@ -14,6 +15,15 @@ export class Link {
     r.onInventory = (now) => { if (now) this.send({ t: 'inventory', inventory: now }); else void r.inventory().then((inventory) => this.send({ t: 'inventory', inventory })) }
   }
   private send(m: ToHub) { if (this.ready && this.ws?.readyState === 1) this.ws.send(JSON.stringify(m)) }
+  private asked = new Map<string, (a: { ok: boolean; text: string } | null) => void>()
+  private ask(runId: string, ask: SubAsk): Promise<string> {
+    const id = randomUUID()
+    return new Promise((ok, no) => {
+      const t = setTimeout(() => this.asked.get(id)?.(null), 60_000)
+      this.asked.set(id, (a) => { clearTimeout(t); this.asked.delete(id); if (!a) no(new Error('The hub did not confirm this. Look at list_subsessions before you try again.')); else if (a.ok) ok(a.text); else no(new Error(a.text)) })
+      this.send({ t: 'ask', id, runId, ask })
+    })
+  }
   private pump() {
     if (!this.ready || this.inFlight) return
     const events = this.r.store.peek(this.sent)
@@ -35,8 +45,9 @@ export class Link {
       const p = ToDaemon.safeParse(JSON.parse(raw.toString()))
       if (!p.success) return ws.close(4400)
       const m = p.data
-      if (m.t === 'welcome') { console.log('connected to', this.hub); this.ready = true; this.r.images = !!m.images; this.sent = 0; this.inFlight = false; this.delay = 500; this.pump(); this.onBuild(m.build) }
+      if (m.t === 'welcome') { console.log('connected to', this.hub); this.ready = true; this.r.images = !!m.images; this.r.askHub = m.subs ? (runId, ask) => this.ask(runId, ask) : null; this.sent = 0; this.inFlight = false; this.delay = 500; this.pump(); this.onBuild(m.build) }
       else if (m.t === 'ack') { this.r.store.ack(m.upTo); this.sent = m.upTo; this.inFlight = false; this.pump() }
+      else if (m.t === 'answer') this.asked.get(m.id)?.(m)
       else if (m.t !== 'req') this.r.terminals.handle(m)
       else {
         const reply = (x: { ok: true; data: unknown } | { ok: false; error: string }) => {
@@ -55,7 +66,7 @@ export class Link {
     ws.on('close', (code, why) => {
       clearInterval(watch)
       if (this.ws !== ws) return
-      this.ready = false; this.inFlight = false; this.r.terminals.leaveAll()
+      this.ready = false; this.inFlight = false; this.r.askHub = null; for (const f of this.asked.values()) f(null); this.asked.clear(); this.r.terminals.leaveAll()
       if (code === 4401) { console.error('This machine was disconnected by an administrator. Stopping its work.'); this.delay = 60_000; void this.r.stopAll('interrupted') }
       if (code === 4426) { console.error('Version mismatch:', why.toString(), '- update this daemon from the hub.'); this.delay = 60_000; this.onBuild(why.toString().match(/build ([0-9a-f]{64})/)?.[1]) }
       if (this.stopped) return
