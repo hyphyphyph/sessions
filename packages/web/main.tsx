@@ -1,4 +1,5 @@
 import { A, Route, Router, useLocation, useNavigate, useParams, type RouteSectionProps } from '@solidjs/router'
+import * as collapsible from '@zag-js/collapsible'
 import * as dialog from '@zag-js/dialog'
 import * as listbox from '@zag-js/listbox'
 import { normalizeProps, useMachine } from '@zag-js/solid'
@@ -36,6 +37,12 @@ const write = () => document.querySelector<HTMLElement>('.composer textarea')?.f
 /** A menu or dialog that Esc closes. */
 const layered = () => !!document.querySelector(['dialog', 'popover', 'menu', 'select'].map((x) => `[data-scope=${x}][data-part=content][data-state=open]`).join())
 
+/** The sessions whose sub-sessions are shown in the sidebar. Only the user opens and closes them, always all at once. */
+const [spread, setSpread] = createSignal(new Set(local.get('spread').split(' ').filter(Boolean)))
+const spreads = (id: string, on: boolean) => { const l = new Set([...spread()].filter((x) => x !== id && threads().some((t) => t.id === x))); if (on) l.add(id); setSpread(l); local.set('spread', [...l].join(' ')) }
+/** The session it is listed under, unless it is pinned or only one of the two is archived. */
+const above = (t: ThreadSummary) => { const up = t.parentId && !t.pinned ? threads().find((x) => x.id === t.parentId) : undefined; return up && up.archived === t.archived ? up : undefined }
+
 /** What every page shares: the connection, the sidebar, shortcuts and dialogs. */
 function App(p: RouteSectionProps) {
   const go = useGo(), visit = useOpen(), { id, t } = useThread()
@@ -45,7 +52,7 @@ function App(p: RouteSectionProps) {
   onMount(() => {
     const opened = (e: MessageEvent) => { const n = String(e.data?.open ?? '').match(/^\/s\/([0-9a-f-]{36})$/)?.[1]; if (n) go('/s/' + n) }
     const show = (x: 'find' | 'recent' | 'here' | 'keys') => { setDrawer(false); setSheet(x) }
-    const step = (by: number) => { const l = threads().filter((x) => !x.archived), n = l[l.findIndex((x) => x.id === id()) + by]; if (n) visit(n.id); return !!n }
+    const step = (by: number) => { const l = threads().filter((x) => { const up = above(x); return !x.archived && (!up || spread().has(up.id) || x.id === id()) }), n = l[l.findIndex((x) => x.id === id()) + by]; if (n) visit(n.id); return !!n }
     /** From one session that waits for an answer to the next, and around. */
     const waiting = () => { const l = threads().filter((x) => x.waiting), i = l.findIndex((x) => x.id === id()), n = l[(i + 1) % l.length]; if (!n) return tell('Nothing needs you.'); seek(n.id); if (n.id !== id()) go('/s/' + n.id) }
     // Menus close themselves on Esc, before this hears of it. Only an Esc that had nothing to close goes back to writing.
@@ -146,15 +153,14 @@ function Sidebar(p: { s: State; many: boolean }) {
   const service = useMachine(dialog.machine, () => ({ id: 'sidebar', open: drawer(), 'aria-label': 'Sessions', preventScroll: false, onOpenChange: (e: { open: boolean }) => setDrawer(e.open) })), box = createMemo(() => dialog.connect(service, normalizeProps))
   const content = createMemo(() => { const x = box().getContentProps(); return box().open ? x : { id: x.id, 'aria-label': 'Sessions' } })
   // Sub-sessions are under the one that started them, unless they are pinned or kept apart from it.
-  const under = createMemo(() => { const at = new Map(p.s.threads.map((t) => [t.id, t])); return Map.groupBy(p.s.threads, (t) => { const up = t.parentId && !t.pinned ? at.get(t.parentId) : null; return up && up.archived === t.archived ? up.id : '' }) }), top = () => under().get('') ?? [], params = useParams()
-  /** While something goes on in them, and while one is being looked at. */
-  const nested = (t: ThreadSummary) => { const l = t.subs.flatMap((s) => (under().get(t.id) ?? []).filter((x) => x.id === s.threadId)), all = l.length && (t.id === params.id || l.some((x) => x.id === params.id)); return all ? l : l.filter((x) => x.run) }
+  const under = createMemo(() => { const at = new Map(p.s.threads.map((t) => [t.id, t])); return Map.groupBy(p.s.threads, (t) => { const up = t.parentId && !t.pinned ? at.get(t.parentId) : null; return up && up.archived === t.archived ? up.id : '' }) }), top = () => under().get('') ?? []
+  const nested = (t: ThreadSummary) => { const l = under().get(t.id) ?? []; return l.length ? t.subs.flatMap((s) => l.filter((x) => x.id === s.threadId)) : l }
   const groups = createMemo(() => { const m = Map.groupBy(top().filter((t) => !t.archived), (t) => t.pinned ? 'Pinned' : t.projectId ?? HOME), gone = top().filter((t) => t.archived); if (old() && gone.length) m.set('Archived', gone); return m })
   // Projects by their latest activity, and among them, as null, the sessions without one. One whose sessions are all archived steps aside; one without any stays, ready to be used.
   const live = createMemo(() => { const l = new Map<string, number>(); for (const t of p.s.threads) if (!t.archived) { const k = t.projectId ?? HOME; l.set(k, Math.max(l.get(k) ?? 0, t.updatedAt)) } return l })
   const order = createMemo(() => { const at = (x: ProjectView | null) => Math.max(live().get(x?.id ?? HOME) ?? 0, x?.empty ? x.createdAt : 0); return [...p.s.projects.filter((x) => x.empty || live().has(x.id)), ...(live().has(HOME) ? [null] : [])].sort((a, b) => at(b) - at(a)) })
   const open = (x: 'machines' | 'usage' | 'user' | 'find') => { setDrawer(false); setSheet(x) }
-  const List = (g: { of: string }) => <For each={groups().get(g.of)}>{(t) => <><Item t={t} s={p.s} many={p.many} /><For each={nested(t)}>{(x) => <Item t={x} s={p.s} many={p.many} sub />}</For></>}</For>
+  const List = (g: { of: string }) => <For each={groups().get(g.of)}>{(t) => { const kids = createMemo(() => nested(t)); return <div class="family"><Item t={t} s={p.s} many={p.many} kids={kids()} /><Show when={kids().length}><Kids of={t} n={kids().length}><For each={kids()}>{(x) => <Item t={x} s={p.s} many={p.many} up={t} />}</For></Kids></Show></div> }}</For>
   // With a mouse, a page opens when the button goes down, and resting on a session fetches it. The click that follows has nothing left to do.
   let went: Element | null = null, rest = 0
   const link = (e: Event) => (e.target as Element).closest<HTMLAnchorElement>('a[href]')
@@ -182,14 +188,25 @@ function Sidebar(p: { s: State; many: boolean }) {
     <button class="item" onClick={() => open('user')}><Icon n="agent" /><span class="clip">{p.s.me.name}</span></button>
   </aside></>
 }
-function Item(p: { t: ThreadSummary; s: State; many: boolean; sub?: boolean }) {
+/** How many sub-sessions a session has, which shows and hides them. */
+function Kids(p: { of: ThreadSummary; n: number; children: JSX.Element }) {
+  const id = createUniqueId(), service = useMachine(collapsible.machine, () => ({ id, open: spread().has(p.of.id), onOpenChange: (e: { open: boolean }) => spreads(p.of.id, e.open) })), fold = createMemo(() => collapsible.connect(service, normalizeProps))
+  return <div {...fold().getRootProps()} class="kids"><button {...fold().getTriggerProps()} class="count" aria-label={`${p.n} sub-session${p.n === 1 ? '' : 's'} of ${p.of.title}`} title={fold().open ? 'Hide sub-sessions' : 'Show sub-sessions'}>{p.n}<Icon n="chev" /></button><div {...fold().getContentProps()}><Show when={fold().visible}>{p.children}</Show></div></div>
+}
+/** A session in the sidebar. `up` is the one it is listed under; `kids` are those under it, for which it speaks while they are hidden. */
+function Item(p: { t: ThreadSummary; s: State; many: boolean; up?: ThreadSummary; kids?: ThreadSummary[] }) {
   const t = p.t, off = () => !p.s.machines.find((m) => m.id === t.target.machineId)?.online, bad = () => ['failed', 'interrupted', 'rejected', 'quarantined'].includes(t.lastStatus ?? '') && !t.run && !t.resumes, params = useParams(), here = () => t.id === params.id
-  const st = () => t.waiting ? 'Needs you' : t.run ? (off() ? 'Offline' : t.run.background ? 'Background' : 'Running') : t.resumes ? 'Continues' : bad() ? 'Failed' : off() ? 'Offline' : p.many ? t.label.machine : ago(t.updatedAt).replace(' ago', '').replace('just now', 'now')
-  const unread = createMemo(() => !here() && t.seq > (Number(local.get(seenKey(t.id))) || Infinity)), dot = () => t.waiting ? 'wait' : t.run ? (off() ? 'bad' : t.run.background ? 'on' : 'on pulse') : unread() ? 'on' : ''
+  const hidden = () => spread().has(t.id) ? [] : p.kids ?? [], waiting = () => t.waiting || hidden().some((x) => x.waiting), working = () => hidden().filter((x) => x.run).length, within = () => hidden().some((x) => x.id === params.id)
+  const st = () => waiting() ? 'Needs you' : t.run ? (off() ? 'Offline' : t.run.background ? 'Background' : 'Running') : working() ? off() ? 'Offline' : `${working()} working` : t.resumes ? 'Continues' : bad() ? 'Failed' : off() ? 'Offline' : p.many ? t.label.machine : ago(t.updatedAt).replace(' ago', '').replace('just now', 'now')
+  const unread = createMemo(() => !here() && t.seq > (Number(local.get(seenKey(t.id))) || Infinity)), dot = () => waiting() ? 'wait' : t.run || working() ? (off() ? 'bad' : t.run?.background ? 'on' : 'on pulse') : unread() && !p.up ? 'on' : ''
   const archive = () => { const archived = !t.archived; void api('PATCH', `/api/threads/${t.id}`, { archived }).then(() => tell(!archived ? 'Back in the list.' : 'Archived. “Show archived” brings it back.'), (e) => tell(e.message)) }
-  return <div class="entry"><A class={'btn item' + (p.sub ? ' sub' : '') + (unread() ? ' unread' : '')} href={'/s/' + t.id} onClick={() => setDrawer(false)} title={`${t.title}\n${t.worktree ? `Worktree on ${t.branch ?? 'no branch'}\n` : ''}${cap(t.label.adapter)} · ${t.label.profile}\n${t.label.machine} · ${ago(t.updatedAt)}${t.waiting ? `\n${KEY.waiting} goes to the next one that needs you` : ''}`}><Swatch color={loginColor(t.target.machineId, t.target.profileId)} /><Show when={dot()}><span class={'dot ' + dot()} /></Show><Show when={t.scheduled}><Icon n="clock" /></Show><Show when={t.worktree && !p.sub}><Icon n="branch" /></Show><span class="clip">{t.title}<Show when={unread()}><span class="sr"> (new activity)</span></Show></span><span class={'meta clip' + (t.waiting ? ' warn-t' : bad() ? ' del-t' : '')}>{st()}</span></A>
-    {/* Its sub-sessions go along with it. One that works stays in sight. On touch screens this is in the menu of the session. */}
-    <Show when={!p.sub && !t.run}><button class="icon" aria-label={`${t.archived ? 'Unarchive' : 'Archive'} ${t.title}`} title={t.archived ? 'Unarchive' : 'Archive'} onClick={archive}><Icon n={t.archived ? 'unarchive' : 'archive'} /></button></Show></div>
+  const Dot = () => <Show when={dot()}><span class={'dot ' + dot()} /></Show>
+  return <div class="entry"><A class={'btn item' + (p.up ? ' sub' : '') + (unread() ? ' unread' : '') + (within() ? ' within' : '')} href={'/s/' + t.id} onClick={() => setDrawer(false)} title={`${t.title}\n${t.worktree ? `Worktree on ${t.branch ?? 'no branch'}\n` : ''}${cap(t.label.adapter)} · ${t.label.profile}\n${t.label.machine} · ${ago(t.updatedAt)}${waiting() ? `\n${KEY.waiting} goes to the next one that needs you` : ''}`}>
+      {/* A sub-session only says what is out of the ordinary: another login than its parent, and that it works, waits or failed. */}
+      <Show when={p.up?.target.profileId !== t.target.profileId || p.up?.target.machineId !== t.target.machineId}><Swatch color={loginColor(t.target.machineId, t.target.profileId)} /></Show><Show when={!p.up}><Dot /></Show><Show when={t.scheduled}><Icon n="clock" /></Show><Show when={t.worktree && !p.up}><Icon n="branch" /></Show><span class="clip">{t.title}<Show when={unread()}><span class="sr"> (new activity)</span></Show></span>
+      <span class={'meta clip' + (waiting() ? ' warn-t' : bad() && !working() ? ' del-t' : '')}><Show when={p.up && !t.waiting && !bad()} fallback={st()}><Dot /><Show when={t.run}><span class="sr">{st()}</span></Show></Show></span></A>
+    {/* Its sub-sessions go along with it. What works stays in sight. On touch screens this is in the menu of the session. */}
+    <Show when={!t.run && !p.kids?.some((x) => x.run)}><button class="icon" aria-label={`${t.archived ? 'Unarchive' : 'Archive'} ${t.title}`} title={t.archived ? 'Unarchive' : 'Archive'} onClick={archive}><Icon n={t.archived ? 'unarchive' : 'archive'} /></button></Show></div>
 }
 
 function Thread(p: { s: State; t: ThreadSummary; nav: JSX.Element }) {
