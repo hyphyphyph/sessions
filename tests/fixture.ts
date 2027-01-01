@@ -73,7 +73,7 @@ export class Client {
   start(target: object, text: string, actionId = 'a-' + randomUUID()) { return this.ok('POST', '/api/threads', { target, text, actionId }).then((r) => r.id as string) }
   say(id: string, text: string, actionId = 'a-' + randomUUID()) { return this.req('POST', `/api/threads/${id}/messages`, { text, actionId }) }
   idle(id: string) { return until('thread idle', async () => { const t = await this.thread(id); return t && !t.run && t.lastStatus }) }
-  ask(id: string, nth = 1) { return until('approval request', async () => { const e = await this.events(id); const a = e.filter((x) => x.body.type === 'approval_requested'); return a.length >= nth && (a[nth - 1]!.body as any) }) }
+  ask(id: string, nth = 1) { return until('approval request', async () => { const e = await this.events(id); const a = e.filter((x) => x.body.type === 'approval_requested'); return a.length >= nth && (a[nth - 1]!.body as any) }).catch(async (e) => { throw new Error(`${e.message}. Instead: ${JSON.stringify([(await this.thread(id))?.run, ...(await this.events(id)).map((x) => x.body)]).slice(0, 3000)}`) }) }
   socket(headers: Record<string, string> = {}) {
     const ws = new WebSocket(this.origin.replace('http', 'ws') + '/api/live', { headers: { cookie: this.cookies(this.origin), origin: this.origin, ...headers } }), msgs: ToBrowser[] = []
     this.live.add(ws); let code = 0, refused = 0
