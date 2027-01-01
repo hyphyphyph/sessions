@@ -2,7 +2,7 @@
 import { createInterface } from 'node:readline'
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { Limits } from '../../protocol/index.ts'
 import type { Adapter, Outcome, RunContext, Running, Said } from './types.ts'
@@ -30,6 +30,12 @@ export const simulated: Adapter = {
     if (existsSync(join(p.configDir, 'signed-out'))) return { status: 'signed_out', version: 'simulated', fix: `Run: jibjarb login ${p.id}`, ...OFFER }
     return { status: 'ready', version: 'simulated', ...OFFER, limits: used(p.id) }
   },
+  async carry(from, to, id, copy) {
+    const at = (p: typeof from) => join(p.configDir, 'sessions', id + '.json')
+    if (from.adapter !== 'claude' || !existsSync(at(from))) return false
+    if (copy) { mkdirSync(dirname(at(to)), { recursive: true }); copyFileSync(at(from), at(to)) }
+    return true
+  },
   start(c: RunContext): Running {
     let cancelled = false, over = false, resting = false, bg: { end: number; name: string } | null = null, wake = () => {}, planning = c.mode === 'plan'
     const sleep = (ms: number) => new Promise<void>((r) => { const t = setTimeout(r, ms); wake = () => { clearTimeout(t); r() } })
@@ -44,7 +50,7 @@ export const simulated: Adapter = {
       const carried = c.prompt.startsWith('# Continued work'), msg = carried ? c.prompt.split('# Current instruction from the user\n\n').at(-1)! : c.prompt
       let n = 0
       const say = (s: string) => c.text(`t${n++}`, s)
-      say(`Simulated ${c.profile.adapter} (${c.profile.label}), turn ${turns}.${carried ? ' Received the portable context.' : ''}${c.mode === 'plan' ? ' Plan mode.' : ''}${c.effort ? ` Effort ${c.effort}.` : ''}${c.images.length ? ` Images: ${c.images.map((i) => `${i.name} ${Buffer.from(i.data, 'base64').length}B`).join(', ')}.` : ''}\n\n`)
+      say(`Simulated ${c.profile.adapter} (${c.profile.label}), turn ${turns}.${carried ? ' Received the portable context.' : ''}${c.carried ? ' Carried over.' : ''}${c.mode === 'plan' ? ' Plan mode.' : ''}${c.effort ? ` Effort ${c.effort}.` : ''}${c.images.length ? ` Images: ${c.images.map((i) => `${i.name} ${Buffer.from(i.data, 'base64').length}B`).join(', ')}.` : ''}\n\n`)
       for (let lines = msg.split('\n'); ;) {
       while (lines.length || inbox.length) {
         if (cancelled) return { status: 'cancelled', nativeId }

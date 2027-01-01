@@ -758,7 +758,7 @@ export class Service {
     const p = (m?.inventory as Inventory | null)?.profiles.find((x) => x.id === dest.profileId)
     if (!m || !p) return fail(404, 'That destination is not available to you.')
     if (dest.model && !p.models.includes(dest.model)) return fail(400, 'That model is not offered by this login.')
-    const sameHost = m.id === s.machine_id, free = s.checkout_id === HOME, mode = sameHost && p.id === s.profile_id && s.native_id ? 'native' : 'portable'
+    const sameHost = m.id === s.machine_id, free = s.checkout_id === HOME, sameLogin = sameHost && p.id === s.profile_id
     const from: TargetLabel = { machine: s.machine, adapter: s.adapter, profile: s.profile_label, model: s.model, simulated: s.simulated }
     const to: TargetLabel = { machine: m.name, adapter: p.adapter, profile: p.label, model: dest.model ?? null, simulated: p.simulated }
     const blockers: string[] = []
@@ -775,9 +775,12 @@ export class Service {
         if (insp.head && this.links.online(m.id)) blockers.push(...(await this.remote(this.links.call(m.id, 'handoff.check', { projectId: insp.projectId, base: insp.head }))).blockers)
       }
     }
+    // Another login of the same agent can go on with the conversation itself. Only where that is impossible does it get a summary.
+    const carry = sameHost && !sameLogin && s.native_id && p.adapter === s.adapter && m.inventory.carry && this.links.online(m.id) && (await this.remote(this.links.call(m.id, 'handoff.carry', { from: s.profile_id, to: p.id, nativeId: s.native_id, copy: false }))).possible
+    const mode = (sameLogin && s.native_id) || carry ? 'native' : 'portable'
     const built = buildContext(await this.events(threadId), `${from.adapter} (${from.profile}) on ${from.machine}${free && !sameHost ? `, without a project. It continues on another machine, ${to.machine}, and no files came along` : ''}`, insp)
     await this.thread(user.id, threadId)
-    const crosses = [...(from.adapter !== to.adapter ? [`provider: ${to.adapter === 'codex' ? 'OpenAI' : 'Anthropic'} will receive this context`] : from.profile !== to.profile ? [`account: ${to.profile} will receive this context`] : []), ...(sameHost ? [] : [free ? `machine: ${to.machine} will receive this context, but no files` : `machine: files move to ${to.machine}`])]
+    const crosses = [...(from.adapter !== to.adapter ? [`provider: ${to.adapter === 'codex' ? 'OpenAI' : 'Anthropic'} will receive this context`] : from.profile !== to.profile ? [`account: ${to.profile} will receive ${mode === 'native' ? 'the whole conversation' : 'this context'}`] : []), ...(sameHost ? [] : [free ? `machine: ${to.machine} will receive this context, but no files` : `machine: files move to ${to.machine}`])]
     const preview: Omit<HandoffPreview, 'id'> = { mode, sameHost, from, to, blockers: blockers.filter(Boolean), context: mode === 'native' ? '' : built.context, omitted: mode === 'native' ? [] : built.omitted, inspection: insp, destination: sameHost ? s.path : free ? m.inventory.home ?? '' : 'New worktree', crosses }
     // Previews can overlap while the user changes the selection. One that was asked for earlier must not cancel a later one.
     await this.db.rows(`update handoffs set status='cancelled' where thread_id=$1 and status='ready' and created_at < $2`, [threadId, asked])
@@ -819,6 +822,7 @@ export class Service {
       } else if (pv.sameHost) {
         const now = await this.links.call(src.machine_id, 'handoff.inspect', { checkoutId: src.checkout_id })
         if (now.digest !== pv.inspection?.digest) throw new RemoteError('Files changed since the preview. Review again.')
+        if (h.mode === 'native' && src.profile_id !== h.target.profileId && !(await this.links.call(src.machine_id, 'handoff.carry', { from: src.profile_id, to: h.target.profileId, nativeId: src.native_id, copy: true }, 60_000)).possible) throw new RemoteError('The conversation is no longer on this machine. Review again.')
       }
       const target: Target = { machineId: h.target.machineId, profileId: h.target.profileId, model: h.target.model, checkoutId }
       const ev = await this.db.tx(async (q) => {
@@ -832,7 +836,7 @@ export class Service {
         return this.append(q, t.id, null, {
           type: 'boundary', from: pv.from, to: pv.to, mode: h.mode, context: h.mode === 'native' ? '' : input.context,
           files: pv.sameHost || free ? 0 : pv.inspection!.files.length + input.untracked.length,
-          provenance: h.mode === 'native' ? 'Resumed the exact native session.' : `Context built from this session's history${input.context === pv.context ? '' : ' and edited by you'}. ${free ? pv.sameHost ? 'Same home directory.' : 'No files were moved.' : pv.sameHost ? 'Same checkout.' : `Changes verified in a new worktree at ${pv.inspection!.head!.slice(0, 8)}.`}`,
+          provenance: h.mode === 'native' ? src.profile_id === h.target.profileId ? 'Resumed the exact native session.' : 'The whole conversation came along.' : `Context built from this session's history${input.context === pv.context ? '' : ' and edited by you'}. ${free ? pv.sameHost ? 'Same home directory.' : 'No files were moved.' : pv.sameHost ? 'Same checkout.' : `Changes verified in a new worktree at ${pv.inspection!.head!.slice(0, 8)}.`}`,
         })
       })
       this.publish(user.id, h.thread_id, [ev!]); this.poke(user.id)

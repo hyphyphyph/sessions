@@ -42,6 +42,15 @@ try {
   const h = await w.admin.ok('POST', `/api/threads/${id}/handoffs`, { machineId: w.machines.brainrock!.id, profileId: dir2 ? 'real2' : 'real', model: 'haiku' }); assert.deepEqual(h.blockers, [])
   await w.admin.ok('POST', `/api/handoffs/${h.id}/commit`, { confirm: true, context: h.context, untracked: ['notes.txt'], text: 'Without using tools: which codeword was I told to remember, and which file was created? One short sentence.', actionId: 'live-3' }); await approve(id)
   const t = await w.admin.thread(id), said = await last(); assert.equal(t.lastStatus, 'completed'); assert.match(said, /PELICAN/i); assert.match(said, /notes\.txt/); assert.equal(readFileSync(join(t.path, 'notes.txt'), 'utf8').trim(), 'hello'); ok(`live handoff to a second daemon${dir2 ? ' and second login' : ' (same login)'}: a fresh Claude session knew the goal and has the files`)
+  if (dir2) {
+    const c = await w.admin.start(target, 'Remember the codeword OSPREY. Reply only: ok'); await approve(c); const say = async (profileId: string, text: string) => {
+      const h = await w.admin.ok('POST', `/api/threads/${c}/handoffs`, { machineId: w.machines.snotrock!.id, profileId, model: 'haiku' }); assert.deepEqual([h.mode, h.blockers], ['native', []])
+      await w.admin.ok('POST', `/api/handoffs/${h.id}/commit`, { confirm: true, context: '', untracked: [], text, actionId: 'live-carry-' + profileId }); await approve(c) }
+    const heard = async () => { const e = await w.admin.events(c), r = e.at(-1)!.runId; assert.equal((await w.admin.thread(c)).lastStatus, 'completed', JSON.stringify(e.at(-1))); return e.filter((x) => x.runId === r).map((x) => x.body.type === 'text' ? x.body.delta : '').join('') }
+    await say('real2', 'What is the codeword? Reply with that word only.'); assert.match(await heard(), /OSPREY/i)
+    await w.admin.ok('POST', `/api/threads/${c}/messages`, { text: 'The second codeword is GANNET. Reply only: ok', model: 'haiku', actionId: 'live-carry-more' }); await approve(c); await heard()
+    await say('real', 'Name both codewords, nothing else.'); assert.match(await heard(), /OSPREY[^]*GANNET/i); ok('the whole conversation went to the second login and back')
+  }
   const s = await w.admin.start(target, 'Use Bash to run exactly: sleep 45'); const a = await w.admin.ask(s).catch(() => null); if (a) await w.admin.ok('POST', `/api/approvals/${a.approvalId}`, { decision: 'allow' })
   const run = (await w.admin.thread(s)).run?.id; assert(run, 'the command should still be running'); await until('command', () => runProcesses(run).length > 1); await w.admin.ok('POST', `/api/threads/${s}/stop`, {}); assert.equal(await w.admin.idle(s), 'cancelled'); assert.deepEqual(runProcesses(run), []); ok('stop ended the turn and its command')
   const failed = await extra; if (failed) throw failed

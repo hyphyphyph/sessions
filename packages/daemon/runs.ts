@@ -67,7 +67,7 @@ export class Runner {
     const checkouts = await each(this.checkouts().filter((c) => existsSync(c.path)).slice(0, MAX_CHECKOUTS), async (c): Promise<Checkout> => ({ id: c.id, projectId: c.projectId, project: c.label, path: c.path, branch: await git.branch(c.path), worktree: c.worktree, activeAt: activeAt(c.path) }))
     return {
       folder: projectsFolder(this.cfg.folder) ?? undefined, home: homeFolder(),
-      hostname: hostname(), osUser: userInfo().username, daemonVersion: VERSION, branches: true, worktrees: true, subs: true, files: true, terminal: homeFolder() ? terminalSupport() : undefined, ...this.self(), checkouts,
+      hostname: hostname(), osUser: userInfo().username, daemonVersion: VERSION, branches: true, worktrees: true, subs: true, files: true, carry: true, terminal: homeFolder() ? terminalSupport() : undefined, ...this.self(), checkouts,
       profiles: this.cfg.profiles.filter(usable).map((p) => ({ id: p.id, label: p.label, adapter: p.adapter, simulated: p.simulated, permission: p.permission === 'acceptEdits' ? 'edits' as const : 'ask' as const, ...(this.health.get(p.id) ?? { status: 'checking' as const, models: [], efforts: [] }) })),
     }
   }
@@ -130,6 +130,13 @@ export class Runner {
       const w = this.store.worktrees().find((x) => x.id === p.handoffId)
       if (w && !w.used) { await git.removeWorktree(w.repo, w.path, w.branch); this.store.db.prepare('delete from worktrees where id=?').run(w.id); this.onInventory() }
       return { ok: true }
+    },
+    'handoff.carry': async (p) => {
+      const [from, to] = [p.from, p.to].map((id) => this.cfg.profiles.find((x) => x.id === id && usable(x)))
+      if (!from || !to) return { possible: false }
+      const a = adapterFor(to), possible = a === adapterFor(from) && from.adapter === to.adapter && !!(await a.carry?.(from, to, p.nativeId, p.copy))
+      if (possible && p.copy) this.store.carry(p.nativeId, to.id)
+      return { possible }
     },
     'branches.list': (p) => listBranches(this.checkout(p.checkoutId).path, p.fetch, this.busy),
     'branches.delete': async (p) => {

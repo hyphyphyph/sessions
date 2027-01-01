@@ -148,7 +148,7 @@ class Turn {
         background: this.hub.background ? (tasks) => { text.flush(true); this.resting = !!tasks; this.emit({ type: 'background', tasks: tasks && tasks.slice(0, 20).map((t) => clean(t).slice(0, 300)) }) } : undefined,
         read: (actionId) => { const t = this.said.get(actionId); if (t == null) return; this.said.set(actionId, null); text.flush(true); this.emit({ type: 'said', actionId, text: t }) },
         tools: served?.tools, nested: this.spec.hub.subs,
-        runId: this.runId, prompt, mode: p.mode, effort: p.effort, images: p.images, scratch, files: this.files, cwd: this.path, home, model: p.model, nativeId: p.nativeId, profile, env: { ...profileEnv(profile, this.runId), ...OWNED }, permission: () => this.permission,
+        runId: this.runId, prompt, mode: p.mode, effort: p.effort, images: p.images, scratch, files: this.files, cwd: this.path, home, model: p.model, nativeId: p.nativeId, carried: this.spec.carried, profile, env: { ...profileEnv(profile, this.runId), ...OWNED }, permission: () => this.permission,
         emit: (b) => { text.flush(true); this.emit(b) }, text: (i, d) => text.push(i, d),
         image: (item, i) => { text.flush(true); show(item, 'path' in i ? readImage(this.path, i.path) : sniff(i.data)) },
         ask,
