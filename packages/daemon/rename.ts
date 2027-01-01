@@ -5,7 +5,13 @@ import { basename, join } from 'node:path'
 import { baseEnv, exec } from './env.ts'
 
 const OLD = 'sessions.service', NEW = 'jibjarb.service', UNITS = join(process.env.XDG_CONFIG_HOME ?? join(homedir(), '.config'), 'systemd/user'), COMMAND = join(homedir(), '.local/bin/sessions')
-const ctl = (...a: string[]) => exec('systemctl', ['--user', ...a], { ...baseEnv(), ...Object.fromEntries(['XDG_CONFIG_HOME', 'DBUS_SESSION_BUS_ADDRESS'].flatMap((k) => process.env[k] ? [[k, process.env[k]!]] : [])) })
+/** Says what went wrong, or what took long: nobody is connected at this point, so the journal is all there is. */
+async function ctl(...a: string[]) {
+  const t = Date.now(), env = { ...baseEnv(), ...Object.fromEntries(['XDG_CONFIG_HOME', 'DBUS_SESSION_BUS_ADDRESS'].flatMap((k) => process.env[k] ? [[k, process.env[k]!]] : [])) }
+  const r = await exec('/bin/sh', ['-c', 'exec systemctl --user "$@" 2>&1', 'sh', ...a], env), ms = Date.now() - t
+  if ((r.code && a[0] !== 'is-enabled') || ms > 3000) console.error(`systemctl ${a.join(' ')}: code ${r.code} after ${ms} ms. ${r.out.trim().slice(0, 500)}`)
+  return r
+}
 /** The service that systemd started this process as. */
 function service() {
   if (process.env.SYSTEMD_EXEC_PID !== String(process.pid)) return ''
@@ -24,7 +30,7 @@ export async function takeOver() {
   if (service() !== NEW) return
   const unit = join(UNITS, OLD)
   if (existsSync(unit)) {
-    if ((await ctl('is-enabled', OLD)).out.trim() === 'enabled' && (await ctl('enable', NEW)).code !== 0) return console.error(`${NEW} could not be enabled, so ${OLD} was kept.`)
+    if (/^enabled$/m.test((await ctl('is-enabled', OLD)).out) && (await ctl('enable', NEW)).code !== 0) return console.error(`${NEW} could not be enabled, so ${OLD} was kept.`)
     await ctl('disable', OLD); rmSync(unit, { force: true }); if (existsSync(join(UNITS, NEW + '.d'))) rmSync(join(UNITS, OLD + '.d'), { recursive: true, force: true })
     await ctl('daemon-reload'); console.log(`${OLD} was replaced by ${NEW}`)
   }
