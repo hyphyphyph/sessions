@@ -3,7 +3,7 @@ import { HOME } from '../protocol/index.ts'
 import type { FileDiff, HandoffPreview, MachineView, ProjectView, ThreadSummary } from '../protocol/index.ts'
 import { actionId, ago, api, hub, type State } from './api.ts'
 import { LEVELS } from './composer.tsx'
-import { cap, Check, Copy, Diff, Err, Fold, Icon, modelChoices, Select, Sheet, UpdateNote } from './ui.tsx'
+import { cap, Check, Copy, Diff, Err, Fold, Icon, modelChoices, Radios, Select, Sheet, UpdateNote } from './ui.tsx'
 
 const size = (n: number) => n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`
 export const profileText = (p: { adapter: string; label: string; simulated: boolean; status: string }) => `${cap(p.adapter)} · ${p.label}${p.simulated ? ' (simulated)' : ''}${p.status === 'ready' ? '' : ' · ' + ({ signed_out: 'signed out', missing_cli: 'CLI missing', checking: 'checking', error: 'problem' } as any)[p.status]}`
@@ -109,10 +109,25 @@ export function Machines(p: { s: State; onBack: () => void; onAdd: () => void; o
       <Show when={!m.granted}><small>You administer this machine but cannot run work on it.</small></Show>
       <div class="tags"><For each={m.inventory?.profiles}>{(x) => <span class="tag"><span class={'dot ' + (x.status === 'ready' ? 'on' : x.status === 'checking' ? '' : 'bad')} />{profileText(x)}<Show when={x.version && x.version !== 'simulated'}><small>{x.version}</small></Show></span>}</For></div>
       <For each={m.inventory?.profiles.filter((x) => x.fix)}>{(x) => <div class="row"><small class="warn-t">{x.label}: {x.fix}</small><Show when={x.fix?.includes('Run: ')}><Copy text={x.fix!.split('Run: ').at(-1)!} label="Copy command" /></Show></div>}</For>
+      <Show when={m.inventory && m.granted && !m.revoked}><Fold head="summary fold" open={!m.inventory!.profiles.length} summary={<><Icon n="plus" />Add a login</>}><AddLogin m={m} onTerminal={m.online && m.inventory?.terminal ? () => p.onTerminal(m.id) : undefined} /></Fold></Show>
       <Show when={m.inventory && m.granted}><Fold head="summary fold" summary={<><Icon n="chev" />{m.inventory!.checkouts.length} project folder{m.inventory!.checkouts.length === 1 ? '' : 's'}</>}><For each={m.inventory!.checkouts}>{(c) => <div class="row"><small class="path mono" title={c.path}><bdi>{c.path}</bdi></small><small class="amt clip">{c.branch}</small></div>}</For></Fold></Show>
     </div>}</For></div>
     <Show when={acc()} keyed>{(m) => <Access m={m} onClose={() => setAcc(null)} />}</Show>
   </Sheet>
+}
+const AGENTS = [{ value: 'claude', name: 'Claude Code' }, { value: 'codex', name: 'Codex' }] as const
+/** Signing in happens on the machine, so that the credentials never pass through the hub. This writes the commands for it. */
+function AddLogin(p: { m: MachineView; onTerminal?: () => void }) {
+  const had = () => p.m.inventory!.profiles, [agent, setAgent] = createSignal('claude'), [name, setName] = createSignal(['personal', 'work'].find((x) => !had().some((l) => l.id === x)) ?? '')
+  const id = () => name().trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''), taken = () => had().find((l) => l.id === id()), label = () => name().trim()
+  const cmd = () => `sessions profile add ${id()} --adapter ${agent()}${[id(), cap(id())].includes(label()) ? '' : ` --label '${label().replaceAll("'", "'\\''")}'`} && sessions login ${id()}`
+  return <div class="stack add-login"><small>A machine can have several logins, also for the same agent, such as a personal and a work account. Each session chooses one.</small>
+    <Radios class="segment" label="Agent" value={agent()} items={AGENTS} onChange={setAgent}>{(x) => x.name}</Radios>
+    <label class="f">Name<input type="text" aria-label="Name of the login" placeholder="work" maxLength={60} value={name()} onInput={(e) => setName(e.target.value)} /></label>
+    <Show when={id()}><Show when={!taken()} fallback={<small class="warn-t" role="status">There is a login with this name already. Choose another.</small>}>
+      <small>Run this on {p.m.name} as {p.m.inventory!.osUser}, and follow the sign-in. The login then appears here by itself.</small><div class="codebox"><pre>{cmd()}</pre><Copy text={cmd()} label="Copy command" /></div></Show></Show>
+    <Show when={p.onTerminal}><button class="line" style={{ 'justify-self': 'start' }} onClick={p.onTerminal}><Icon n="term" />Open a terminal there</button></Show>
+    <small>{agent() === 'claude' ? 'Claude Code' : 'Codex'} has to be installed on the machine. To use an account that is signed in there already, add <code>--dir {agent() === 'claude' ? '~/.claude' : '~/.codex'}</code> to the first command and leave out the second. To remove a login, run <code>sessions profile remove</code> and its name.</small></div>
 }
 function Access(p: { m: MachineView; onClose: () => void }) {
   const [a, setA] = createSignal<any>(null), [g, setG] = createSignal(''), [err, setErr] = createSignal(''), [sure, setSure] = createSignal(false)
