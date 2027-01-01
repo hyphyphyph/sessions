@@ -64,8 +64,8 @@ export const claude: Adapter = {
     if (v.code) return { status: 'missing_cli', fix: 'Install Claude Code on this machine, then check again.', models: [], efforts: [] }
     const version = v.out.trim().split(' ')[0], a = await exec(p.command, ['auth', 'status'], env)
     let s: any; try { s = JSON.parse(a.out) } catch { /* treated as signed out */ }
-    if (!s?.loggedIn) return { status: 'signed_out', version, fix: `Run: sessions login ${p.id}`, models: MODELS, efforts: EFFORTS }
-    if (p.auth === 'subscription' && s.authMethod !== 'claude.ai') return { status: 'error', version, fix: `This login uses ${String(s.authMethod).slice(0, 40)}, not a subscription. Run: sessions login ${p.id}`, models: MODELS, efforts: EFFORTS }
+    if (!s?.loggedIn) return { status: 'signed_out', version, fix: `Run: jibjarb login ${p.id}`, models: MODELS, efforts: EFFORTS }
+    if (p.auth === 'subscription' && s.authMethod !== 'claude.ai') return { status: 'error', version, fix: `This login uses ${String(s.authMethod).slice(0, 40)}, not a subscription. Run: jibjarb login ${p.id}`, models: MODELS, efforts: EFFORTS }
     const account = accountKey(s.email, s.orgId), old = lists.get(p.id), now = await list(p, env, account).catch(() => null), known = { offer: now?.offer ?? old?.offer, limits: now?.limits ?? (old?.limits?.account === account ? old?.limits : undefined) }
     lists.set(p.id, known)
     return { status: 'ready', version, ...(known.offer ?? { models: MODELS, efforts: EFFORTS }), limits: known.limits }
@@ -90,7 +90,7 @@ export const claude: Adapter = {
       if (over) return { status: 'failed', error: `${over} in this repository overrides Claude authentication. Nothing was sent.` }
       // Loaded on use: the SDK is installed from npm on each machine under Anthropic's own terms, never redistributed by the hub.
       const sdk = await import('@anthropic-ai/claude-agent-sdk').catch(() => null)
-      if (!sdk) return { status: 'failed', error: 'The Claude Agent SDK is not installed. Run the Sessions installer again on this machine.' }
+      if (!sdk) return { status: 'failed', error: 'The Claude Agent SDK is not installed. Run the JibJarb installer again on this machine.' }
       if (cancelled) return { status: 'cancelled' }
       q = sdk.query({
         prompt: input(),
@@ -138,7 +138,7 @@ export const claude: Adapter = {
           } else if (m.type === 'assistant') {
             const u = m.message.usage
             if (u && !m.parent_tool_use_id) context = u.input_tokens + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + u.output_tokens
-            if (m.error === 'authentication_failed') c.emit({ type: 'notice', level: 'error', code: 'auth', message: `${c.profile.label} is signed out.`, recovery: `On the machine, run: sessions login ${c.profile.id}` })
+            if (m.error === 'authentication_failed') c.emit({ type: 'notice', level: 'error', code: 'auth', message: `${c.profile.label} is signed out.`, recovery: `On the machine, run: jibjarb login ${c.profile.id}` })
             for (const [n, b] of m.message.content.entries()) {
               if (b.type === 'text' && m.parent_tool_use_id) { if (c.nested && b.text.trim()) c.emit({ type: 'text', item: `${m.message.id}:${m.uuid}:${n}`, delta: bound(clean(b.text), LIMITS.output), parent: m.parent_tool_use_id }) }
               else if (b.type === 'text' && !streamed.has(m.message.id)) c.text(`${m.message.id}:${m.uuid}:${n}`, b.text)

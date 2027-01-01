@@ -29,7 +29,7 @@ export const labelText = (l: TargetLabel) => `${cap(l.adapter)} · ${l.profile} 
 
 /** Shown wherever a machine is used while its client differs from the hub's. */
 export function UpdateNote(p: { m?: MachineView }) {
-  const [err, setErr] = createSignal(''), cmd = `curl -fsSL ${location.origin}/download/install.sh | sh && systemctl --user restart sessions`
+  const [err, setErr] = createSignal(''), cmd = `curl -fsSL ${location.origin}/download/install.sh | sh && systemctl --user restart jibjarb`
   const u = () => p.m!.update!, name = () => p.m!.name
   return <Show when={p.m?.update}><div class={'notice ' + (u().state === 'failed' ? 'error' : 'warn')} role="status" aria-label={`${name()} update`}><Icon n="down" /><div class="grow">
     <Switch fallback={<><b>{name()} is being updated</b> to match the hub. You can keep working.</>}>

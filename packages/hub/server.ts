@@ -299,7 +299,7 @@ export async function startHub(cfg: Config) {
     busy = true
     try { await auth.reconcile(); await svc.enforce(); await svc.drainAll(); await svc.restarts.go(); await svc.subs.sweep(); await svc.runSchedules(); await db.rows(`delete from attachments where thread_id is null and created_at < now() - interval '1 day'`) } catch (e: any) { console.error('sweep:', e.message) } finally { busy = false }
   }, cfg.SWEEP_SECONDS * 1000)
-  console.log(`Sessions hub on ${cfg.HOST}:${cfg.PORT} for ${cfg.origin}`)
+  console.log(`JibJarb hub on ${cfg.HOST}:${cfg.PORT} for ${cfg.origin}`)
   return {
     db, svc,
     async close() {

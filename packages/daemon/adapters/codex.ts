@@ -28,7 +28,7 @@ class Rpc {
   }
   send(m: Msg) { this.child.stdin.write(JSON.stringify(m) + '\n') }
   call(method: string, params: any): Promise<any> { const id = this.n++; return new Promise((ok, no) => { this.wait.set(id, { ok, no }); this.send({ id, method, params }) }) }
-  async init() { await this.call('initialize', { clientInfo: { name: 'sessions', title: 'Sessions', version: VERSION }, capabilities: null }); this.send({ method: 'initialized' }) }
+  async init() { await this.call('initialize', { clientInfo: { name: 'sessions', title: 'JibJarb', version: VERSION }, capabilities: null }); this.send({ method: 'initialized' }) }
   close() { this.child.stdin.end(); setTimeout(() => this.child.kill('SIGTERM'), 500).unref() }
 }
 const account = async (r: Rpc, p: LocalProfile) => {
@@ -65,7 +65,7 @@ export const codex: Adapter = {
     try {
       await timeout(r.init(), 15_000)
       const a = await timeout(account(r, p), 15_000)
-      if (a !== 'ok') return { status: a === 'signed_out' ? 'signed_out' : 'error', version, fix: `${a === 'signed_out' ? '' : 'This login is not a ChatGPT subscription. '}Run: sessions login ${p.id}`, models: [], efforts: [] }
+      if (a !== 'ok') return { status: a === 'signed_out' ? 'signed_out' : 'error', version, fix: `${a === 'signed_out' ? '' : 'This login is not a ChatGPT subscription. '}Run: jibjarb login ${p.id}`, models: [], efforts: [] }
       const rows: any[] = []; let cursor: string | null = null
       try { for (let n = 0; n < 5 && (!n || cursor); n++) { const page: any = await timeout(r.call('model/list', cursor ? { cursor } : {}), 15_000); rows.push(...page.data ?? []); cursor = page.nextCursor ?? null } } catch { /* what arrived so far is still right */ }
       const own: any = await timeout(r.call('config/read', {}), 5_000).catch(() => null) // unknown to older versions
@@ -94,7 +94,7 @@ export const codex: Adapter = {
           const d = await c.ask({ tool: 'File change', command: text || 'File details were not provided', reason: [p.reason && clean(p.reason), p.grantRoot && `Requests write access under ${p.grantRoot}`].filter(Boolean).join(' ') || undefined, item: p.itemId, auto: true, edit: !p.grantRoot && inProject(c.cwd, list.flatMap((x) => [x.path, x.kind?.move_path ?? []].flat()), c.home) })
           return rpc.send({ id, result: { decision: d.decision === 'allow' ? 'accept' : 'decline' } })
         }
-        c.emit({ type: 'notice', level: 'warn', code: 'unsupported', message: `Codex requested "${method}", which Sessions does not support. It was refused.` })
+        c.emit({ type: 'notice', level: 'warn', code: 'unsupported', message: `Codex requested "${method}", which JibJarb does not support. It was refused.` })
         return rpc.send({ id, error: { code: -32601, message: 'Not supported by this client' } as any })
       }
       if (p?.threadId && thread && p.threadId !== thread) return // sub-agent threads
@@ -120,7 +120,7 @@ export const codex: Adapter = {
         if (e?.codexErrorInfo === 'usageLimitExceeded') {
           const l = (await rpc.call('account/rateLimits/read', {}).catch(() => null))?.rateLimits, w = [l?.primary, l?.secondary].filter((x) => x?.usedPercent >= 100 && x.resetsAt).map((x) => x.resetsAt * 1000)
           c.emit({ type: 'notice', level: 'error', code: 'limit', message: `${c.profile.label} has reached its usage limit.`, recovery: 'Continue on another login, or wait for the reset.', resetsAt: w.length ? Math.max(...w) : null })
-        } else if (e?.codexErrorInfo === 'unauthorized') c.emit({ type: 'notice', level: 'error', code: 'auth', message: `${c.profile.label} is signed out.`, recovery: `On the machine, run: sessions login ${c.profile.id}` })
+        } else if (e?.codexErrorInfo === 'unauthorized') c.emit({ type: 'notice', level: 'error', code: 'auth', message: `${c.profile.label} is signed out.`, recovery: `On the machine, run: jibjarb login ${c.profile.id}` })
         finish({ status: t.status === 'completed' ? 'completed' : t.status === 'interrupted' ? 'cancelled' : 'failed', error: e ? clean(e.message).slice(0, 2000) : undefined, nativeId: thread, usage })
       }
     }
@@ -132,7 +132,7 @@ export const codex: Adapter = {
         await rpc.init()
         const a = await account(rpc, c.profile)
         if (a !== 'ok') {
-          c.emit({ type: 'notice', level: 'error', code: 'auth', message: a === 'signed_out' ? `${c.profile.label} is signed out.` : `${c.profile.label} is not using a ChatGPT subscription. Nothing was sent.`, recovery: `On the machine, run: sessions login ${c.profile.id}` })
+          c.emit({ type: 'notice', level: 'error', code: 'auth', message: a === 'signed_out' ? `${c.profile.label} is signed out.` : `${c.profile.label} is not using a ChatGPT subscription. Nothing was sent.`, recovery: `On the machine, run: jibjarb login ${c.profile.id}` })
           return { status: 'failed', error: 'Sign-in required.' }
         }
         // Every request still comes to the daemon, which answers it. Only "all" also lifts the sandbox, which blocks the network.

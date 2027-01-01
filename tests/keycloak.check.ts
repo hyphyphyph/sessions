@@ -19,7 +19,7 @@ try {
   const g: any = (await kcAdmin('GET', '/groups?search=agents-operators') as any)[0], alex = '22222222-2222-4222-8222-222222222222'
   await kcAdmin('DELETE', `/users/${alex}/groups/${g.id}`); await until('group removal', async () => (await seen()) === 0, 15_000); console.log('ok  group removal reaches an open session through fresh claims')
   await kcAdmin('PUT', `/users/${alex}/groups/${g.id}`)
-  await kcAdmin('POST', `/users/${alex}/logout`); await a.getByText('Sign in to Sessions').waitFor({ timeout: 15_000 }); console.log('ok  ending the Keycloak session signs out the open page')
+  await kcAdmin('POST', `/users/${alex}/logout`); await a.getByText('Sign in to JibJarb').waitFor({ timeout: 15_000 }); console.log('ok  ending the Keycloak session signs out the open page')
   await d.getByRole('button', { name: /Derek Test/ }).click(); await d.getByRole('button', { name: 'Sign out' }).click(); await d.waitForURL(/realms\/sessions/); console.log('ok  sign-out continues to the Keycloak end-session page')
 } finally { await b.close(); await w.close() }
 process.exit(0)

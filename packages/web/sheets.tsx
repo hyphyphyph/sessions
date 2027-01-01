@@ -120,14 +120,14 @@ const AGENTS = [{ value: 'claude', name: 'Claude Code' }, { value: 'codex', name
 function AddLogin(p: { m: MachineView; onTerminal?: () => void }) {
   const had = () => p.m.inventory!.profiles, [agent, setAgent] = createSignal('claude'), [name, setName] = createSignal(['personal', 'work'].find((x) => !had().some((l) => l.id === x)) ?? '')
   const id = () => name().trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''), taken = () => had().find((l) => l.id === id()), label = () => name().trim()
-  const cmd = () => `sessions profile add ${id()} --adapter ${agent()}${[id(), cap(id())].includes(label()) ? '' : ` --label '${label().replaceAll("'", "'\\''")}'`} && sessions login ${id()}`
+  const cmd = () => `jibjarb profile add ${id()} --adapter ${agent()}${[id(), cap(id())].includes(label()) ? '' : ` --label '${label().replaceAll("'", "'\\''")}'`} && jibjarb login ${id()}`
   return <div class="stack add-login"><small>A machine can have several logins, also for the same agent, such as a personal and a work account. Each session chooses one.</small>
     <Radios class="segment" label="Agent" value={agent()} items={AGENTS} onChange={setAgent}>{(x) => x.name}</Radios>
     <label class="f">Name<input type="text" aria-label="Name of the login" placeholder="work" maxLength={60} value={name()} onInput={(e) => setName(e.target.value)} /></label>
     <Show when={id()}><Show when={!taken()} fallback={<small class="warn-t" role="status">There is a login with this name already. Choose another.</small>}>
       <small>Run this on {p.m.name} as {p.m.inventory!.osUser}, and follow the sign-in. The login then appears here by itself.</small><div class="codebox"><pre>{cmd()}</pre><Copy text={cmd()} label="Copy command" /></div></Show></Show>
     <Show when={p.onTerminal}><button class="line" style={{ 'justify-self': 'start' }} onClick={p.onTerminal}><Icon n="term" />Open a terminal there</button></Show>
-    <small>{agent() === 'claude' ? 'Claude Code' : 'Codex'} has to be installed on the machine. To use an account that is signed in there already, add <code>--dir {agent() === 'claude' ? '~/.claude' : '~/.codex'}</code> to the first command and leave out the second. To remove a login, run <code>sessions profile remove</code> and its name.</small></div>
+    <small>{agent() === 'claude' ? 'Claude Code' : 'Codex'} has to be installed on the machine. To use an account that is signed in there already, add <code>--dir {agent() === 'claude' ? '~/.claude' : '~/.codex'}</code> to the first command and leave out the second. To remove a login, run <code>jibjarb profile remove</code> and its name.</small></div>
 }
 function Access(p: { m: MachineView; onClose: () => void }) {
   const [a, setA] = createSignal<any>(null), [g, setG] = createSignal(''), [err, setErr] = createSignal(''), [sure, setSure] = createSignal(false)
@@ -144,9 +144,9 @@ function Access(p: { m: MachineView; onClose: () => void }) {
 }
 export function Enroll(p: { onClose: () => void }) {
   const [code, setCode] = createSignal(''), [f, setF] = createSignal<any>(null), [err, setErr] = createSignal(''), [ok, setOk] = createSignal(false)
-  const install = `curl -fsSL ${location.origin}/download/install.sh | sh`, cmd = `sessions enroll ${location.origin}`
+  const install = `curl -fsSL ${location.origin}/download/install.sh | sh`, cmd = `jibjarb enroll ${location.origin}`
   return <Sheet title="Add a machine" onClose={p.onClose}><Switch>
-    <Match when={ok()}><p><b>{f().name}</b> is enrolled and assigned to you. On that machine, add a login, then start the daemon:</p><pre>{`sessions profile add personal --adapter claude\nsessions login personal\nsystemctl --user enable --now sessions`}</pre><div class="actions"><button class="primary" onClick={p.onClose}>Done</button></div></Match>
+    <Match when={ok()}><p><b>{f().name}</b> is enrolled and assigned to you. On that machine, add a login, then start the daemon:</p><pre>{`jibjarb profile add personal --adapter claude\nsessions login personal\nsystemctl --user enable --now jibjarb`}</pre><div class="actions"><button class="primary" onClick={p.onClose}>Done</button></div></Match>
     <Match when={!f()}><form class="stack" onSubmit={(e) => { e.preventDefault(); setErr(''); api('POST', '/api/enrollments/lookup', { code: code() }).then(setF, (x) => setErr(x.message)) }}>
       <p>On the Linux machine, install the daemon and request access:</p><div class="codebox"><pre>{install}{'\n'}{cmd}</pre><Copy text={install + '\n' + cmd} /></div>
       <label class="f">Code shown in that terminal<input type="text" class="mono" autofocus autocomplete="off" autocapitalize="characters" placeholder="ABCD 2345" value={code()} onInput={(e) => setCode(e.target.value)} /></label><Err m={err()} />

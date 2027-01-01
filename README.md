@@ -1,8 +1,10 @@
-# Sessions
+# JibJarb
 
 Run Claude Code and Codex on your own Linux machines and pick the conversation up from any browser. One self-hosted hub, one small daemon per machine, your existing subscriptions. Apache-2.0.
 
-At every prompt you see the machine, provider and login that will receive it. Sessions never switches login by itself.
+At every prompt you see the machine, provider and login that will receive it. JibJarb never switches login by itself.
+
+The app used to be called Sessions. With the update to the new name, each machine replaces the `sessions` command and service by `jibjarb` on its own. Folders and branches keep `sessions` in their names, and so do the `SESSIONS_` variables.
 
 ## Try it locally
 
@@ -28,16 +30,16 @@ Migrations run at start. Back up with `deploy/backup.sh`, restore with `deploy/r
 As the unprivileged user that should run the agents (Node 24+, npm, git, and the provider CLIs):
 
     curl -fsSL https://YOUR_HOST/download/install.sh | sh
-    sessions enroll https://YOUR_HOST
-    sessions profile add personal --adapter claude
-    sessions login personal
-    sessions profile add work --adapter claude
-    sessions login work
-    sessions doctor --live
-    systemctl --user enable --now sessions
+    jibjarb enroll https://YOUR_HOST
+    jibjarb profile add personal --adapter claude
+    jibjarb login personal
+    jibjarb profile add work --adapter claude
+    jibjarb login work
+    jibjarb doctor --live
+    systemctl --user enable --now jibjarb
     loginctl enable-linger
 
-Enter the code from `enroll` under Machines, Add machine. An existing login directory can be reused with `--dir ~/.claude`. Codex works the same way with `--adapter codex`. Remove the daemon with `curl -fsSL https://YOUR_HOST/download/uninstall.sh | sh`. Git repositories in the home directory, or one folder deeper such as `~/code/outboard`, show up as projects by themselves. Hidden folders and links are skipped. Use `sessions project folder ~/code` to look, and create new projects, somewhere else, and `sessions project add PATH` for a single project outside that folder. New project, on the new-session page, asks for a name, makes the folder and runs `git init`. The location is where the last one went, or else where most projects are; Change lets you go to another folder or make one.
+Enter the code from `enroll` under Machines, Add machine. An existing login directory can be reused with `--dir ~/.claude`. Codex works the same way with `--adapter codex`. Remove the daemon with `curl -fsSL https://YOUR_HOST/download/uninstall.sh | sh`. Git repositories in the home directory, or one folder deeper such as `~/code/outboard`, show up as projects by themselves. Hidden folders and links are skipped. Use `jibjarb project folder ~/code` to look, and create new projects, somewhere else, and `jibjarb project add PATH` for a single project outside that folder. New project, on the new-session page, asks for a name, makes the folder and runs `git init`. The location is where the last one went, or else where most projects are; Change lets you go to another folder or make one.
 
 **Add a login** under Machines writes the commands for another account. Logins and projects can be added or removed while the daemon runs; it picks up the change within a few seconds.
 
@@ -65,7 +67,7 @@ Access to a machine means shell access as that user. For people who do not trust
 - `@` finds a file in the project. `/` opens commands. Up arrow in an empty box recalls earlier prompts.
 - Shift twice, or Ctrl+K (⌘K), finds sessions by title or content and runs commands. `?` lists the shortcuts.
 - Ctrl+E (⌘E) lists recent sessions with the previous one picked, so Enter goes back to it. F2 goes to the next session that needs you. Alt+Enter shows what you can do here, such as allowing, denying, answering or retrying. Esc closes what is open, or goes back to the message box.
-- Settings can turn on notifications for when a session needs you or finishes. They work while Sessions is open in a background tab.
+- Settings can turn on notifications for when a session needs you or finishes. They work while JibJarb is open in a background tab.
 - **Terminal**, next to a machine under Machines, opens a shell there as the daemon's user, in the home directory. It keeps running when you close the page, and is shown again when you come back, also in another browser; each person has one on a machine, shown in one place at a time. **End terminal** closes it. All keys go to the shell except Shift twice, which opens the search; Ctrl+Shift+C copies. `sudo` does not work in it, because the installed service does not allow anything it starts to gain privileges. An update of the daemon waits while a program runs in a terminal or someone typed in the last two minutes, and otherwise ends it. It needs `script` from util-linux, which most Linux systems have.
 - **Delete** in the session menu removes its messages and images from the hub. Files, worktrees and the agent's own session files on the machine stay, as do existing database backups.
 - **Plan** (Shift+Tab) asks for a proposal before anything changes. Model and effort apply to the message you are sending. The models are the ones Claude Code or Codex reports for that login, with the effort levels each supports. The list is refreshed every few minutes.

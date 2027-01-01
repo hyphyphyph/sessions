@@ -48,7 +48,7 @@ test('blockers name the problem and keep the source usable', async () => {
   git(S(), 'add', '.'); git(S(), 'commit', '-qm', 'only here'); const h = await prep(id, 'brainrock', 'work'); expect(h.blockers.join()).toMatch(/is missing on this machine/); expect((await commit(h)).status).toBe(409)
   git(S(), 'reset', '-q', '--hard', 'HEAD~1'); writeFileSync(join(B().env.SESSIONS_CONFIG_DIR!, 'profiles/work/signed-out'), ''); await w.admin.ok('POST', `/api/machines/${B().id}/check`, {})
   await until('signed out', async () => (await w.admin.state()).machines.find((m: any) => m.id === B().id).inventory.profiles.some((p: any) => p.status === 'signed_out'))
-  expect((await prep(id, 'brainrock', 'work')).blockers.join()).toMatch(/sessions login work/); rmSync(join(B().env.SESSIONS_CONFIG_DIR!, 'profiles/work/signed-out')); await w.admin.ok('POST', `/api/machines/${B().id}/check`, {})
+  expect((await prep(id, 'brainrock', 'work')).blockers.join()).toMatch(/jibjarb login work/); rmSync(join(B().env.SESSIONS_CONFIG_DIR!, 'profiles/work/signed-out')); await w.admin.ok('POST', `/api/machines/${B().id}/check`, {})
   expect((await w.admin.thread(id)).label.machine).toBe('snotrock'); expect((await w.admin.say(id, '!say still works')).status).toBe(200); await w.admin.idle(id)
 })
 test('files changed after the preview stop the transfer, and nothing is left behind', async () => {

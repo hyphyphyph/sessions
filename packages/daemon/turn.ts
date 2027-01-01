@@ -20,7 +20,7 @@ const APPROVAL_TTL = Number(process.env.SESSIONS_APPROVAL_TTL_MS ?? 30 * 60_000)
 /** How long a turn goes on without a daemon. Nobody could stop it or answer it any longer than that. */
 const ALONE = Number(process.env.SESSIONS_ALONE_MS ?? 15 * 60_000)
 
-/** One turn, in a process of its own (`sessions turn <id>`), so that the daemon can be restarted, updated or crash meanwhile. Everything that happens goes into the journal; the daemon passes it on. */
+/** One turn, in a process of its own (`jibjarb turn <id>`), so that the daemon can be restarted, updated or crash meanwhile. Everything that happens goes into the journal; the daemon passes it on. */
 class Turn {
   private running?: Running; private permission: Permission | null; private auto = new Set<string>(); /** Messages handed to the agent during the turn. The text is there until it has read them. */ private said = new Map<string, string | null>()
   private asks = new Map<string, (d: 'allow' | 'deny' | 'expired' | 'cancelled', a?: Omit<Answer, 'decision'>) => void>()

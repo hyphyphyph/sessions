@@ -40,7 +40,7 @@ export class Restarts {
 }
 
 function words(background: string[] | null, unseen: string | null) {
-  return ['This message is from Sessions, not from the user. The machine, or the program that carried out your last turn, restarted, and the turn was cut short. Commands, background work and subagents that were running have been stopped.',
+  return ['This message is from JibJarb, not from the user. The machine, or the program that carried out your last turn, restarted, and the turn was cut short. Commands, background work and subagents that were running have been stopped.',
     unseen !== null ? `You may not have seen the message this turn was about:\n\n${unseen.replace(/^/gm, '> ')}\n\nCheck whether any of it was done already, then carry it out.`
       : background ? `You had already answered and were only waiting for: ${background.join(' · ')}. Start that again if it is still needed. If you had asked the user something, they have not answered yet: do not decide it for them, and keep waiting.`
         : 'Check what was finished and whether any file was left half written, then continue where you stopped. If you were waiting for the user to approve or decide something, ask them again.'].join('\n\n')
