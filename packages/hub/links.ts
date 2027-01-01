@@ -8,7 +8,8 @@ export class UncertainError extends Error {}
 
 type Link = { ws: WebSocket; ready: boolean; queue: Promise<void>; pending: Map<string, { ok: (v: any) => void; no: (e: Error) => void; timer: NodeJS.Timeout }>; alive: boolean }
 export type LinkHandlers = {
-  inventory(machineId: string, inv: Inventory): Promise<void>
+  /** `back`: the machine has just connected. */
+  inventory(machineId: string, inv: Inventory, back: boolean): Promise<void>
   connected(machineId: string): Promise<void>
   disconnected(machineId: string): Promise<void>
   events(machineId: string, events: DaemonEvent[]): Promise<void>
@@ -49,12 +50,12 @@ export class Links {
         const m = p.data
         if (m.t === 'hello') {
           if (m.protocol !== PROTOCOL_VERSION) return ws.close(4426, `hub speaks protocol ${PROTOCOL_VERSION}${this.build ? `, build ${this.build}` : ''}`)
-          await this.h.inventory(machineId, m.inventory)
+          await this.h.inventory(machineId, m.inventory, true)
           link.ready = true
           send({ t: 'welcome', protocol: PROTOCOL_VERSION, machineId, build: this.build, images: true, subs: true, background: true })
           void this.h.connected(machineId).catch((e) => console.error('reconcile:', e.message))
         } else if (!link.ready) ws.close(4400, 'hello expected')
-        else if (m.t === 'inventory') await this.h.inventory(machineId, m.inventory)
+        else if (m.t === 'inventory') await this.h.inventory(machineId, m.inventory, false)
         else if (m.t === 'events') {
           await this.h.events(machineId, m.events)
           if (m.events.length) send({ t: 'ack', upTo: m.events.at(-1)!.n })

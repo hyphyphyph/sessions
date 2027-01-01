@@ -3,6 +3,8 @@
 set -eu
 CONF="${XDG_CONFIG_HOME:-$HOME/.config}"; DATA="${XDG_DATA_HOME:-$HOME/.local/share}/sessions"
 systemctl --user disable --now sessions 2>/dev/null || true
+# Turns have a group of their own each and would go on for a while.
+systemctl --user stop 'sessions-turn-*.scope' 2>/dev/null || true
 rm -f "$CONF/systemd/user/sessions.service" "$HOME/.local/bin/sessions"
 rm -rf "$HOME/.local/lib/sessions"
 systemctl --user daemon-reload 2>/dev/null || true

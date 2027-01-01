@@ -21,7 +21,7 @@ This starts a throwaway hub, sign-in page and two daemons with **simulated** pro
 
 CI publishes the hub image for amd64 and arm64. To use it instead of building, set `HUB_IMAGE=ghcr.io/hyphyphyph/sessions:main` in `deploy/.env`, then run `docker compose -f deploy/compose.yaml pull hub` and step 4 without `--build`. While the package is private, `docker login ghcr.io` first with a token that has `read:packages`.
 
-Migrations run at start. Back up with `deploy/backup.sh`, restore with `deploy/restore.sh FILE --yes`. Upgrade by pulling, then repeating step 4. Machines follow by themselves: each daemon installs the version its hub serves and restarts once nothing is running. The app shows a message meanwhile, with instructions for daemons that cannot (older ones, or those not run by the installed systemd service).
+Migrations run at start. Back up with `deploy/backup.sh`, restore with `deploy/restore.sh FILE --yes`. Upgrade by pulling, then repeating step 4. Machines follow by themselves: each daemon installs the version its hub serves and restarts by itself. Running turns go on meanwhile, on the version they started with; only a terminal in use is waited for. Where systemd cannot give each turn a group of its own, the restart waits until no turn is running. The app shows a message meanwhile, with instructions for daemons that cannot (older ones, or those not run by the installed systemd service).
 
 ## Add a machine
 
@@ -69,6 +69,7 @@ Access to a machine means shell access as that user. For people who do not trust
 - **Plan** (Shift+Tab) asks for a proposal before anything changes. Model and effort apply to the message you are sending. The models are the ones Claude Code or Codex reports for that login, with the effort levels each supports. The list is refreshed every few minutes.
 - While a turn runs, a follow-up can be queued. The hub sends it when the turn completes, even with the browser closed. If the turn stops or fails, it waits for you.
 - Claude can answer while a command or agent it started is still running. The session then says what runs in the background, and you can write at once: the message goes into the same turn, and the background work goes on. **Stop it** ends that work. Codex does not do this: what it leaves running is stopped when its turn ends.
+- A turn does not depend on the daemon: it goes on while the daemon restarts, is updated or crashes, and what you missed is shown afterwards. If the turn itself is cut short, for example because the machine rebooted, the agent is told and goes on by itself once the machine is back. It does that once in a row, not after **Stop**, and not if the machine was away for more than an hour. Then the session waits for you.
 
 ## Moving a conversation
 

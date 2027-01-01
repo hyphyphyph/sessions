@@ -34,7 +34,7 @@ export function UpdateNote(p: { m?: MachineView }) {
     <Switch fallback={<><b>{name()} is being updated</b> to match the hub. You can keep working.</>}>
       <Match when={u().state === 'manual'}><b>{name()} needs an update.</b> The hub is newer. When nothing is running there, run this on it:<div class="codebox"><pre>{cmd}</pre><Copy text={cmd} label="Copy update command" /></div></Match>
       <Match when={u().state === 'failed'}><b>{name()} could not be updated.</b> It keeps running the old version. {u().error}</Match>
-      <Match when={u().state === 'waiting'}><b>{name()} has an update ready.</b> It restarts by itself once nothing is running there.</Match>
+      <Match when={u().state === 'waiting'}><b>{name()} has an update ready.</b> It restarts by itself once that cuts nothing short there, such as an open terminal.</Match>
       <Match when={u().state === 'restarting'}><b>{name()} is restarting to finish an update.</b> It should reconnect in a few seconds.</Match>
     </Switch><Err m={err()} /></div>
     <Show when={u().state === 'failed'}><button class="line" onClick={() => { setErr(''); api('POST', `/api/machines/${p.m!.id}/update`, {}).catch((e) => setErr(e.message)) }}>Try again</button></Show></div></Show>

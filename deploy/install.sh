@@ -12,7 +12,16 @@ mkdir -p "$LIB" "$BIN" "$UNIT"
 curl -fsSL "$HUB/download/sessions.mjs" -o "$LIB/sessions.new.mjs"
 [ -z "${SESSIONS_BUILD:-}" ] || echo "$SESSIONS_BUILD  $LIB/sessions.new.mjs" | sha256sum -c - >/dev/null || { echo "The download is not the version the hub announced." >&2; exit 1; }
 # Published by Anthropic under its own terms, so it comes from npm and not from the hub.
-npm install --prefix "$LIB" --omit=optional --no-audit --no-fund --silent "@anthropic-ai/claude-agent-sdk@__SDK__"
+# Left alone if it is there, and otherwise replaced as a whole, because a turn may be starting at this moment.
+if [ "$(node -p 'require(process.argv[1]).version' "$LIB/node_modules/@anthropic-ai/claude-agent-sdk/package.json" 2>/dev/null)" != "__SDK__" ]; then
+  rm -rf "$LIB/next" "$LIB/old"; mkdir "$LIB/next"
+  npm install --prefix "$LIB/next" --omit=optional --no-audit --no-fund --silent "@anthropic-ai/claude-agent-sdk@__SDK__"
+  if [ -d "$LIB/next/node_modules" ]; then
+    [ ! -d "$LIB/node_modules" ] || mv "$LIB/node_modules" "$LIB/old"
+    mv "$LIB/next/node_modules" "$LIB/node_modules"
+  fi
+  rm -rf "$LIB/next" "$LIB/old"
+fi
 # Replaced only once the new version is known to start.
 node "$LIB/sessions.new.mjs" --help >/dev/null; chmod 755 "$LIB/sessions.new.mjs"
 mv "$LIB/sessions.new.mjs" "$LIB/sessions.mjs"

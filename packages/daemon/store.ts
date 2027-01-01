@@ -6,21 +6,25 @@ import { DATA_DIR } from './config.ts'
 
 export type RunRow = { id: string; thread: string; generation: number; checkout: string; status: string; started: number }
 export type WorktreeRow = { id: string; project: string; projectId: string; label: string; path: string; repo: string; branch: string; digest: string; used: number; /** What is still to do before the first turn: the folder to copy from, the files and the command, as JSON. */ setup: string | null }
-/** Local journal: runs are recorded before launch and events before sending, so a crash on either side is reconcilable. */
+/** The process that carries out a turn. `pid` and `start` are missing until it has taken its `spec`. */
+export type TurnRow = { run: string; path: string; sock: string; unit: string | null; pid: number | null; start: string | null; spec: string | null }
+/** Local journal: runs are recorded before launch and events before sending, so a crash on either side is reconcilable.
+ *  The daemon and the process of each turn have it open at once, and those may be of an older version: only ever add to the tables. */
 export class Store {
   db: DatabaseSync
   constructor() {
     mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 })
     const f = join(DATA_DIR, 'daemon.db')
     this.db = new DatabaseSync(f); chmodSync(f, 0o600)
-    this.db.exec(`pragma journal_mode=wal; pragma synchronous=normal; pragma busy_timeout=3000;
+    this.db.exec(`pragma journal_mode=wal; pragma synchronous=normal; pragma busy_timeout=10000;
       create table if not exists outbox (n integer primary key autoincrement, json text not null);
       create table if not exists runs (id text primary key, thread text not null, generation integer not null, checkout text not null, status text not null, started integer not null);
       create table if not exists generations (thread text primary key, generation integer not null);
-      create table if not exists worktrees (id text primary key, project text not null, projectId text not null, label text not null, path text not null, repo text not null, branch text not null, digest text not null, used integer not null default 0);`)
+      create table if not exists worktrees (id text primary key, project text not null, projectId text not null, label text not null, path text not null, repo text not null, branch text not null, digest text not null, used integer not null default 0);
+      create table if not exists turns (run text primary key, path text not null, sock text not null, unit text, pid integer, start text, spec text);`)
     if (!this.db.prepare(`select 1 from pragma_table_info('worktrees') where name='setup'`).get()) this.db.exec('alter table worktrees add column setup text')
-    this.db.prepare(`delete from runs where status<>'running' and started < ?`).run(Date.now() - 30 * 864e5)
   }
+  tidy() { this.db.prepare(`delete from runs where status<>'running' and started < ?`).run(Date.now() - 30 * 864e5); this.db.exec(`delete from turns where run not in (select id from runs where status='running')`) }
   put(e: Omit<DaemonEvent, 'n'>) { this.db.prepare('insert into outbox(json) values (?)').run(JSON.stringify(e)) }
   /** Stops early once the batch is large, so images never add up to more than one frame may hold. */
   peek(after: number, limit = 100): DaemonEvent[] {
@@ -29,24 +33,40 @@ export class Store {
     return out
   }
   ack(n: number) { this.db.prepare('delete from outbox where n<=?').run(n) }
+  /** The last one written so far. */
+  last() { return (this.db.prepare('select max(n) as n from outbox').get() as any).n as number ?? 0 }
   run(id: string) { return this.db.prepare('select * from runs where id=?').get(id) as RunRow | undefined }
   running() { return this.db.prepare(`select * from runs where status='running'`).all() as RunRow[] }
-  /** Returns false if this generation is stale. */
-  begin(r: Omit<RunRow, 'status' | 'started'>) {
+  isRunning(id: string) { return this.run(id)?.status === 'running' }
+  /** The folders turns are working in. */
+  paths() { return (this.db.prepare(`select path from turns join runs on id=run where status='running'`).all() as { path: string }[]).map((x) => x.path) }
+  turn(id: string) { return this.db.prepare('select * from turns where run=?').get(id) as TurnRow | undefined }
+  /** Gives a turn to this process. Only the first one that asks gets it. */
+  claim(id: string, pid: number, start: string): string | null {
+    const spec = this.turn(id)?.spec; if (!spec) return null
+    return this.db.prepare('update turns set pid=?, start=?, spec=null where run=? and spec is not null').run(pid, start, id).changes ? spec : null
+  }
+  drop(id: string) { this.db.prepare('delete from turns where run=?').run(id) }
+  /** Records a turn and how to find its process, before there is one. Returns false if this generation is stale. */
+  begin(r: Omit<RunRow, 'status' | 'started'>, t: Omit<TurnRow, 'run' | 'pid' | 'start'>) {
     const g = this.db.prepare('select generation from generations where thread=?').get(r.thread) as any
     if (g && r.generation <= g.generation) return false
-    this.db.exec('begin')
+    this.db.exec('begin immediate')
     try {
       this.db.prepare('insert into generations values (?,?) on conflict(thread) do update set generation=excluded.generation').run(r.thread, r.generation)
       this.db.prepare(`insert into runs values (?,?,?,?,'running',?)`).run(r.id, r.thread, r.generation, r.checkout, Date.now())
+      this.db.prepare('insert into turns(run,path,sock,unit,spec) values (?,?,?,?,?)').run(r.id, t.path, t.sock, t.unit, t.spec)
       this.db.exec('commit')
     } catch (e) { this.db.exec('rollback'); throw e }
     return true
   }
-  finish(id: string, status: string, final: Omit<DaemonEvent, 'n'>) {
-    this.db.exec('begin')
-    this.db.prepare('update runs set status=? where id=?').run(status, id); this.put(final)
-    this.db.exec('commit')
+  /** Once only: the daemon may have given up on a turn whose process still wanted to end it. */
+  finish(id: string, status: string, final: Omit<DaemonEvent, 'n'>): boolean {
+    this.db.exec('begin immediate')
+    try {
+      const first = this.db.prepare(`update runs set status=? where id=? and status='running'`).run(status, id).changes > 0; if (first) this.put(final)
+      this.db.exec('commit'); return first
+    } catch (e) { this.db.exec('rollback'); throw e }
   }
   worktrees() { return this.db.prepare('select * from worktrees').all() as WorktreeRow[] }
 }

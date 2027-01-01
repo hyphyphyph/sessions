@@ -59,8 +59,8 @@ export class Subs {
   }
 
   private list(parent: string, q?: Q) {
-    return this.db.rows(`select x.*, r.status as run_status, r.generation, exists(select 1 from queued qd where qd.thread_id=x.thread_id and qd.paused is null) as waits, s.machine_id, s.checkout_id, s.worktree
-      from subs x left join threads t on t.id=x.thread_id left join segments s on s.id=t.segment_id left join lateral (select status, generation from runs where thread_id=x.thread_id order by generation desc limit 1) r on true where x.parent_id=$1 order by x.position`, [parent], q)
+    return this.db.rows(`select x.*, r.status as run_status, r.generation, coalesce(r.resume,false) as resumes, exists(select 1 from queued qd where qd.thread_id=x.thread_id and qd.paused is null) as waits, s.machine_id, s.checkout_id, s.worktree
+      from subs x left join threads t on t.id=x.thread_id left join segments s on s.id=t.segment_id left join lateral (select status, generation, resume from runs where thread_id=x.thread_id order by generation desc limit 1) r on true where x.parent_id=$1 order by x.position`, [parent], q)
   }
   private async effort(thread: string) { return (await this.db.one(`select body->>'effort' as effort from events where thread_id=$1 and body->>'type'='user_message' order by seq desc limit 1`, [thread]))?.effort as string | null | undefined }
 
@@ -90,7 +90,7 @@ export class Subs {
 
     for (const x of await this.list(id)) {
       if (!x.thread_id) continue
-      if (RUNNING.includes(x.run_status) || x.waits) { if (x.status !== 'running') await set(x, { status: 'running', note: null }) }
+      if (RUNNING.includes(x.run_status) || x.waits || x.resumes) { if (x.status !== 'running') await set(x, { status: 'running', note: null }) }
       else if (x.generation > x.seen) await set(x, { status: x.run_status === 'completed' ? 'finished' : x.run_status === 'cancelled' ? 'stopped' : 'failed', note: null, seen: x.generation, told: false })
     }
     const waiting = (await this.list(id)).filter((x) => x.status === 'queued')
@@ -111,7 +111,7 @@ export class Subs {
     // What the user did in a sub-session on their own only matters to the parent if it changed something.
     for (const x of l) if (!x.told && !x.asked && ['failed', 'stopped'].includes(x.status)) await set(x, { told: true })
     if (l.some((x) => x.asked && ['queued', 'running'].includes(x.status))) return
-    const last = async () => (await this.db.one('select status from runs where thread_id=$1 order by generation desc limit 1', [id]))?.status, free = async () => !RUNNING.includes(await last()) && !(await this.db.one('select 1 from queued where thread_id=$1 and paused is null', [id]))
+    const last = async () => { const r = await this.db.one('select status, resume from runs where thread_id=$1 order by generation desc limit 1', [id]); return r?.resume ? 'running' : r?.status }, free = async () => !RUNNING.includes(await last()) && !(await this.db.one('select 1 from queued where thread_id=$1 and paused is null', [id]))
     if (!online() || !(await free())) return
 
     // After a turn that was stopped or failed, nothing goes on by itself.

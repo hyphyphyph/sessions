@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process'
 import { chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, realpathSync } from 'node:fs'
 import { dirname, join, sep } from 'node:path'
 import type { WorktreeLook } from '../protocol/index.ts'
-import { baseEnv, quiesce } from './env.ts'
+import { baseEnv, OWNED, quiesce } from './env.ts'
 import { branch, git, GitError, maybe, removeWorktree, run, safePath, text, toplevel } from './git.ts'
 
 const MAX = 200, MAX_COPY = 10_000_000, SLOW = 5 * 60_000, SETUP_TIME = Number(process.env.SESSIONS_SETUP_TIMEOUT_MS ?? 15 * 60_000)
@@ -57,7 +57,7 @@ export function copyFiles(from: string, to: string, files: string[]): string[] {
 /** Runs the project's setup command. Its processes carry the run's id, so stopping the turn stops them too. */
 export function setup(cwd: string, command: string, runId: string): Promise<{ code: number; out: string }> {
   return new Promise((ok) => {
-    const p = spawn('/bin/sh', ['-c', command], { cwd, env: { ...baseEnv(), SESSIONS_RUN_ID: runId }, stdio: ['ignore', 'pipe', 'pipe'] })
+    const p = spawn('/bin/sh', ['-c', command], { cwd, env: { ...baseEnv(), ...OWNED, SESSIONS_RUN_ID: runId }, stdio: ['ignore', 'pipe', 'pipe'] })
     let out = '', late = false; const t = setTimeout(() => { late = true; void quiesce(runId) }, SETUP_TIME)
     // The end of the output says most, above all when it failed.
     const take = (d: Buffer) => { out += d; if (out.length > 400_000) out = out.slice(-200_000) }

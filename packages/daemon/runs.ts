@@ -1,63 +1,34 @@
-import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, realpathSync, rmdirSync, rmSync } from 'node:fs'
+import { existsSync, realpathSync, rmdirSync } from 'node:fs'
 import { hostname, userInfo } from 'node:os'
 import { dirname, join } from 'node:path'
-import { HOME, LIMITS, Rpc, SubAsk, type Checkout, type DaemonBody, type Inventory, type Permission, type RpcName, type RpcParams, type RpcResult, type WorktreeSetup } from '../protocol/index.ts'
-import { DATA_DIR, loadConfig, saveConfig, SIMULATE, VERSION, type Config, type LocalProfile, type LocalProject } from './config.ts'
+import { HOME, Rpc, type Checkout, type Inventory, type RpcName, type RpcParams, type RpcResult } from '../protocol/index.ts'
+import { DATA_DIR, loadConfig, saveConfig, VERSION, type Config, type LocalProject } from './config.ts'
 import { Store } from './store.ts'
-import { profileEnv, quiesce } from './env.ts'
-import { bound, clean, TextBatch } from './redact.ts'
+import { clean } from './redact.ts'
 import { deleteBranch, listBranches } from './branches.ts'
 import * as git from './git.ts'
-import { merge, tidy, uncommitted } from './subs.ts'
-import { serveTools } from './tools.ts'
+import { merge, tidy } from './subs.ts'
 import { Terminals, terminalSupport } from './terminals.ts'
 import * as worktrees from './worktrees.ts'
 import { activeAt, create, createFolder, discover, each, homeFolder, list, projectsFolder } from './projects.ts'
-import { ImageRefs, readImage, sniff } from './images.ts'
-import { claude } from './adapters/claude.ts'
-import { codex } from './adapters/codex.ts'
-import { simulated } from './adapters/simulated.ts'
-import type { Adapter, Answer, Approval, Checked, Running } from './adapters/types.ts'
+import { adapterFor, usable } from './adapters/index.ts'
+import type { Checked } from './adapters/types.ts'
+import { Turns } from './turns.ts'
 
-export const adapterFor = (p: LocalProfile): Adapter => p.simulated ? simulated : p.adapter === 'claude' ? claude : codex
-export const usable = (p: LocalProfile) => !p.simulated || SIMULATE
 const MAX_CHECKOUTS = 500 // the protocol's limit
-const APPROVAL_TTL = Number(process.env.SESSIONS_APPROVAL_TTL_MS ?? 30 * 60_000)
-
-type Active = { runId: string; thread: string; generation: number; path: string; permission: Permission | null; auto: Set<string>; running?: Running; asks: Map<string, (d: 'allow' | 'deny' | 'expired' | 'cancelled', a?: Omit<Answer, 'decision'>) => void>; cancelled: boolean; /** It has answered and waits for background tasks. */ resting?: boolean; /** It was stopped then, so nothing was cut short but those. */ rested?: boolean; said?: Set<string>; reason?: 'cancelled' | 'interrupted' }
-
 export class Runner {
   store = new Store()
-  active = new Map<string, Active>()
   health = new Map<string, Checked>()
   onEvent = () => {}
+  turns = new Turns(this.store, () => this.onEvent(), () => this.onInventory())
   /** Requests being answered, so a restart does not cut one short. */
   calls = 0
   closing = false
-  /** Passes a question of an agent's tool on to the hub. Null while the hub does not know sub-sessions. */
-  askHub: ((runId: string, ask: SubAsk) => Promise<string>) | null = null
   terminals = new Terminals()
-  /** Whether the connected hub accepts images. */
-  images = false
-  /** Whether it can show that an agent only waits for background tasks. */
-  background = false
   self: () => Pick<Inventory, 'build' | 'selfUpdate' | 'update'> = () => ({})
   onUpdate = () => {}
   onInventory: (now?: Inventory) => void = () => {}
   constructor(public cfg: Config) {}
-
-  private emit(a: { runId: string; thread: string; generation: number }, body: DaemonBody) { this.store.put(this.wrap(a, body)); this.onEvent() }
-  private wrap(a: { runId: string; thread: string; generation: number }, body: DaemonBody) { return { id: randomUUID(), runId: a.runId, threadId: a.thread, generation: a.generation, at: Date.now(), body } }
-
-  /** Work that was running when the previous daemon died is stopped and reported, never resumed silently. */
-  async recover() {
-    for (const r of this.store.running()) {
-      const q = await quiesce(r.id)
-      this.store.finish(r.id, 'interrupted', this.wrap({ runId: r.id, thread: r.thread, generation: r.generation }, { type: 'run_finished', status: 'interrupted', error: `The daemon restarted during this turn.${q.stopped ? ` ${q.stopped} leftover process(es) were stopped.` : ''} Check the files before continuing.` }))
-    }
-    this.onEvent()
-  }
 
   /** Repositories found in the projects folder, and those created while a search was running. */
   private found: LocalProject[] = []; private made: LocalProject[] = []; private scanning?: Promise<void>
@@ -128,40 +99,22 @@ export class Runner {
       const profile = this.cfg.profiles.find((x) => x.id === p.profileId && usable(x))
       if (!profile) throw new Error('That login is not configured on this machine.')
       const c = this.checkout(p.checkoutId)
-      if (c.id !== HOME && [...this.active.values()].some((a) => a.path === c.path)) throw new Error('Another turn is still using this checkout.')
-      if (!this.store.begin({ id: p.runId, thread: p.threadId, generation: p.generation, checkout: c.id })) throw new Error('This turn is stale and was not started.')
+      if (c.id !== HOME && this.store.paths().includes(c.path)) throw new Error('Another turn is still using this checkout.')
+      if (!(await this.turns.start(p, profile, c))) throw new Error('This turn is stale and was not started.')
       if (c.worktree) this.store.db.prepare('update worktrees set used=1 where id=?').run(c.id)
-      const a: Active = { runId: p.runId, thread: p.threadId, generation: p.generation, path: c.path, permission: p.permission ?? null, auto: new Set(), asks: new Map(), cancelled: false }
-      this.active.set(p.runId, a)
-      void this.execute(a, p, profile, c)
       return { accepted: true }
     },
-    'run.cancel': (p) => { const a = this.active.get(p.runId); if (a && a.generation === p.generation) this.cancel(a, 'cancelled'); return { ok: true } },
-    'run.say': (p) => {
-      const a = this.active.get(p.runId); if (!a || a.generation !== p.generation) throw new Error('This turn is not running.')
-      const said = a.said ??= new Set(); if (said.has(p.actionId)) return { ok: true }
-      if (!a.resting || a.cancelled || !a.running?.say?.(p)) throw new Error('The agent is working.')
-      said.add(p.actionId); a.resting = false; this.emit(a, { type: 'said', actionId: p.actionId, text: p.text }); return { ok: true }
-    },
-    'run.permission': async (p) => {
-      const a = this.active.get(p.runId)
-      if (!a || a.generation !== p.generation) throw new Error('This turn is not running.')
-      a.permission = p.permission
-      await this.permissionChanged(a)
-      return { ok: true }
-    },
+    'run.cancel': (p) => this.turns.cancel(p),
+    'run.say': (p) => this.turns.order('run.say', p),
+    'run.permission': (p) => this.turns.order('run.permission', p),
     'runs.status': (p) => Object.fromEntries(p.runIds.map((id) => [id, (this.store.run(id)?.status ?? 'missing') as 'running'])),
-    'approval.resolve': (p) => {
-      const a = this.active.get(p.runId), f = a?.generation === p.generation ? a.asks.get(p.approvalId) : undefined
-      if (!f) throw new Error('This request is no longer waiting.')
-      f(p.decision, { message: p.message, answers: p.answers }); return { ok: true }
-    },
+    'approval.resolve': (p) => this.turns.order('approval.resolve', p),
     // The home directory is not treated as a repository, even if it is one: listing and comparing all of it would take very long.
     'files.search': async (p) => ({ files: p.checkoutId === HOME ? [] : await git.searchFiles(this.checkout(p.checkoutId).path, p.query) }),
     'checkout.diff': (p) => p.checkoutId === HOME ? { files: [], truncated: false, branch: null, head: null } : git.checkoutDiff(this.checkout(p.checkoutId).path),
     'handoff.inspect': (p) => { if (p.checkoutId === HOME) return { projectId: HOME, head: null, branch: null, files: [], untracked: [], blockers: [], patchBytes: 0, digest: HOME }; const c = this.checkout(p.checkoutId); return git.inspect(c.path, c.projectId) },
     'handoff.check': async (p) => { const r = await this.project(p.projectId); return r ? { blockers: await git.checkBase(this.checkout(r.id).path, p.base), checkoutId: r.id } : { blockers: [`This project was not found on the destination. Clone it there${this.cfg.folder ? ` into ${this.cfg.folder}` : ', in the home directory'}.`], checkoutId: null } },
-    'handoff.export': (p) => { const c = this.checkout(p.checkoutId); if ([...this.active.values()].some((a) => a.path === c.path)) throw new Error('The source checkout is still in use.'); return git.exportBundle(c.path, c.projectId, p.digest, p.untracked) },
+    'handoff.export': (p) => { const c = this.checkout(p.checkoutId); if (this.store.paths().includes(c.path)) throw new Error('The source checkout is still in use.'); return git.exportBundle(c.path, c.projectId, p.digest, p.untracked) },
     'handoff.prepare': async ({ handoffId, bundle }) => {
       const had = this.store.worktrees().find((w) => w.id === handoffId)
       if (had) return { checkoutId: had.id }
@@ -224,21 +177,8 @@ export class Runner {
     for (const i of ids) this.held.set(i, over)
     try { return await now } finally { for (const i of ids) this.held.delete(i) }
   }
-  /** What an agent asked for with a tool. Starting others is asked about like a command, because of what it uses up. */
-  private async useTool(a: Active, mode: string, ask: (q: Approval) => Promise<Answer>, tool: string, input: unknown): Promise<string> {
-    const q = SubAsk.safeParse({ tool, input }); if (!q.success) throw new Error(q.error.issues.map((i) => `${i.path.slice(1).join('.') || tool}: ${i.message}`).join('; '))
-    if (!this.askHub || a.cancelled) throw new Error('The hub cannot be reached. Try again later.')
-    if (q.data.tool === 'start_subsessions') {
-      const { tasks, ignore_uncommitted } = q.data.input, n = await uncommitted(a.path)
-      if (n && !ignore_uncommitted) throw new Error(`There are ${n} uncommitted changes, which sub-sessions would not see. Commit what they need, or call this again with ignore_uncommitted if they do not need it. Do not commit changes of the user without asking.`)
-      const d = await ask({ tool: 'Sub-sessions', command: clean(tasks.map((t) => `${t.name}\n${t.prompt}`).join('\n\n')), reason: `Starts ${tasks.length} ${tasks.length === 1 ? 'agent' : 'agents'}, each in its own worktree.`, auto: mode !== 'plan', canReply: true })
-      if (d.decision !== 'allow') return 'The user denied this.' + (d.message ? ` They said: ${d.message}` : ' Do not retry it; explain or ask how to continue.')
-      if (!this.askHub) throw new Error('The hub cannot be reached. Look at list_subsessions before you try again.')
-    }
-    return this.askHub(a.runId, q.data)
-  }
   private removing = new Set<string>()
-  private busy = (path: string) => [...this.active.values()].some((a) => a.path === path || a.path.startsWith(path + '/'))
+  private busy = (path: string) => this.store.paths().some((p) => p === path || p.startsWith(path + '/'))
   private adding: Promise<unknown> = Promise.resolve()
   /** One at a time, so that asking twice for the same one makes it once. */
   private addWorktree(p: RpcParams<'worktree.create'>): Promise<{ checkoutId: string }> {
@@ -252,87 +192,5 @@ export class Runner {
     })
     this.adding = next.catch(() => {}); return next
   }
-  /** Shown as the first step of the turn. A failure is reported and the agent still starts: it may be able to help. */
-  private async makeReady(a: Active, checkout: string) {
-    const w = this.store.worktrees().find((x) => x.id === checkout); if (!w?.setup) return
-    const s = JSON.parse(w.setup) as WorktreeSetup & { from: string }, item = 'setup-' + a.runId, command = s.command.trim()
-    this.emit(a, { type: 'tool_started', item, name: 'Setup', summary: clean(command || `Copy ${s.copy.join(', ')}`).slice(0, 4000) })
-    let notes: string[] = [], r = { code: 0, out: '' }
-    if (s.copy.length) try { notes = worktrees.copyFiles(s.from, w.path, s.copy) } catch { notes = [`${s.from} could not be read, so nothing was copied.`] }
-    if (command && !a.cancelled) r = await worktrees.setup(w.path, command, a.runId)
-    this.emit(a, { type: 'tool_finished', item, status: r.code || a.cancelled ? 'failed' : 'completed', exitCode: command ? r.code : undefined, output: bound(clean([...notes, r.out.trim()].filter(Boolean).join('\n')), LIMITS.output - 200) })
-    if (a.cancelled) return // the next turn does it again
-    this.store.db.prepare('update worktrees set setup=null where id=?').run(w.id)
-    if (r.code) this.emit(a, { type: 'notice', level: 'warn', code: 'setup', message: `The setup command of this project failed with exit code ${r.code}. The agent starts anyway.`, recovery: 'Change the command in the project settings. It runs once in each new worktree.' })
-  }
-
-  private async permissionChanged(a: Active) {
-    if (a.permission === 'all') for (const id of [...a.auto]) a.asks.get(id)?.('allow')
-    await a.running?.permissionChanged?.()
-  }
-
-  private async execute(a: Active, p: RpcParams<'run.start'>, profile: LocalProfile, c: { id: string; worktree: boolean }) {
-    const home = c.id === HOME
-    const t0 = Date.now(), refs = new ImageRefs(); let shown = 0
-    const show = (item: string, i: { name: string; data: string } | null, src?: string) => { if (i && this.images && shown < LIMITS.shown) { shown++; this.emit(a, { type: 'image', item, src, ...i }) } }
-    const text = new TextBatch((item, delta) => {
-      for (let i = 0; i < delta.length; i += 50_000) this.emit(a, { type: 'text', item, delta: delta.slice(i, i + 50_000) })
-      // Copied now: the agent may overwrite or delete the file later in the turn.
-      for (const src of refs.push(item, delta)) show(item, readImage(a.path, src), src)
-    })
-    const scratch = join(DATA_DIR, 'scratch', a.runId); let served: Awaited<ReturnType<typeof serveTools>> = null
-    let out: Awaited<Running['done']>
-    try {
-      mkdirSync(scratch, { recursive: true, mode: 0o700 })
-      if (c.worktree) await this.makeReady(a, c.id)
-      if (a.cancelled) throw new Error('')
-      const ask = (q: Approval): Promise<Answer> => {
-          text.flush(true)
-          if (a.cancelled) return Promise.resolve({ decision: 'deny' })
-          const level = a.permission ?? (profile.permission === 'acceptEdits' ? 'edits' : null)
-          if ((level === 'all' && (q.auto || q.edit)) || (level === 'edits' && q.edit)) return Promise.resolve({ decision: 'allow' })
-          return new Promise((ok) => {
-            const approvalId = randomUUID(), expiresAt = Date.now() + APPROVAL_TTL
-            const settle: Parameters<typeof a.asks.set>[1] = (d, x) => { if (!a.asks.delete(approvalId)) return; a.auto.delete(approvalId); clearTimeout(t); this.emit(a, { type: 'approval_resolved', approvalId, decision: d, reply: clean(x?.answers ? Object.values(x.answers).join(' · ') : x?.message ?? '').slice(0, 8000) || null }); ok({ ...x, decision: d === 'allow' ? 'allow' : 'deny' }) }
-            const t = setTimeout(() => settle('expired'), APPROVAL_TTL)
-            a.asks.set(approvalId, settle); if (q.auto) a.auto.add(approvalId)
-            this.emit(a, { type: 'approval_requested', approvalId, item: q.item, tool: q.tool, command: bound(q.command, 90_000), cwd: q.cwd ?? a.path, reason: q.reason?.slice(0, 4000), questions: q.questions, canReply: q.canReply, expiresAt })
-          })
-        }
-      if (p.tools && this.askHub && await git.maybe(a.path, ['rev-parse', '--verify', '-q', 'HEAD'])) served = await serveTools((tool, input) => this.useTool(a, p.mode, ask, tool, input))
-      a.running = adapterFor(profile).start({
-        background: this.background ? (tasks) => { text.flush(true); a.resting = !!tasks; this.emit(a, { type: 'background', tasks: tasks && tasks.slice(0, 20).map((t) => clean(t).slice(0, 300)) }) } : undefined,
-        tools: served?.tools, nested: !!this.askHub,
-        runId: a.runId, prompt: p.prompt, mode: p.mode, effort: p.effort, images: p.images, scratch, cwd: a.path, home, model: p.model, nativeId: p.nativeId, profile, env: profileEnv(profile, a.runId), permission: () => a.permission,
-        emit: (b) => { text.flush(true); this.emit(a, b) }, text: (i, d) => text.push(i, d),
-        image: (item, i) => { text.flush(true); show(item, 'path' in i ? readImage(a.path, i.path) : sniff(i.data)) },
-        ask,
-      })
-      if (a.cancelled) a.running.cancel()
-      out = await a.running.done
-    } catch (e: any) { out = { status: 'failed', error: clean(e.message ?? 'Unknown error').slice(0, 2000) } }
-    for (const f of [...a.asks.values()]) f('cancelled')
-    text.flush(true)
-    rmSync(scratch, { recursive: true, force: true }); served?.close()
-    // The turn is over only when nothing it started is still running.
-    const q = await quiesce(a.runId, out.status === 'completed' ? 4000 : 2500)
-    if (q.remaining) this.emit(a, { type: 'notice', level: 'error', code: 'not_quiet', message: `${q.remaining} process(es) from this turn could not be stopped. The files may still change.` })
-    const status = a.cancelled && !(a.rested && a.reason === 'cancelled') ? a.reason! : a.rested ? 'completed' : out.status
-    this.active.delete(a.runId)
-    this.store.finish(a.runId, status, this.wrap(a, { type: 'run_finished', status, error: status === 'interrupted' ? 'The daemon shut down during this turn. Check the files before continuing.' : out.error, nativeId: out.nativeId, durationMs: Date.now() - t0, usage: out.usage }))
-    this.onEvent(); this.onInventory()
-  }
-  private cancel(a: Active, reason: 'cancelled' | 'interrupted') {
-    if (a.cancelled) return
-    a.cancelled = true; a.reason = reason; a.rested = a.resting
-    for (const f of [...a.asks.values()]) f('cancelled')
-    a.running?.cancel()
-    // Backstop for an agent or command that ignores the polite request.
-    setTimeout(() => { if (this.active.has(a.runId)) void quiesce(a.runId) }, 1500)
-  }
-  async stopAll(reason: 'cancelled' | 'interrupted') {
-    for (const a of this.active.values()) this.cancel(a, reason)
-    await this.terminals.keep([])
-    for (const end = Date.now() + 15_000; this.active.size && Date.now() < end;) await new Promise((r) => setTimeout(r, 50))
-  }
+  async stopAll(reason: 'cancelled' | 'interrupted') { await Promise.all([this.turns.stopAll(reason), this.terminals.keep([])]) }
 }

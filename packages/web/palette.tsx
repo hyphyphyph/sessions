@@ -103,7 +103,7 @@ export function watchNotices() {
   const was = new Map<string, string>()
   createEffect(() => {
     for (const t of hub.state?.threads ?? []) {
-      const now = t.waiting ? 'waiting' : t.run && !t.run.background ? 'running' : 'idle', before = was.get(t.id); was.set(t.id, now)
+      const now = t.waiting ? 'waiting' : t.resumes || (t.run && !t.run.background) ? 'running' : 'idle', before = was.get(t.id); was.set(t.id, now)
       if (!before || before === now || now === 'running' || !document.hidden || !notifying()) continue
       const body = now === 'waiting' ? `${cap(t.label.adapter)} needs your answer on ${t.label.machine}` : t.run?.background ? `Answered on ${t.label.machine}` : t.lastStatus === 'completed' ? `Finished on ${t.label.machine}` : `Stopped on ${t.label.machine}: ${t.lastStatus}`
       void navigator.serviceWorker.getRegistration().then((r) => r?.showNotification(t.title, { body, tag: t.id, icon: '/icon-192.png', data: '/s/' + t.id })).catch(() => {})

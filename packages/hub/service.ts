@@ -8,6 +8,7 @@ import { Links, RemoteError, UncertainError } from './links.ts'
 import { nextRun, validZone } from './schedule.ts'
 import { buildContext } from './context.ts'
 import { NOTE, Subs } from './subs.ts'
+import { Restarts } from './restarts.ts'
 import { fail, sha } from './util.ts'
 import type { User } from './auth.ts'
 
@@ -17,7 +18,7 @@ const VISIBLE = `t.owner=$1 and not exists (select 1 from thread_machines tm whe
   and not exists (select 1 from machine_access a where a.user_id=$1 and a.machine_id=tm.machine_id))`
 
 /** Everything the composer sends. Attachments are uploaded first and claimed when the message is committed. */
-export type Draft = { text: string; actionId: string; model?: string | null; mode: Mode; effort?: string | null; attachments: string[]; /** Written by the hub. */ from?: 'subs' | 'parent'; /** The sub-sessions whose results are in it. */ subs?: string[] }
+export type Draft = { text: string; actionId: string; model?: string | null; mode: Mode; effort?: string | null; attachments: string[]; /** Written by the hub. */ from?: 'subs' | 'parent' | 'restart'; /** The sub-sessions whose results are in it. */ subs?: string[] }
 /** How long a scheduled run waits for an offline machine or a busy folder. */
 const PATIENCE = 3_600_000
 /** A folder the machine reports, or its home directory. */
@@ -31,11 +32,15 @@ type Client = { ws: WebSocket; user: User; subs: Map<string, { busy: boolean; bu
 export class Service {
   links: Links
   subs: Subs
+  restarts: Restarts
   clients = new Set<Client>()
   constructor(private cfg: Config, public db: Db) {
-    this.subs = new Subs(this, db)
+    this.subs = new Subs(this, db); this.restarts = new Restarts(this, db)
     this.links = new Links({
-      inventory: async (id, inv) => { await db.rows('update machines set inventory=$2, last_seen=now() where id=$1', [id, inv]); this.pokeMachine(id) },
+      inventory: async (id, inv, back) => {
+        await db.rows(`update machines set inventory=$2, last_seen=now()${back ? ', gone_at=last_seen, back_at=now()' : ''} where id=$1`, [id, inv]); this.pokeMachine(id)
+        if (!back) void this.restarts.go(id).catch((e) => console.error('after a restart:', e.message)) // a login may have become ready
+      },
       connected: async (id) => { this.kept.delete(id); await this.keepTerminals(); await this.reconcileMachine(id) },
       disconnected: async (id) => {
         await db.rows('update machines set last_seen=now() where id=$1', [id])
@@ -226,7 +231,7 @@ export class Service {
             [b.approvalId, r.id, t.id, e.generation, r.cancel_requested ? 'revoked' : 'pending', b.expiresAt])
           out.state = true
         } else if (b.type === 'approval_resolved') { await q.query('update approvals set status=$2 where id=$1 and run_id=$3', [b.approvalId, b.decision, r.id]); out.state = true }
-        else if (b.type === 'run_finished') { await this.closeRun(q, r.id, b.status); if (b.nativeId) await q.query('update segments set native_id=$2, pending_context=null where id=$1', [r.segment_id, b.nativeId]); out.state = true }
+        else if (b.type === 'run_finished') { await this.closeRun(q, r.id, b.status); if (b.status === 'interrupted') await this.restarts.cut(q, r); if (b.nativeId) await q.query('update segments set native_id=$2, pending_context=null where id=$1', [r.segment_id, b.nativeId]); out.state = true }
       }
     })
     for (const [id, o] of byThread) {
@@ -252,7 +257,7 @@ export class Service {
     })
     if (r) { this.publish(r.owner, r.id, r.ev); this.poke(r.owner); this.ended(r.id) }
   }
-  private ended(id: string) { void this.drain(id).catch((e) => console.error('queue:', e.message)).then(() => this.subs.ended(id)).catch((e) => console.error('sub-sessions:', e.message)) }
+  private ended(id: string) { void this.restarts.go().then(() => this.drain(id)).catch((e) => console.error('queue:', e.message)).then(() => this.subs.ended(id)).catch((e) => console.error('sub-sessions:', e.message)) }
 
   private async reconcileMachine(machineId: string) {
     this.pokeMachine(machineId)
@@ -286,7 +291,7 @@ export class Service {
   }
   async threads(user: string, search = '', id?: string): Promise<ThreadSummary[]> {
     const rows = await this.db.rows(`select t.*, p.name as project, s.machine_id, s.checkout_id, s.profile_id, s.profile_label, s.adapter, s.simulated, s.model, s.permission, s.path, s.branch, s.worktree, s.pending_context is not null as ctx, qd.message as queued, qd.paused, m.name as machine,
-        r.id as run_id, r.status as run_status, r.started_at, r.background, exists(select 1 from approvals a where a.thread_id=t.id and a.status='pending' and a.expires_at>now()) as waiting, exists(select 1 from schedule_runs sr where sr.thread_id=t.id) as scheduled, me.parent_id, me.clean,
+        r.id as run_id, r.status as run_status, r.resume, r.started_at, r.background, exists(select 1 from approvals a where a.thread_id=t.id and a.status='pending' and a.expires_at>now()) as waiting, exists(select 1 from schedule_runs sr where sr.thread_id=t.id) as scheduled, me.parent_id, me.clean,
         (select json_agg(json_build_object('id',x.id,'name',x.name,'threadId',x.thread_id,'status',x.status,'note',x.note,'told',x.told) order by x.position) from subs x where x.parent_id=t.id) as subs
       from threads t left join projects p on p.id=t.parent join segments s on s.id=t.segment_id join machines m on m.id=s.machine_id
       left join queued qd on qd.thread_id=t.id left join subs me on me.thread_id=t.id
@@ -299,7 +304,7 @@ export class Service {
         id: t.id, title: t.title, project: t.project, projectId: t.parent, pinned: t.pinned, archived: t.archived, updatedAt: t.updated_at, path: t.path, branch: t.branch, worktree: t.worktree, permission: t.permission,
         target: { machineId: t.machine_id, checkoutId: t.checkout_id, profileId: t.profile_id, model: t.model },
         label: { machine: t.machine, adapter: t.adapter, profile: t.profile_label, model: t.model, simulated: t.simulated },
-        run: active ? { id: t.run_id, status: t.run_status, startedAt: t.started_at, background: t.background } : null, waiting: active && t.waiting, lastStatus: t.run_status, contextPending: t.ctx, seq: t.seq, scheduled: t.scheduled, parentId: t.parent_id, subs: t.subs ?? [], tidied: !!t.clean,
+        run: active ? { id: t.run_id, status: t.run_status, startedAt: t.started_at, background: t.background } : null, waiting: active && t.waiting, lastStatus: t.run_status, contextPending: t.ctx, seq: t.seq, resumes: t.resume ?? false, scheduled: t.scheduled, parentId: t.parent_id, subs: t.subs ?? [], tidied: !!t.clean,
         queued: t.queued && { text: t.queued.text, attachments: t.queued.files, paused: t.paused },
       }
     })
@@ -618,13 +623,13 @@ export class Service {
   }
   /** Sends the follow-up only after a completed turn on the destination it was written for. Anything else pauses it for the user. */
   async drain(threadId: string) {
-    const r = await this.db.one(`select qd.*, t.segment_id as current, r.id as run, r.machine_id, r.generation, r.background, r.status as last from queued qd join threads t on t.id=qd.thread_id left join lateral (select * from runs where thread_id=t.id order by generation desc limit 1) r on true where qd.thread_id=$1 and paused is null`, [threadId])
+    const r = await this.db.one(`select qd.*, t.segment_id as current, r.id as run, r.machine_id, r.generation, r.background, r.resume, r.status as last from queued qd join threads t on t.id=qd.thread_id left join lateral (select * from runs where thread_id=t.id order by generation desc limit 1) r on true where qd.thread_id=$1 and paused is null`, [threadId])
     if (r?.last === 'running' && r.background && r.current === r.segment_id) {
       // The agent only waits for background tasks, so it gets the message now. The daemon reports `said`, which takes it out of the queue. If it was too late, the message stays there.
       await this.thread(r.owner, threadId); const m = r.message as Draft & { files: Attachment[] }
       return void await this.links.call(r.machine_id, 'run.say', { runId: r.run, generation: r.generation, actionId: m.actionId, text: m.text, model: m.model, mode: m.mode, effort: m.effort, images: await this.images(m.files) }).catch((e) => { if (!(e instanceof RemoteError || e instanceof UncertainError)) throw e })
     }
-    if (!r || ['dispatching', 'running', 'unknown'].includes(r.last)) return
+    if (!r || r.resume || ['dispatching', 'running', 'unknown'].includes(r.last)) return
     let why = r.current !== r.segment_id ? 'The destination changed.' : r.last !== 'completed' ? 'The previous turn did not complete.' : ''
     if (!why) try { return await this.message({ id: r.owner }, threadId, r.message, true) } catch (e: any) { why = e.getResponse ? e.message : 'It could not be sent.' }
     await this.db.rows(`update queued set paused=$2 where thread_id=$1 and message->>'actionId'=$3`, [threadId, why, r.message.actionId]); this.poke(r.owner)
@@ -674,7 +679,7 @@ export class Service {
   async stop(user: { id: string }, threadId: string) {
     await this.thread(user.id, threadId)
     const r = await this.db.one(`update runs set cancel_requested=true where thread_id=$1 and status in ${ACTIVE} returning *`, [threadId])
-    if (!r) return { stopped: true }
+    if (!r) { for (const x of await this.db.rows('select r.* from runs r join threads t on t.id=r.thread_id and t.generation=r.generation where r.thread_id=$1 and r.resume', [threadId])) await this.restarts.leave(x); return { stopped: true } }
     try { await this.links.call(r.machine_id, 'run.cancel', { runId: r.id, generation: r.generation }) } catch { return { stopped: false } }
     return { stopped: true }
   }
