@@ -57,7 +57,7 @@ function digest(r: Raw, cwd: string) {
   for (const u of r.untracked) { h.update('\0' + u.path); if (!u.blocked) h.update(readFileSync(join(cwd, u.path))) }
   return h.digest('hex')
 }
-async function untracked(cwd: string): Promise<Inspection['untracked']> {
+export async function untracked(cwd: string): Promise<Inspection['untracked']> {
   const list = (await git(cwd, ['ls-files', '--others', '--exclude-standard', '-z'])).toString().split('\0').filter(Boolean).sort()
   if (list.length > 2000) throw new GitError('There are more than 2000 untracked files. Ignore or commit them first.')
   return list.map((path) => {

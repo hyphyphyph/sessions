@@ -8,7 +8,7 @@ import { projectAuthOverride } from '../packages/daemon/adapters/claude.ts'
 import { inProject } from '../packages/daemon/adapters/codex.ts'
 import { buildContext } from '../packages/hub/context.ts'
 import { loadConfig } from '../packages/hub/config.ts'
-import { changed, group, summarize, turns } from '../packages/web/turns.ts'
+import { answerText, changed, group, summarize, turns } from '../packages/web/turns.ts'
 import type { Bundle, ThreadEvent } from '../packages/protocol/index.ts'
 import { git, makeRepo, sleep } from './fixture.ts'
 
@@ -67,6 +67,8 @@ test('transcript folds events into turns, activity and changes', () => {
   const tool = (item: string, name: string, files?: any[]) => [{ type: 'tool_started', item, name, summary: name }, { type: 'tool_finished', item, status: 'completed', files }]
   const t = turns(ev([{ type: 'user_message', text: 'go' }, { type: 'text', item: 'a', delta: 'He' }, { type: 'text', item: 'a', delta: 'llo' }, ...tool('1', 'Read'), ...tool('2', 'Read'), ...tool('3', 'Edit', [{ path: 'x', diff: '', additions: 2, deletions: 1 }]), { type: 'tool_started', item: '4', name: 'Bash', summary: 'ls' }, { type: 'approval_requested', approvalId: 'p', item: '4', tool: 'Bash', command: 'ls', cwd: '/', expiresAt: 0 }, { type: 'run_finished', status: 'cancelled' }, { type: 'user_message', text: 'again' }]))
   expect(t).toHaveLength(2); expect(t[0]!.items[0]).toMatchObject({ k: 'text', text: 'Hello' }); expect(changed(t[0]!.items)).toEqual([{ path: 'x', additions: 2, deletions: 1 }])
+  const s = turns(ev([{ type: 'user_message', text: 'go' }, { type: 'tool_started', item: 'x', name: 'Agent', summary: 'look' }, { type: 'text', item: 'm', delta: 'Before.' }, { type: 'tool_started', item: 'y', name: 'Edit', summary: 'f', parent: 'x' }, { type: 'text', item: 'n', delta: 'Inside.', parent: 'x' }, { type: 'tool_finished', item: 'y', status: 'completed', files: [{ path: 'f', diff: '', additions: 1, deletions: 0 }] }]))
+  expect(s[0]!.items.map((i) => i.k)).toEqual(['tool', 'text']); expect((s[0]!.items[0] as any).kids.map((i: any) => i.k)).toEqual(['tool', 'text']); expect(answerText(s[0]!)).toBe('Before.'); expect(changed(s[0]!.items)).toEqual([{ path: 'f', additions: 1, deletions: 0 }])
   const g = group(t[0]!.items); expect(g.map((x) => x.k)).toEqual(['text', 'tools', 'ask']); expect(summarize((g[1] as any).tools)).toBe('Read 2 files, edited 1 file, ran 1 command'); expect((g[2] as any).decision).toBe('cancelled')
 })
 test('the hub refuses plain http outside localhost', () => { const e = { DATABASE_URL: 'x', SESSION_SECRET: 'x'.repeat(32), OIDC_ISSUER: 'https://i.example', OIDC_CLIENT_ID: 'x', OIDC_CLIENT_SECRET: 'x', INITIAL_ADMIN_SUBJECT: 'x' }; expect(() => loadConfig({ ...e, PUBLIC_URL: 'http://agents.example' })).toThrow(/https/); expect(loadConfig({ ...e, PUBLIC_URL: 'https://agents.example' }).secure).toBe(true) })

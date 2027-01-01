@@ -15,7 +15,8 @@ Every pull request and push to `main` runs the tests, builds the Docker image an
 | Command | What was real | Not covered |
 | --- | --- | --- |
 | `LIVE_CLAUDE_DIR=~/.claude pnpm check:live` | Claude Code on a subscription: approval, diff, exact resume, portable handoff between two daemons, stop, reading an attached image, a question card, plan mode with approval, context usage | Both daemons ran on one host with one login |
-| `CODEX_BIN=codex pnpm check:codex` | Codex binary and app-server protocol: approval, denial, resume, interrupt | The model was a local fake; no ChatGPT login. Images, effort, plan mode and step lists were not exercised |
+| `LIVE_CLAUDE_DIR=~/.claude pnpm check:live-subs` | Claude Code (Haiku) splits a task into three sub-sessions in a worktree session; they are merged, cleaned up and reported, and it goes on. The steps of its own subagent are told apart | Conflicts and approvals were only tested with simulated agents |
+| `CODEX_BIN=codex pnpm check:codex` | Codex binary and app-server protocol: approval, denial, resume, interrupt, the tools for sub-sessions, a commit in a worktree | The model was a local fake; no ChatGPT login. Images, effort, plan mode and step lists were not exercised |
 | `pnpm check:keycloak` | Keycloak sign-in, group mapping, group removal, session end, sign-out | |
 
 ## Still unverified
@@ -25,7 +26,7 @@ Every pull request and push to `main` runs the tests, builds the Docker image an
 - Branches with a real remote such as GitHub, over SSH or HTTPS. Tests use a bare repository on disk.
 - The model list and used limits of a real Codex login. Claude Code marks its own call for used limits as experimental; if it changes, the numbers disappear and nothing else is affected. The one of Claude Code was checked once by hand against version 2.1.358.
 - Images, effort, plan mode and step lists with a real Codex model, and the effort setting with real Claude through the hub.
-- Sessions in a new worktree with real Claude or Codex. Tests use simulated agents with real Git. Codex may ask before it commits there, since the repository data is outside the worktree.
+- Sub-sessions and worktrees with a real Codex model. Codex asks before it commits in a worktree unless the session is set to Allow everything, since the repository data is outside it. What Codex's own subagents do is not shown separately.
 - The terminal in Firefox, Safari or on a physical phone, and with shells other than bash.
 - Two physical hosts, TLS through Caddy, and a physical phone.
 - Real usage-limit responses from either provider.
@@ -33,7 +34,8 @@ Every pull request and push to `main` runs the tests, builds the Docker image an
 ## Known limits in 0.1
 
 - Two sessions cannot run in the same checkout at once. The second is refused; start it in a new worktree to work in parallel.
-- Worktrees stay until their branch is deleted on the Branches page, and schedules cannot use them.
+- Worktrees stay until their branch is deleted on the Branches page, except those of merged sub-sessions, and schedules cannot use them.
+- Sub-sessions work on the machine of their parent. One that is moved to another machine is not merged.
 - Submodules, changed symbolic links, shallow clones and changes over 10 MB cannot move between machines.
 - One follow-up can be queued per session. It is sent only after a turn that completed; otherwise it waits for you.
 - Codex plan mode is a read-only turn. It has no separate plan approval; send the next message without Plan to start the work.

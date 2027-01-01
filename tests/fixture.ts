@@ -11,7 +11,8 @@ import { loadConfig } from '../packages/hub/config.ts'
 import { startHub } from '../packages/hub/server.ts'
 import { startIdp, type Account } from './idp.ts'
 
-export const freePort = () => new Promise<number>((r) => { const s = createServer().listen(0, '127.0.0.1', () => { const p = (s.address() as AddressInfo).port; s.close(() => r(p)) }) })
+/** Below the range the system takes ports from by itself, so that nothing else gets it before it is used. */
+export const freePort = () => new Promise<number>((r) => { const go = () => { const p = 10_000 + Math.floor(Math.random() * 22_000), s = createServer(); s.on('error', go); s.listen(p, '127.0.0.1', () => s.close(() => r(p))) }; go() })
 export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 export async function until<T>(what: string, f: () => Promise<T> | T, ms = 12_000): Promise<NonNullable<T>> {
   const end = Date.now() + ms; let last: unknown

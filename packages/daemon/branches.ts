@@ -41,7 +41,7 @@ async function worktree(cwd: string, r: Repo, name: string, busy: Busy): Promise
   return s && !s.code ? { changed: s.out.toString().split('\0').filter(Boolean).length, why: null } : { changed: 0, why: 'its worktree could not be checked for changes' }
 }
 /** Moved aside first, so that it is gone at once or not at all. Returns what could not be deleted. */
-async function removeTree(cwd: string, path: string): Promise<string | null> {
+export async function removeTree(cwd: string, path: string): Promise<string | null> {
   const aside = `${path}.deleted-${Date.now().toString(36)}`, there = existsSync(path)
   if (there) renameSync(path, aside)
   try { await git(cwd, ['worktree', 'remove', '--force', '--', path]) } catch (e) { if (there) renameSync(aside, path); throw e }
@@ -52,7 +52,7 @@ async function removeTree(cwd: string, path: string): Promise<string | null> {
 }
 const count = async (cwd: string, a: string, b: string) => { const [x, y] = (await text(cwd, ['rev-list', '--left-right', '--count', `${a}...${b}`])).split(/\s+/).map(Number); return { behind: x!, ahead: y! } }
 /** "content": squashed or rebased, so the commits differ, but merging the branch again would change nothing. */
-async function merged(cwd: string, bases: string[], sha: string, late = () => false): Promise<BranchCopy['merged']> {
+export async function merged(cwd: string, bases: string[], sha: string, late = () => false): Promise<BranchCopy['merged']> {
   for (const b of bases) if ((await run(cwd, ['merge-base', '--is-ancestor', sha, b])).code === 0) return 'yes'
   for (const b of bases) { if (late()) break; const r = await run(cwd, ['merge-tree', '--write-tree', b, sha]); if (r.code === 0 && r.out.toString().trim() === await maybe(cwd, ['rev-parse', b + '^{tree}'])) return 'content' } // older versions of Git fail here, and the branch counts as not merged
   return 'no'

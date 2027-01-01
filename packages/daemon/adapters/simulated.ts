@@ -1,4 +1,5 @@
 // DEVELOPMENT AND TEST ONLY. Requires SESSIONS_SIMULATE=1 and is labeled "Simulated" everywhere it appears.
+import { createInterface } from 'node:readline'
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
@@ -14,7 +15,16 @@ const HOUR = 3_600_000
 /** One account that is nearly used up, one with room, and one that reports nothing about its week. */
 const used = (id: string): Limits => ({ at: Date.now(), account: id, plan: id === 'codex' ? 'plus' : 'max', windows: id === 'work' ? [{ label: '5 hours', percent: 62, resetsAt: Date.now() + 2 * HOUR }, { label: 'Week', percent: 93, resetsAt: Date.now() + 50 * HOUR }, { label: 'Week, Sim Large', percent: 100, resetsAt: Date.now() + 50 * HOUR, model: true }] : id === 'codex' ? [{ label: '5 hours', percent: 0, resetsAt: null }] : [{ label: '5 hours', percent: 12, resetsAt: Date.now() + 3 * HOUR }, { label: 'Week', percent: 41, resetsAt: Date.now() + 90 * HOUR }] })
 
-/** Obeys "!" lines in the user's message: !say, !sleep, !write, !run, !shot, !limit, !env. Anything else is echoed. Commands really run after approval. */
+/** The way a real agent does it, through the program it is given. */
+function callTool(t: NonNullable<RunContext['tools']>, name: string, input: object) {
+  const p = spawn(t.command, t.args, { stdio: ['pipe', 'pipe', 'ignore'] }), send = (m: object) => p.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\n')
+  return new Promise<string>((ok) => {
+    p.on('exit', () => ok('gone')); createInterface({ input: p.stdout }).on('line', (l) => { const m = JSON.parse(l); if (m.id === 1) send({ id: 2, method: 'tools/call', params: { name, arguments: input } }); else { ok((m.result.isError ? 'Error: ' : '') + m.result.content[0].text); p.kill() } })
+    send({ id: 1, method: 'initialize', params: {} })
+  })
+}
+
+/** Obeys "!" lines in the user's message: !say, !sleep, !write, !run, !shot, !limit, !env, !tool, !agent. Anything else is echoed. Commands really run after approval. */
 export const simulated: Adapter = {
   async check(p) {
     if (existsSync(join(p.configDir, 'signed-out'))) return { status: 'signed_out', version: 'simulated', fix: `Run: sessions login ${p.id}`, ...OFFER }
@@ -45,6 +55,12 @@ export const simulated: Adapter = {
         else if (op === 'propose') { const a = await c.ask({ tool: 'Plan', command: arg.replaceAll('\\n', '\n'), canReply: true }); if (a.decision === 'allow') planning = false; say(a.decision === 'allow' ? 'Plan approved.' : `Plan declined: ${a.message ?? 'no reason'}`) }
         else if (op === 'ask') { const [question, ...options] = arg.split('|'), a = await c.ask({ tool: 'Question', command: question!, questions: [{ question: question!, header: 'Choice', multiSelect: false, options: options.map((label) => ({ label, description: `Use ${label}` })) }] }); say(a.decision === 'allow' ? `You chose ${a.answers?.[question!]}.` : 'Skipped.') }
         else if (op === 'md') c.text('md' + n++, arg.replaceAll('\\n', '\n'))
+        else if (op === 'tool') { const at = arg.indexOf(' '); say(`Tool: ${c.tools ? await callTool(c.tools, at < 0 ? arg : arg.slice(0, at), at < 0 ? {} : JSON.parse(arg.slice(at))) : 'none'}\n\n`) }
+        else if (op === 'agent') {
+          const parent = c.nested ? item : undefined; c.emit({ type: 'tool_started', item, name: 'Agent', summary: arg })
+          for (const i of ['a', 'b']) { await sleep(300); c.emit({ type: 'tool_started', item: item + i, name: 'Read', summary: `${i}.c`, parent }); c.emit({ type: 'tool_finished', item: item + i, status: 'completed', output: 'x' }) }
+          if (parent) c.emit({ type: 'text', item: item + 't', delta: 'The subagent looked at **two files**.', parent }); await sleep(600); c.emit({ type: 'tool_finished', item, status: 'completed', output: 'Two files found.' })
+        }
         else if (op === 'read') { c.emit({ type: 'tool_started', item, name: 'Read', summary: arg }); c.emit({ type: 'tool_finished', item, status: 'completed', output: '1\tcontents' }) }
         else if (op === 'shot') { c.emit({ type: 'tool_started', item, name: 'Screenshot', summary: arg }); c.image(item, { data: readFileSync(join(c.cwd, arg)).toString('base64') }); c.emit({ type: 'tool_finished', item, status: 'completed', output: '[image]' }) }
         else if (op === 'limit') { c.emit({ type: 'notice', level: 'error', code: 'limit', message: `${c.profile.label} has reached its usage limit.`, recovery: 'Continue on another login, or wait for the reset.', resetsAt: Date.now() + 3600_000 }); return { status: 'failed', error: 'Usage limit reached.', nativeId } }

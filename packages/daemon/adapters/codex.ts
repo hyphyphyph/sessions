@@ -15,8 +15,8 @@ type Msg = { id?: number | string; method?: string; params?: any; result?: any; 
 class Rpc {
   private n = 0; private wait = new Map<number, { ok: (v: any) => void; no: (e: Error) => void }>()
   child; exited: Promise<void>
-  constructor(command: string, env: Record<string, string>, cwd: string, private on: (m: Msg) => void) {
-    this.child = spawn(command, ['app-server'], { cwd, env, stdio: ['pipe', 'pipe', 'ignore'] })
+  constructor(command: string, env: Record<string, string>, cwd: string, private on: (m: Msg) => void, config: string[] = []) {
+    this.child = spawn(command, ['app-server', ...config.flatMap((x) => ['-c', x])], { cwd, env, stdio: ['pipe', 'pipe', 'ignore'] })
     this.child.stdin.on('error', () => {})
     this.exited = new Promise((r) => { const f = () => { for (const w of this.wait.values()) w.no(new Error('Codex exited unexpectedly.')); this.wait.clear(); r() }; this.child.on('close', f); this.child.on('error', f) })
     createInterface({ input: this.child.stdout }).on('line', (l) => {
@@ -78,7 +78,9 @@ export const codex: Adapter = {
   start(c: RunContext): Running {
     let thread = c.nativeId ?? '', turn = '', cancelled = false, finish: (o: Outcome) => void = () => {}
     const ended = new Promise<Outcome>((r) => { finish = r }), streamed = new Set<string>(), usage: NonNullable<Outcome['usage']> = {}, changes = new Map<string, any[]>()
-    const rpc = new Rpc(c.profile.command, c.env, c.cwd, (m) => void handle(m).catch((e) => finish({ status: 'failed', error: clean(e.message), nativeId: thread })))
+    // The daemon asks the user by itself, and an answer can take a while. JSON strings are valid TOML.
+    const own = c.tools ? [`command=${JSON.stringify(c.tools.command)}`, `args=${JSON.stringify(c.tools.args)}`, 'default_tools_approval_mode="approve"', 'tool_timeout_sec=3600'].map((x) => 'mcp_servers.sessions.' + x) : []
+    const rpc = new Rpc(c.profile.command, c.env, c.cwd, (m) => void handle(m).catch((e) => finish({ status: 'failed', error: clean(e.message), nativeId: thread })), own)
     const interrupt = () => { if (turn) rpc.call('turn/interrupt', { threadId: thread, turnId: turn }).catch(() => {}); setTimeout(() => finish({ status: 'cancelled', nativeId: thread }), 4000).unref() }
     async function handle({ id, method, params: p }: Msg) {
       if (id !== undefined) { // server asks us something; anything not understood is refused

@@ -1,4 +1,5 @@
 import type { DaemonBody, Mode, Permission, Profile, Question, RunOutcome, RpcParams } from '../../protocol/index.ts'
+import type { Tools } from '../tools.ts'
 import type { LocalProfile } from '../config.ts'
 export type Approval = { tool: string; command: string; cwd?: string; reason?: string; item?: string; questions?: Question[]; canReply?: boolean
   /** auto: "Allow everything" answers this. edit: a file edit inside the project, which "Allow edits" answers too. Questions and plans set neither. */
@@ -12,6 +13,8 @@ export type RunContext = {
   image(item: string, i: { data: string } | { path: string }): void
   /** The session's current choice, or null for the login's own setting. It can change during the turn. */
   permission(): Permission | null
+  /** The hub can tell what subagents do from the rest. */ nested?: boolean
+  /** Lets the agent start sub-sessions. */ tools?: Tools | null
   mode: Mode; effort?: string | null; images: RpcParams<'run.start'>['images']; /** Private directory, deleted when the turn ends. */ scratch: string
 }
 export type Outcome = { status: RunOutcome; error?: string; nativeId?: string; usage?: { contextTokens?: number | null; contextWindow?: number | null; outputTokens?: number | null } }

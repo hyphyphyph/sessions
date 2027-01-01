@@ -94,7 +94,7 @@ export async function startHub(cfg: Config) {
   api.post('/projects', async (c) => { const b = await body(c, z.object({ machineId: Uuid, checkoutId: Id })); return c.json({ id: await svc.addProject(c.get('user'), b.machineId, b.checkoutId) }) })
   api.put('/projects/:id', async (c) => {
     await svc.editProject(c.get('user'), uuid(c), await body(c, z.object({ name: z.string().trim().min(1).max(100), machineId: Uuid, checkoutId: Id, profileId: Id.nullable(), model: Model.nullable(), permission: Permission.nullable(),
-      worktree: z.boolean().optional(), setup: z.string().trim().max(4000).optional(), copy: z.string().trim().max(5000).refine((s) => s.split('\n').every((l) => l.trim().length <= 400), 'A path is too long.').optional() })))
+      worktree: z.boolean().optional(), setup: z.string().trim().max(4000).optional(), copy: z.string().trim().max(5000).refine((s) => s.split('\n').every((l) => l.trim().length <= 400), 'A path is too long.').optional(), parallel: z.number().int().min(1).max(20).optional() })))
     return c.json({ ok: true })
   })
   api.delete('/projects/:id', async (c) => { await svc.removeProject(c.get('user'), uuid(c)); return c.json({ ok: true }) })
@@ -110,6 +110,8 @@ export async function startHub(cfg: Config) {
     const b = await body(c, z.object({ title: z.string().trim().min(1).max(120).optional(), pinned: z.boolean().optional(), archived: z.boolean().optional() }))
     const t = await svc.thread(c.get('user').id, uuid(c))
     await db.rows('update threads set title=coalesce($2,title), pinned=coalesce($3,pinned), archived=coalesce($4,archived) where id=$1', [t.id, b.title ?? null, b.pinned ?? null, b.archived ?? null])
+    // Sub-sessions go along with their parent.
+    if (b.archived !== undefined) await db.rows('update threads set archived=$2 where id in (select thread_id from subs where parent_id=$1)', [t.id, b.archived])
     svc.poke(t.owner)
     return c.json({ ok: true })
   })
@@ -146,6 +148,8 @@ export async function startHub(cfg: Config) {
   api.delete('/attachments/:id', async (c) => { await db.rows('delete from attachments where id=$1 and owner=$2 and thread_id is null', [uuid(c), c.get('user').id]); return c.json({ ok: true }) })
   api.get('/machines/:id/files', async (c) => { const ck = Id.safeParse(c.req.query('checkout')); return ck.success ? c.json(await svc.files(c.get('user'), uuid(c), ck.data, (c.req.query('q') ?? '').slice(0, 200))) : fail(400, 'Invalid checkout.') })
   api.post('/threads/:id/stop', async (c) => c.json(await svc.stop(c.get('user'), uuid(c))))
+  api.post('/threads/:id/subs/stop', async (c) => c.json(await svc.subs.stop(c.get('user'), uuid(c), (await body(c, z.object({ id: Uuid.nullish() }))).id ?? null)))
+  api.post('/threads/:id/subs/collect', async (c) => { await svc.subs.collect(c.get('user'), uuid(c)); return c.json({ ok: true }) })
   api.get('/threads/:id/diff', async (c) => c.json(await svc.diff(c.get('user'), uuid(c))))
   api.get('/threads/:id/export', async (c) => {
     const t = await svc.thread(c.get('user').id, uuid(c))
@@ -293,7 +297,7 @@ export async function startHub(cfg: Config) {
   const sweep = setInterval(async () => {
     if (busy) return
     busy = true
-    try { await auth.reconcile(); await svc.enforce(); await svc.drainAll(); await svc.runSchedules(); await db.rows(`delete from attachments where thread_id is null and created_at < now() - interval '1 day'`) } catch (e: any) { console.error('sweep:', e.message) } finally { busy = false }
+    try { await auth.reconcile(); await svc.enforce(); await svc.drainAll(); await svc.subs.sweep(); await svc.runSchedules(); await db.rows(`delete from attachments where thread_id is null and created_at < now() - interval '1 day'`) } catch (e: any) { console.error('sweep:', e.message) } finally { busy = false }
   }, cfg.SWEEP_SECONDS * 1000)
   console.log(`Sessions hub on ${cfg.HOST}:${cfg.PORT} for ${cfg.origin}`)
   return {
