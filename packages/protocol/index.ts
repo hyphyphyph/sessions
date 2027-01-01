@@ -2,7 +2,7 @@
 import { z } from 'zod'
 
 export const PROTOCOL_VERSION = 2
-export const LIMITS = { prompt: 100_000, context: 24_000, output: 20_000, diff: 200_000, patchBytes: 10_000_000, fileBytes: 2_000_000, files: 200, frame: 32_000_000, images: 6, imageBytes: 4_000_000, imageTotal: 12_000_000, shownBytes: 8_000_000, shown: 30 }
+export const LIMITS = { prompt: 100_000, context: 24_000, output: 20_000, diff: 200_000, patchBytes: 10_000_000, fileBytes: 2_000_000, files: 200, frame: 32_000_000, images: 6, imageBytes: 4_000_000, /** One attached file that is not an image. */ attachBytes: 10_000_000, /** All attachments of a message. */ attachTotal: 12_000_000, shownBytes: 8_000_000, shown: 30 }
 
 export const Id = z.string().min(1).max(128).regex(/^[A-Za-z0-9:_.-]+$/)
 export const AdapterName = z.enum(['claude', 'codex'])
@@ -17,10 +17,14 @@ export type Mode = z.infer<typeof Mode>
 export const Permission = z.enum(['ask', 'edits', 'all'])
 export type Permission = z.infer<typeof Permission>
 export const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'] as const
-export const Attachment = z.object({ id: Id, name: z.string().max(200), mime: z.enum(IMAGE_TYPES), size: z.number() })
+/** What is not one of these images is a plain file: kept as it is, never shown, and given to the agent as a path. */
+export const FILE_TYPE = 'application/octet-stream'
+export const Attachment = z.object({ id: Id, name: z.string().max(200), mime: z.enum([...IMAGE_TYPES, FILE_TYPE]), size: z.number() })
 export type Attachment = z.infer<typeof Attachment>
+export type ImageType = (typeof IMAGE_TYPES)[number]
+export const isImage = (a: { mime: string }) => a.mime !== FILE_TYPE
 /** Decided by content, never by file name or a claimed type. */
-export function imageType(b: Uint8Array): Attachment['mime'] | null {
+export function imageType(b: Uint8Array): ImageType | null {
   const at = (i: number, s: string) => [...s].every((c, n) => b[i + n] === c.charCodeAt(0))
   return at(0, '\x89PNG\r\n\x1a\n') ? 'image/png' : at(0, '\xff\xd8\xff') ? 'image/jpeg' : at(0, 'RIFF') && at(8, 'WEBP') ? 'image/webp' : at(0, 'GIF87a') || at(0, 'GIF89a') ? 'image/gif' : null
 }
@@ -125,7 +129,7 @@ export const Inventory = z.object({ hostname: z.string().max(255), osUser: z.str
   /** The home directory. Absent on daemons that cannot run sessions without a project. */
   home: z.string().max(4096).optional(),
   /** SHA-256 of the running client, and whether it can update itself. Absent on daemons that predate updates. */
-  build: Build.optional(), selfUpdate: z.boolean().optional(), /** Can list and delete branches. */ branches: z.boolean().optional(), /** Can make worktrees. */ worktrees: z.boolean().optional(), /** Can open a terminal. `sudo`: whether the daemon may gain privileges at all. */ terminal: z.object({ sudo: z.boolean() }).optional(), /** Can give agents the tools for sub-sessions. */ subs: z.boolean().optional(), update: UpdateState.optional() })
+  build: Build.optional(), selfUpdate: z.boolean().optional(), /** Can list and delete branches. */ branches: z.boolean().optional(), /** Can make worktrees. */ worktrees: z.boolean().optional(), /** Can open a terminal. `sudo`: whether the daemon may gain privileges at all. */ terminal: z.object({ sudo: z.boolean() }).optional(), /** Can give agents the tools for sub-sessions. */ subs: z.boolean().optional(), /** Takes attached files that are not images. */ files: z.boolean().optional(), update: UpdateState.optional() })
 export type Inventory = z.infer<typeof Inventory>
 
 // ---- git transfer ----
@@ -179,14 +183,16 @@ export const SubAsk = z.discriminatedUnion('tool', [
 ])
 export type SubAsk = z.infer<typeof SubAsk>
 
+/** Attached files that are not images, in base64. */
+const Files = z.array(z.object({ name: z.string().max(200), data: z.string() })).max(LIMITS.images)
 export const Rpc = {
   'run.start': z.object({
     runId: Id, threadId: Id, generation: z.number(), checkoutId: Id, profileId: Id, model: Model.nullish(), nativeId: z.string().max(200).nullish(),
     prompt: z.string().max(LIMITS.prompt + LIMITS.context + 5000), mode: Mode, effort: Effort.nullish(), permission: Permission.nullish(), /** The agent may start sub-sessions. */ tools: z.boolean().optional(),
-    images: z.array(z.object({ name: z.string().max(200), mime: z.enum(IMAGE_TYPES), data: z.string() })).max(LIMITS.images),
+    images: z.array(z.object({ name: z.string().max(200), mime: z.enum(IMAGE_TYPES), data: z.string() })).max(LIMITS.images), files: Files.optional(),
   }),
   /** For an agent that waits for background tasks. Refused while it works. */
-  'run.say': z.object({ runId: Id, generation: z.number(), actionId: Id, text: z.string().max(LIMITS.prompt), model: Model.nullish(), mode: Mode, effort: Effort.nullish(), images: z.array(z.object({ name: z.string().max(200), mime: z.enum(IMAGE_TYPES), data: z.string() })).max(LIMITS.images) }),
+  'run.say': z.object({ runId: Id, generation: z.number(), actionId: Id, text: z.string().max(LIMITS.prompt), model: Model.nullish(), mode: Mode, effort: Effort.nullish(), images: z.array(z.object({ name: z.string().max(200), mime: z.enum(IMAGE_TYPES), data: z.string() })).max(LIMITS.images), files: Files.optional() }),
   'run.cancel': z.object({ runId: Id, generation: z.number() }),
   'run.permission': z.object({ runId: Id, generation: z.number(), permission: Permission.nullable() }),
   'runs.status': z.object({ runIds: z.array(Id).max(1000) }),

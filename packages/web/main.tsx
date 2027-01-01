@@ -45,7 +45,7 @@ const above = (t: ThreadSummary) => { const up = t.parentId && !t.pinned ? threa
 
 /** What people see before they sign in. The text follows ISO 24495-1, plain language: what JibJarb is, then what to do next. */
 const Welcome = () => <div class="app"><main class="welcome">
-  <img src="/icon.svg" alt="" width="56" height="56" />
+  <img src="/logo.svg" alt="" width="96" height="96" />
   <h1>JibJarb</h1>
   <p>JibJarb lets you manage agents across all your machines from one place. Start a session on one agent, switch it to another, or move it to a different machine, from either your computer or your phone.</p>
   <Show when={location.search.includes('error=signin')}><Err m="Sign-in did not complete. Try again." /></Show>
@@ -182,7 +182,7 @@ function Sidebar(p: { s: State; many: boolean }) {
     el.addEventListener('pointerleave', () => clearTimeout(rest)); onCleanup(() => clearTimeout(rest))
   }
   return <><Show when={drawer()}><div {...box().getBackdropProps()} class="scrim" /></Show><aside {...content()} ref={quick}>
-    <div class="row brand">JibJarb<button class="icon push desk" aria-label="Hide sidebar" title="Hide sidebar" onClick={() => { setFolded(true); local.set('folded', '1') }}><Icon n="panel" /></button></div>
+    <div class="row brand"><img src="/favicon.svg" alt="" width="22" height="22" />JibJarb<button class="icon push desk" aria-label="Hide sidebar" title="Hide sidebar" onClick={() => { setFolded(true); local.set('folded', '1') }}><Icon n="panel" /></button></div>
     <A class="btn item" href="/new" onClick={() => setDrawer(false)}><Icon n="plus" />New session</A>
     <A class="btn item" href="/new-project" onClick={() => setDrawer(false)}><Icon n="folder" />New project</A>
     <button class="item" title={`Search (${KEY.find}, or Shift twice)`} onClick={() => open('find')}><Icon n="search" />Search<kbd class="meta desk">{KEY.find}</kbd></button>
@@ -372,7 +372,9 @@ function Folders(p: { machine: string; root: string; value: string; onChange: (p
   const rows = createMemo((): Choice[] => { const w = typed(), l = here() ?? []; return [...l.filter((f) => !f.repo && f.name.toLowerCase().includes(w.toLowerCase())).map((f) => ({ value: inside(f.name), label: f.name })), ...(w && here() && !l.some((f) => f.name === w) ? [{ value: NEW, label: w }] : [])] })
   // Marked only while typing or by the arrow keys, so that Enter never goes somewhere unasked.
   const [mark, setMark] = createSignal<string | null>(null)
-  createEffect(on(rows, (l) => setMark(typed() ? l[0]?.value ?? null : null)))
+  // It stays while the folder is only read again.
+  let asked = ''
+  createEffect(on(rows, (l) => { const w = typed(), same = w === asked; asked = w; if (!same || !l.some((r) => r.value === mark())) setMark(w ? l[0]?.value ?? null : null) }))
   let find: HTMLInputElement | undefined, button: HTMLButtonElement | undefined, moved = false
   const write = () => { if (matchMedia('(pointer:fine)').matches) find?.focus() }
   const to = (path: string) => { moved = true; batch(() => { setQ(''); setErr(''); setMark(null); p.onChange(path) }); write() }
