@@ -10,13 +10,29 @@ const prep = (id: string, m: string, profileId: string) => w.admin.ok('POST', `/
 const commit = (h: any, o: object = {}) => w.admin.req('POST', `/api/handoffs/${h.id}/commit`, { confirm: true, context: h.context, untracked: [], text: '', actionId: 'c' + h.id, ...o })
 const reset = () => { git(S(), 'reset', '-q', '--hard'); git(S(), 'clean', '-qfdx') }
 
-test('switching Claude login keeps the checkout, starts fresh, and leaves other threads alone', async () => {
+test('switching Claude login takes the whole conversation along, there and back', async () => {
+  reset(); const id = await w.admin.start(await w.target('snotrock'), 'Fix the channel teardown'); await w.admin.idle(id); await w.admin.say(id, 'more'); await w.admin.idle(id)
+  const h = await prep(id, 'snotrock', 'work'); expect(h).toMatchObject({ mode: 'native', sameHost: true, blockers: [], context: '', omitted: [], crosses: ['account: Work will receive the whole conversation'] })
+  expect((await commit(h, { text: '!env' })).status).toBe(200); expect(await w.admin.idle(id)).toBe('completed')
+  const x = await w.admin.text(id); expect(x).toContain('(Work), turn 3. Carried over.'); expect(x).toContain('profiles/work'); expect(x).not.toContain('portable context')
+  expect((await w.admin.events(id)).find((e) => e.body.type === 'boundary')!.body).toMatchObject({ mode: 'native', provenance: 'The whole conversation came along.' })
+  await w.admin.say(id, 'next'); await w.admin.idle(id); expect(await w.admin.text(id)).toContain('(Work), turn 4. Carried over.') // every later turn has to say so too
+  const back = await prep(id, 'snotrock', 'personal'); expect(back.mode).toBe('native'); expect((await commit(back, { text: 'home again' })).status).toBe(200); await w.admin.idle(id)
+  expect(await w.admin.text(id)).toContain('(Personal), turn 5. Carried over.') // with what was said on the other login
+})
+test('a conversation that is not on the machine any more continues from a summary', async () => {
+  reset(); const id = await w.admin.start(await w.target('snotrock'), 'Fix the channel teardown'); await w.admin.idle(id)
+  const s = join(w.machines.snotrock!.env.SESSIONS_CONFIG_DIR!, 'profiles/personal/sessions'), h = await prep(id, 'snotrock', 'work'); expect(h.mode).toBe('native'); rmSync(s, { recursive: true })
+  const r = await commit(h); expect(r.status).toBe(409); expect((await w.admin.thread(id)).label.profile).toBe('Personal')
+  const again = await prep(id, 'snotrock', 'work'); expect(again.mode).toBe('portable'); expect(again.context).toContain('Fix the channel teardown'); expect((await commit(again, { text: 'go on' })).status).toBe(200); await w.admin.idle(id); expect(await w.admin.text(id)).toContain('(Work), turn 1. Received the portable context')
+})
+test('switching to Codex keeps the checkout, starts fresh, and leaves other threads alone', async () => {
   reset(); const other = await w.admin.start(await w.target('brainrock'), '!say other'); await w.admin.idle(other)
   const id = await w.admin.start(await w.target('snotrock'), 'Fix the channel teardown\n!write src/channel.c fixed'); await w.admin.idle(id)
-  const h = await prep(id, 'snotrock', 'work'); expect(h).toMatchObject({ mode: 'portable', sameHost: true, blockers: [] }); expect(h.context).toContain('Fix the channel teardown'); expect(h.context).toContain('src/channel.c'); expect(h.omitted.length).toBeGreaterThan(0)
+  const h = await prep(id, 'snotrock', 'codex'); expect(h).toMatchObject({ mode: 'portable', sameHost: true, blockers: [] }); expect(h.context).toContain('Fix the channel teardown'); expect(h.context).toContain('src/channel.c'); expect(h.omitted.length).toBeGreaterThan(0)
   expect((await commit(h, { context: h.context + '\nEDITED BY USER', text: '!env\ncontinue' })).status).toBe(200); await w.admin.idle(id)
-  const t = await w.admin.thread(id); expect(t.label).toMatchObject({ profile: 'Work', machine: 'snotrock' }); expect(t.path).toBe(S())
-  const x = await w.admin.text(id); expect(x).toContain('(Work), turn 1. Received the portable context'); expect(x).toContain('profiles/work')
+  const t = await w.admin.thread(id); expect(t.label).toMatchObject({ adapter: 'codex', machine: 'snotrock' }); expect(t.path).toBe(S())
+  const x = await w.admin.text(id); expect(x).toContain('(Work), turn 1. Received the portable context'); expect(x).toContain('profiles/codex')
   const b = (await w.admin.events(id)).find((e) => e.body.type === 'boundary')!.body as any; expect(b.context).toContain('EDITED BY USER'); expect(b.provenance).toContain('edited by you')
   expect((await w.admin.thread(other)).label.profile).toBe('Personal')
   await w.admin.say(id, 'next'); await w.admin.idle(id); expect(await w.admin.text(id)).toContain('(Work), turn 2.') // exact native resume

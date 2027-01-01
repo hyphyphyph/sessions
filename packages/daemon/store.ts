@@ -21,7 +21,8 @@ export class Store {
       create table if not exists runs (id text primary key, thread text not null, generation integer not null, checkout text not null, status text not null, started integer not null);
       create table if not exists generations (thread text primary key, generation integer not null);
       create table if not exists worktrees (id text primary key, project text not null, projectId text not null, label text not null, path text not null, repo text not null, branch text not null, digest text not null, used integer not null default 0);
-      create table if not exists turns (run text primary key, path text not null, sock text not null, unit text, pid integer, start text, spec text);`)
+      create table if not exists turns (run text primary key, path text not null, sock text not null, unit text, pid integer, start text, spec text);
+      create table if not exists carried (native text not null, profile text not null, primary key (native, profile));`)
     if (!this.db.prepare(`select 1 from pragma_table_info('worktrees') where name='setup'`).get()) this.db.exec('alter table worktrees add column setup text')
   }
   tidy() { this.db.prepare(`delete from runs where status<>'running' and started < ?`).run(Date.now() - 30 * 864e5); this.db.exec(`delete from turns where run not in (select id from runs where status='running')`) }
@@ -68,5 +69,8 @@ export class Store {
       this.db.exec('commit'); return first
     } catch (e) { this.db.exec('rollback'); throw e }
   }
+  /** The user chose to go on with this conversation on another login than the one it began with. */
+  carry(native: string, profile: string) { this.db.prepare('insert or ignore into carried values (?,?)').run(native, profile) }
+  carried(native: string, profile: string) { return !!this.db.prepare('select 1 from carried where native=? and profile=?').get(native, profile) }
   worktrees() { return this.db.prepare('select * from worktrees').all() as WorktreeRow[] }
 }

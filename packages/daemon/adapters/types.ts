@@ -7,7 +7,7 @@ export type Approval = { tool: string; command: string; cwd?: string; reason?: s
 export type Answer = { decision: 'allow' | 'deny'; message?: string | null; answers?: Record<string, string> | null }
 export type Checked = Pick<Profile, 'status' | 'version' | 'fix' | 'models' | 'efforts' | 'modelInfo' | 'defaultModel' | 'limits'>
 export type RunContext = {
-  runId: string; prompt: string; cwd: string; /** Without a project: `cwd` is the home directory, so file edits need more care. */ home: boolean; model?: string | null; nativeId?: string | null; profile: LocalProfile; env: Record<string, string>
+  runId: string; prompt: string; cwd: string; /** Without a project: `cwd` is the home directory, so file edits need more care. */ home: boolean; model?: string | null; nativeId?: string | null; /** The user moved this conversation here from another login. */ carried?: boolean; profile: LocalProfile; env: Record<string, string>
   emit(b: DaemonBody): void; text(item: string, delta: string): void; ask(a: Approval): Promise<Answer>
   /** Shows an image that a tool call returned (base64) or looked at (path). */
   image(item: string, i: { data: string } | { path: string }): void
@@ -22,4 +22,5 @@ export type RunContext = {
 export type Outcome = { status: RunOutcome; error?: string; nativeId?: string; usage?: { contextTokens?: number | null; contextWindow?: number | null; outputTokens?: number | null } }
 export type Said = Pick<RpcParams<'run.say'>, 'actionId' | 'text' | 'model' | 'mode' | 'effort' | 'images'>
 export type Running = { done: Promise<Outcome>; cancel(): void; /** Another message during the turn, which the agent reads at its next step. `read` tells when. False if it cannot take it. */ say?(m: Said): boolean | Promise<boolean>; /** Called after permission() changed. */ permissionChanged?(): Promise<void> }
-export interface Adapter { check(p: LocalProfile): Promise<Checked>; start(c: RunContext): Running }
+export interface Adapter { check(p: LocalProfile): Promise<Checked>; start(c: RunContext): Running
+  /** Gives another login the whole conversation. False if that cannot be done; without `copy`, nothing is changed. */ carry?(from: LocalProfile, to: LocalProfile, nativeId: string, copy: boolean): Promise<boolean> }
