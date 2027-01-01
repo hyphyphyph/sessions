@@ -14,11 +14,12 @@ export type RunContext = {
   /** The session's current choice, or null for the login's own setting. It can change during the turn. */
   permission(): Permission | null
   /** Tells that the agent has answered and waits for these tasks, or works again. Without it, a turn lasts until they end. */ background?(tasks: string[] | null): void
+  /** The agent has read a message that `say` accepted. */ read(actionId: string): void
   /** The hub can tell what subagents do from the rest. */ nested?: boolean
   /** Lets the agent start sub-sessions. */ tools?: Tools | null
   mode: Mode; effort?: string | null; images: RpcParams<'run.start'>['images']; /** Private directory, deleted when the turn ends. */ scratch: string
 }
 export type Outcome = { status: RunOutcome; error?: string; nativeId?: string; usage?: { contextTokens?: number | null; contextWindow?: number | null; outputTokens?: number | null } }
-export type Said = Pick<RpcParams<'run.say'>, 'text' | 'model' | 'mode' | 'effort' | 'images'>
-export type Running = { done: Promise<Outcome>; cancel(): void; /** Another message while it waits for background tasks. False if it does not. */ say?(m: Said): boolean; /** Called after permission() changed. */ permissionChanged?(): Promise<void> }
+export type Said = Pick<RpcParams<'run.say'>, 'actionId' | 'text' | 'model' | 'mode' | 'effort' | 'images'>
+export type Running = { done: Promise<Outcome>; cancel(): void; /** Another message during the turn, which the agent reads at its next step. `read` tells when. False if it cannot take it. */ say?(m: Said): boolean | Promise<boolean>; /** Called after permission() changed. */ permissionChanged?(): Promise<void> }
 export interface Adapter { check(p: LocalProfile): Promise<Checked>; start(c: RunContext): Running }

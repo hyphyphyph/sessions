@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { Limits } from '../../protocol/index.ts'
-import type { Adapter, Outcome, RunContext, Running } from './types.ts'
+import type { Adapter, Outcome, RunContext, Running, Said } from './types.ts'
 
 const row = (id: string, name: string, about: string, efforts = ['low', 'high']) => ({ id, name, about, efforts })
 const LIST = [row('sim-small', 'Sim Small 2', 'Fastest for quick answers'), row('sim-large', 'Sim Large 2', 'For complex work and everyday tasks', ['low', 'high', 'xhigh']), { ...row('sim-large-1', 'Sim Large 1', 'For complex work and everyday tasks'), older: true }, { ...row('sim-small-1', 'Sim Small 1', 'Fastest for quick answers', []), older: true }]
@@ -31,9 +31,9 @@ export const simulated: Adapter = {
     return { status: 'ready', version: 'simulated', ...OFFER, limits: used(p.id) }
   },
   start(c: RunContext): Running {
-    let cancelled = false, resting = false, bg: { end: number; name: string } | null = null, wake = () => {}, planning = c.mode === 'plan'
+    let cancelled = false, over = false, resting = false, bg: { end: number; name: string } | null = null, wake = () => {}, planning = c.mode === 'plan'
     const sleep = (ms: number) => new Promise<void>((r) => { const t = setTimeout(r, ms); wake = () => { clearTimeout(t); r() } })
-    const inbox: string[] = []
+    const inbox: Said[] = [], take = () => { const m = inbox.shift()!; if (!resting) c.read(m.actionId); return m.text.split('\n') }
     const done = (async (): Promise<Outcome> => {
       const nativeId = c.nativeId ?? 'sim-' + randomUUID(), state = join(c.profile.configDir, 'sessions', nativeId + '.json')
       if (c.nativeId && !existsSync(state)) return { status: 'failed', error: `No conversation found with session ID ${c.nativeId}` }
@@ -45,9 +45,11 @@ export const simulated: Adapter = {
       let n = 0
       const say = (s: string) => c.text(`t${n++}`, s)
       say(`Simulated ${c.profile.adapter} (${c.profile.label}), turn ${turns}.${carried ? ' Received the portable context.' : ''}${c.mode === 'plan' ? ' Plan mode.' : ''}${c.effort ? ` Effort ${c.effort}.` : ''}${c.images.length ? ` Images: ${c.images.map((i) => `${i.name} ${Buffer.from(i.data, 'base64').length}B`).join(', ')}.` : ''}\n\n`)
-      for (let text = msg; ;) {
-      for (const line of text.split('\n')) {
+      for (let lines = msg.split('\n'); ;) {
+      while (lines.length || inbox.length) {
         if (cancelled) return { status: 'cancelled', nativeId }
+        if (inbox.length) lines.unshift(...take())
+        const line = lines.shift()!
         const [, op, arg = ''] = line.match(/^!(\w+)\s*(.*)$/) ?? []
         const item = randomUUID()
         if (op === 'say') for (const w of arg.split(/(?<= )/)) { c.text('say' + n, w); await sleep(15) }
@@ -84,12 +86,13 @@ export const simulated: Adapter = {
         } else if (line.trim()) say(`Heard: ${line}\n\n`)
       }
       if (!bg || !c.background || cancelled) break
+      // What is said from here on is read at once.
       resting = true; c.background([bg.name]); while (!cancelled && !inbox.length && Date.now() < bg.end) await sleep(100)
-      resting = false; if (inbox.length) { text = inbox.shift()!; continue }
+      if (inbox.length) { lines = take(); resting = false; continue } resting = false
       if (!cancelled) { c.background(null); say(`Ended: ${bg.name}\n\n`) } break
       }
-      return { status: cancelled ? 'cancelled' : 'completed', nativeId, usage: { contextTokens: 24_000 * turns, contextWindow: 200_000, outputTokens: 400 } }
+      over = true; return { status: cancelled ? 'cancelled' : 'completed', nativeId, usage: { contextTokens: 24_000 * turns, contextWindow: 200_000, outputTokens: 400 } }
     })()
-    return { done, say(m) { if (!resting) return false; inbox.push(m.text); wake(); return true }, cancel() { cancelled = true; wake() } }
+    return { done, say(m) { if (over || cancelled || (c.profile.adapter === 'codex' && (m.model ?? null) !== (c.model ?? null))) return false; inbox.push(m); if (resting) { c.read(m.actionId); wake() } return true }, cancel() { cancelled = true; wake() } }
   },
 }

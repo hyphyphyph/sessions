@@ -1,6 +1,6 @@
 // As installed: the daemon is a systemd service, and each turn has a group of its own. Uses units with names of its own, and is skipped where systemd has no session for this user.
 import { afterAll, beforeAll, expect, test } from 'vitest'
-import { execFileSync, spawnSync } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { procId } from '../packages/daemon/env.ts'
@@ -28,4 +28,14 @@ test.skipIf(!able)('a turn survives a restart of the service and takes its whole
   const p2 = await until('command', () => { const x = Number(readFileSync(join(m.repo, 'pid.txt'), 'utf8')); return x !== pid ? x : 0 }), r2 = (await w.admin.thread(two)).run.id, host = ctl('show', '-p', 'ControlGroup', '--value', `sessions-turn-${r2}.scope`)
   const first = readFileSync(`/sys/fs/cgroup${host}/cgroup.procs`, 'utf8').split('\n').map(Number).find((p) => p && readFileSync(`/proc/${p}/cmdline`, 'utf8').includes('sessions.mjs'))!; process.kill(first, 'SIGKILL')
   await until('interrupted', async () => (await w.admin.events(two)).some((e) => e.body.type === 'run_finished' && e.body.status === 'interrupted')); expect(procId(p2)).toBe(null); expect(await w.admin.idle(two)).toBe('completed')
+}, 60_000)
+test.skipIf(!able)('a turn without a group of its own leaves the group it runs in alone', async () => {
+  // Such as these tests, when an agent runs them in Sessions: the group around them is that of the agent's turn.
+  const m = w.machines.snotrock!, outer = `sessions-turn-outer-${process.pid}.scope`; ctl('kill', '--signal=INT', unit); await until('ended', () => ctl('is-active', unit) !== 'active')
+  const by = spawn('systemd-run', ['--user', '--scope', '--quiet', '--collect', `--unit=${outer}`, 'sh', '-c', 'sleep 4713 & echo $!; exec env -u XDG_RUNTIME_DIR "$0" "$1" run', process.execPath, join(import.meta.dirname, '../dist/download/sessions.mjs')], { env: { ...m.env, XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR }, stdio: ['ignore', 'pipe', 'ignore'] })
+  let out = ''; by.stdout!.on('data', (d) => out += d)
+  try {
+    const pid = Number(await until('bystander', () => out.match(/^\d+/)?.[0])); await until('online', async () => (await w.admin.state()).machines[0].online)
+    const id = await w.admin.start(await w.target('snotrock'), '!say fine'); expect(await w.admin.idle(id)).toBe('completed'); expect(procId(pid)).toBeTruthy(); expect(by.exitCode ?? by.signalCode).toBe(null)
+  } finally { ctl('kill', '--signal=KILL', outer); ctl('stop', outer) }
 }, 60_000)

@@ -47,7 +47,7 @@ test('not twice in a row, not after Stop, and not after a long time', async () =
 }, 60_000)
 test('a follow-up of the user still comes after it, and sub-sessions are not reported as failed', async () => {
   const id = await w.admin.start(await w.target('snotrock'), '!sleep 30000'), run = await running(id); await w.admin.ok('PUT', `/api/threads/${id}/queue`, { text: 'and then this', actionId: 'f-1' }); await kill(run)
-  await until('all', async () => (await said(id)).length === 3); expect((await said(id)).map((x) => x.from ?? 'user')).toEqual(['user', 'restart', 'user']); await w.admin.idle(id); expect((await w.admin.thread(id)).queued).toBe(null)
+  await until('all', async () => (await said(id)).length === 3); expect((await said(id)).map((x) => x.from ?? 'user')).toEqual(['user', 'restart', 'user']); await w.admin.idle(id); expect((await w.admin.thread(id)).pending).toEqual([])
   const up = await w.admin.start(await w.target('snotrock'), `!tool start_subsessions ${JSON.stringify({ tasks: [{ name: 'One', prompt: '!write one.txt 1\n!sleep 30000' }], ignore_uncommitted: true })}`); await allow(up)
   const sub = await until('sub-session', async () => (await w.admin.thread(up)).subs[0]?.threadId), r = await running(sub); await until('file', async () => (await w.admin.events(sub)).some((e) => e.body.type === 'tool_finished')); await kill(r)
   await until('results', async () => (await said(up)).length === 2, 20_000); const s = (await w.admin.thread(up)).subs[0]; expect(s.status).not.toBe('failed'); expect((await said(up))[1]!.text).not.toContain('It failed'); expect((await said(sub)).map((x) => x.from)).toEqual(['parent', 'restart'])

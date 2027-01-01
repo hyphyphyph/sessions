@@ -22,7 +22,7 @@ const ALONE = Number(process.env.SESSIONS_ALONE_MS ?? 15 * 60_000)
 
 /** One turn, in a process of its own (`sessions turn <id>`), so that the daemon can be restarted, updated or crash meanwhile. Everything that happens goes into the journal; the daemon passes it on. */
 class Turn {
-  private running?: Running; private permission: Permission | null; private auto = new Set<string>(); private said = new Set<string>()
+  private running?: Running; private permission: Permission | null; private auto = new Set<string>(); /** Messages handed to the agent during the turn. The text is there until it has read them. */ private said = new Map<string, string | null>()
   private asks = new Map<string, (d: 'allow' | 'deny' | 'expired' | 'cancelled', a?: Omit<Answer, 'decision'>) => void>()
   private cancelled = false; private reason: 'cancelled' | 'interrupted' = 'cancelled'; private why = ''
   /** It has answered and waits for background tasks. */
@@ -55,10 +55,11 @@ class Turn {
   }
   private orders: { [K in Orders]: (p: any) => unknown } = {
     'run.cancel': () => { this.cancel('cancelled'); return { ok: true } },
-    'run.say': (p) => {
+    'run.say': async (p) => {
       if (this.said.has(p.actionId)) return { ok: true }
-      if (!this.resting || this.cancelled || !this.running?.say?.(p)) throw new Error('The agent is working.')
-      this.said.add(p.actionId); this.resting = false; this.emit({ type: 'said', actionId: p.actionId, text: p.text }); return { ok: true }
+      const rested = this.resting; this.said.set(p.actionId, p.text); this.resting = false // before, because it may rest again at once
+      if (this.cancelled || !await this.running?.say?.(p)) { this.said.delete(p.actionId); this.resting ||= rested; throw new Error('The agent cannot take a message now.') }
+      return { ok: true }
     },
     'run.permission': async (p) => {
       this.permission = p.permission
@@ -142,6 +143,7 @@ class Turn {
       if (p.tools && this.spec.hub.subs && await git.maybe(this.path, ['rev-parse', '--verify', '-q', 'HEAD'])) served = await serveTools((tool, input) => this.useTool(p.mode, ask, tool, input))
       this.running = adapterFor(profile).start({
         background: this.hub.background ? (tasks) => { text.flush(true); this.resting = !!tasks; this.emit({ type: 'background', tasks: tasks && tasks.slice(0, 20).map((t) => clean(t).slice(0, 300)) }) } : undefined,
+        read: (actionId) => { const t = this.said.get(actionId); if (t == null) return; this.said.set(actionId, null); text.flush(true); this.emit({ type: 'said', actionId, text: t }) },
         tools: served?.tools, nested: this.spec.hub.subs,
         runId: this.runId, prompt: p.prompt, mode: p.mode, effort: p.effort, images: p.images, scratch, cwd: this.path, home, model: p.model, nativeId: p.nativeId, profile, env: { ...profileEnv(profile, this.runId), ...OWNED }, permission: () => this.permission,
         emit: (b) => { text.flush(true); this.emit(b) }, text: (i, d) => text.push(i, d),
@@ -175,7 +177,7 @@ class Turn {
 export async function carryOut(id: string) {
   const store = new Store(), row = store.run(id), me = procId(process.pid)
   const spec = row?.status === 'running' && me ? store.claim(id, process.pid, me) : null; if (!row || !spec) return
-  useGroup()
+  const own = store.turn(id)?.unit; if (own) useGroup(own)
   const s: Spec = JSON.parse(spec), t = new Turn(store, row, store.turn(id)!, s)
   // In memory from here on: an update replaces the files while this runs.
   if (s.profile.adapter === 'claude' && !s.profile.simulated) void import('@anthropic-ai/claude-agent-sdk').catch(() => {})

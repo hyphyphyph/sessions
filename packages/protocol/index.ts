@@ -305,12 +305,13 @@ export type ProjectView = {
   /** Null leaves the choice to the session. */ profileId: string | null; model: string | null; permission: Permission | null; /** New sessions get a worktree of their own. */ worktree: boolean; /** Run in a new worktree. */ setup: string; /** Ignored files a new worktree gets, one on each line. */ copy: string; /** How many sub-sessions of one session work at a time. */ parallel: number; /** Has no sessions, so it can be removed. */ empty: boolean
 }
 /** One task of a session that was split up. `left`: done, but not merged. Without a session it has not started, or the session was deleted. */
+export type Pending = { id: string; text: string; attachments: Attachment[]; /** Why it was not sent. */ paused: string | null; /** The agent has it and reads it at its next step. */ given: boolean }
 export type SubView = { id: string; name: string; threadId: string | null; status: 'queued' | 'running' | 'finished' | 'merged' | 'empty' | 'conflict' | 'left' | 'failed' | 'stopped'; note: string | null; /** The parent knows the result. */ told: boolean }
 export type ThreadSummary = {
   id: string; title: string; /** Null without a project. */ project: string | null; projectId: string | null; pinned: boolean; archived: boolean; updatedAt: number
   target: Target; label: TargetLabel; path: string; branch: string | null; /** Works in a worktree. */ worktree: boolean; permission: Permission | null
   run: { id: string; status: RunStatus; startedAt: number; /** It has answered, and waits for these. */ background: string[] | null } | null; waiting: boolean; lastStatus: RunStatus | null; contextPending: boolean; seq: number; /** The last turn was cut short by a restart and goes on by itself. */ resumes: boolean; /** Started by a schedule. */ scheduled: boolean; /** The session that started this one. */ parentId: string | null; subs: SubView[]; /** Its worktree was deleted after merging, and comes back with the next message. */ tidied: boolean
-  queued: { text: string; attachments: Attachment[]; paused: string | null } | null
+  /** Follow-ups the agent has not read. */ pending: Pending[]
 }
 export type MachineView = { id: string; name: string; online: boolean; revoked: boolean; lastSeen: number | null; fingerprint: string; inventory: Inventory | null; granted: boolean
   /** Set while the machine runs another version than the hub serves. manual: it cannot update itself. */

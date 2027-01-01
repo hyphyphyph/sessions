@@ -40,9 +40,10 @@ export function owned(): { pid: number; run: string; host: boolean }[] {
   }
   return found
 }
-/** In the process of a turn: its systemd group, which also holds programs that have cleared their environment. */
+/** In the process of a turn: its systemd group, which also holds programs that have cleared their environment.
+ *  Only the one made for it: a daemon that was started by an agent is in the group of that agent's turn, which must not end with a turn of this one. */
 let group: string | undefined
-export function useGroup() { try { const g = readFileSync('/proc/self/cgroup', 'utf8').match(/^0::(.*)$/m)![1]!; if (basename(g).startsWith('sessions-turn-')) group = `/sys/fs/cgroup${g}/cgroup.procs` } catch { /* no groups here */ } }
+export function useGroup(unit: string) { try { const g = readFileSync('/proc/self/cgroup', 'utf8').match(/^0::(.*)$/m)![1]!; if (basename(g) === unit) group = `/sys/fs/cgroup${g}/cgroup.procs` } catch { /* no groups here */ } }
 
 /** Every process started for a run inherits SESSIONS_RUN_ID, so children are found even after they detach. */
 export function runProcesses(runId: string): number[] {

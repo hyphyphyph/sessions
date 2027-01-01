@@ -4,7 +4,7 @@ Last run: 2027-01-01 on one Arch Linux host with Node 26.15, Claude Code 2.1.358
 
 ## Automated: `pnpm test`
 
-137 tests against real PostgreSQL, a real OIDC provider library, the real hub and separate daemon processes. **Providers are simulated here**; commands, Git transfers and process handling are real. Includes the opening demo in Chromium at desktop and phone sizes; screenshots go to `test-results/`. The test of the daemon as a systemd service is skipped where systemd has no session for the user.
+144 tests against real PostgreSQL, a real OIDC provider library, the real hub and separate daemon processes. **Providers are simulated here**; commands, Git transfers and process handling are real. Includes the opening demo in Chromium at desktop and phone sizes; screenshots go to `test-results/`. The test of the daemon as a systemd service is skipped where systemd has no session for the user.
 
 ## Automated: CI
 
@@ -16,9 +16,9 @@ Every pull request and push to `main` runs the tests, builds the Docker image an
 | --- | --- | --- |
 | `LIVE_CLAUDE_DIR=~/.claude pnpm check:live` | Claude Code on a subscription: approval, diff, exact resume, portable handoff between two daemons, stop, reading an attached image, a question card, plan mode with approval, context usage | Both daemons ran on one host with one login |
 | `LIVE_CLAUDE_DIR=~/.claude pnpm check:live-subs` | Claude Code (Haiku) splits a task into three sub-sessions in a worktree session; they are merged, cleaned up and reported, and it goes on. The steps of its own subagent are told apart | Conflicts and approvals were only tested with simulated agents |
-| `LIVE_CLAUDE_DIR=~/.claude pnpm check:live-background` | Claude Code (Haiku) answers while its background command runs, gets a second message meanwhile, and the command finishes; one that never ends is stopped | Images and plan mode in such a message |
+| `LIVE_CLAUDE_DIR=~/.claude pnpm check:live-background` | Claude Code (Haiku) answers while its background command runs, gets a second message meanwhile, and the command finishes; one that never ends is stopped. Messages written while it works are read after the command that runs, in the same turn; one that was not read before Stop is kept; one written during the last answer is answered once | Images and plan mode in such a message |
 | `LIVE_CLAUDE_DIR=~/.claude CODEX_BIN=codex pnpm check:live-restart` | Claude Code (Haiku) and the Codex program each run a command while the systemd service of the daemon is restarted; the same turn goes on and answers. A Claude turn whose processes were all killed is told to continue, and still knows the conversation | Codex had a local fake model. The reboot of a whole machine was only imitated |
-| `CODEX_BIN=codex pnpm check:codex` | Codex binary and app-server protocol: approval, denial, resume, interrupt, the tools for sub-sessions, a commit in a worktree | The model was a local fake; no ChatGPT login. Images, effort, plan mode and step lists were not exercised |
+| `CODEX_BIN=codex pnpm check:codex` | Codex binary and app-server protocol: approval, denial, resume, interrupt, the tools for sub-sessions, a commit in a worktree, messages during a turn | The model was a local fake; no ChatGPT login. Images, effort, plan mode and step lists were not exercised |
 | `pnpm check:keycloak` | Keycloak sign-in, group mapping, group removal, session end, sign-out | |
 
 ## Still unverified
@@ -39,5 +39,5 @@ Every pull request and push to `main` runs the tests, builds the Docker image an
 - Worktrees stay until their branch is deleted on the Branches page, except those of merged sub-sessions, and schedules cannot use them.
 - Sub-sessions work on the machine of their parent. One that is moved to another machine is not merged.
 - Submodules, changed symbolic links, shallow clones and changes over 10 MB cannot move between machines.
-- One follow-up can be queued per session. It is sent only after a turn that completed; otherwise it waits for you.
+- Up to twenty follow-ups can wait per session. One that the agent has been given cannot be edited or taken back. Those it has not read are sent after a turn that completed; otherwise they wait for you.
 - Codex plan mode is a read-only turn. It has no separate plan approval; send the next message without Plan to start the work.

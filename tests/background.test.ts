@@ -12,12 +12,12 @@ const said = async (id: string) => (await w.admin.events(id)).flatMap((e) => e.b
 test('a message reaches it at once, in the same turn, and what runs goes on', async () => {
   const id = await w.admin.start(await w.target('snotrock'), '!bg 4000 Waiting for the tests\n!say Shall I merge?'); expect(await rests(id)).toEqual(['Waiting for the tests'])
   const t0 = Date.now(); await w.admin.ok('PUT', `/api/threads/${id}/queue`, msg('yes merge')); await until('answer', async () => (await w.admin.text(id)).includes('Heard: yes merge')); expect(Date.now() - t0).toBeLessThan(2000)
-  await rests(id); expect((await w.admin.thread(id)).queued).toBe(null)
+  await rests(id); expect((await w.admin.thread(id)).pending).toEqual([])
   expect(await w.admin.idle(id)).toBe('completed'); expect(await w.admin.text(id)).toMatch(/Shall I merge\?[\s\S]*Heard: yes merge[\s\S]*Ended: Waiting for the tests/)
   const u = await said(id); expect(u.map((x) => x[0])).toEqual([expect.stringContaining('!bg'), 'yes merge']); expect(u[0]![1]).toBe(u[1]![1])
 }, 30_000)
-test('a follow-up written while it still works goes out as soon as it has answered', async () => {
-  const id = await w.admin.start(await w.target('snotrock'), '!bg 60000 Server\n!sleep 1000'); await w.admin.ok('PUT', `/api/threads/${id}/queue`, msg('next')); await sleep(300); expect((await w.admin.thread(id)).queued.text).toBe('next')
+test('a follow-up written while it still works is read at its next step', async () => {
+  const id = await w.admin.start(await w.target('snotrock'), '!bg 60000 Server\n!sleep 1000'); await w.admin.ok('PUT', `/api/threads/${id}/queue`, msg('next')); await sleep(300); expect((await w.admin.thread(id)).pending).toMatchObject([{ text: 'next', given: true }])
   await until('answer', async () => (await w.admin.text(id)).includes('Heard: next')); await rests(id)
   // Also after the hub was away.
   await w.restartHub(); await until('back', async () => (await w.admin.thread(id)).run?.status === 'running'); await w.admin.ok('PUT', `/api/threads/${id}/queue`, msg('after')); await until('answer', async () => (await w.admin.text(id)).includes('Heard: after')); await rests(id)
