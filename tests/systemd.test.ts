@@ -27,7 +27,8 @@ test.skipIf(!able)('a turn survives a restart of the service and takes its whole
   const two = await w.admin.start(await w.target('snotrock'), '!run env -i setsid sleep 4712 & echo $! > pid.txt\n!sleep 30000'); await w.admin.ok('POST', `/api/approvals/${(await w.admin.ask(two)).approvalId}`, { decision: 'allow' })
   const p2 = await until('command', () => { const x = Number(readFileSync(join(m.repo, 'pid.txt'), 'utf8')); return x !== pid ? x : 0 }), r2 = (await w.admin.thread(two)).run.id, host = ctl('show', '-p', 'ControlGroup', '--value', `sessions-turn-${r2}.scope`)
   const first = readFileSync(`/sys/fs/cgroup${host}/cgroup.procs`, 'utf8').split('\n').map(Number).find((p) => p && readFileSync(`/proc/${p}/cmdline`, 'utf8').includes('sessions.mjs'))!; process.kill(first, 'SIGKILL')
-  await until('interrupted', async () => (await w.admin.events(two)).some((e) => e.body.type === 'run_finished' && e.body.status === 'interrupted')); expect(procId(p2)).toBe(null); expect(await w.admin.idle(two)).toBe('completed')
+  await until('interrupted', async () => (await w.admin.events(two)).some((e) => e.body.type === 'run_finished' && e.body.status === 'interrupted')); expect(procId(p2)).toBe(null)
+  await until('goes on', async () => (await w.admin.events(two)).some((e) => e.body.type === 'user_message' && e.body.from === 'restart')); expect(await w.admin.idle(two)).toBe('completed')
 }, 60_000)
 test.skipIf(!able)('a turn without a group of its own leaves the group it runs in alone', async () => {
   // Such as these tests, when an agent runs them in Sessions: the group around them is that of the agent's turn.
