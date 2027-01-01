@@ -98,6 +98,8 @@ export async function world(opts: { machines?: string[]; approvalTtl?: number; h
   const seed = join(dir, 'seed'); makeRepo(seed)
   const w = {
     dir, origin, cfg, idp, proxy, machines, admin, accounts, get hub() { return hub },
+    /** As typed into a shell on the machine. */
+    shell(env: NodeJS.ProcessEnv, line: string) { return execFileSync('/bin/sh', ['-c', `sessions() { "${process.execPath}" "${cli}" "$@"; }; ${line}`], { env, stdio: ['ignore', 'pipe', 'pipe'] }).toString() },
     sessions(env: NodeJS.ProcessEnv, ...a: string[]) { return execFileSync(process.execPath, [cli, ...a], { env, stdio: ['ignore', 'pipe', 'pipe'] }).toString() },
     async addMachine(name: string, o: { seed?: string; approve?: (code: string, terminal: string) => Promise<void> } = {}) {
       const d = join(dir, name), repo = join(d, 'outboard')

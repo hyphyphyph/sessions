@@ -84,8 +84,11 @@ test('one click starts a session in a project, with its defaults', async () => {
 }, 40_000)
 
 test('new project from the sidebar, and its removal', async () => {
-  const p = await open('/'); await p.getByRole('link', { name: 'New project' }).click(); await p.waitForURL('**/new-project'); await p.getByLabel('Machine').click(); await p.getByRole('option', { name: 'snotrock' }).click()
-  const name = p.getByLabel('Project name'); await name.fill('orbit'); await shot(p, '84-new-project'); await name.press('Enter'); await p.waitForURL(/\/p\//); await p.getByRole('heading', { name: 'orbit' }).waitFor(); expect(git(join(S().dir, 'orbit'), 'rev-parse', '--is-inside-work-tree')).toBe('true'); expect(await named('orbit')).toMatchObject({ machineId: S().id, empty: true })
+  const p = await open('/'); await p.getByRole('link', { name: 'New project' }).click(); await p.waitForURL('**/new-project'); const find = p.getByLabel('Search projects'); await until('ready to type', () => find.evaluate((e) => e === document.activeElement)); await p.getByLabel('Machine').click(); await p.getByRole('option', { name: 'snotrock' }).click()
+  // The repositories that are there come first. Choosing one is all it takes.
+  await repo(S(), 'lander'); await p.getByText('lander', { exact: true }).first().waitFor(); expect(await p.getByLabel('Project name').count()).toBe(0); await shot(p, '83-open-repository')
+  await find.fill('land'); await until('one left', async () => (await p.getByRole('listbox', { name: 'Projects' }).getByRole('option').count()) === 1); await find.press('Enter'); await p.waitForURL(/\/p\//); await p.getByRole('heading', { name: 'lander' }).waitFor(); expect(await named('lander')).toMatchObject({ machineId: S().id, empty: true })
+  await p.getByRole('link', { name: 'New project' }).click(); await p.getByLabel('Machine').click(); await p.getByRole('option', { name: 'snotrock' }).click(); await p.getByRole('button', { name: 'Create new' }).click(); const name = p.getByLabel('Project name'); await name.fill('orbit'); await shot(p, '84-new-project'); await name.press('Enter'); await p.waitForURL(/\/p\//); await p.getByRole('heading', { name: 'orbit' }).waitFor(); expect(git(join(S().dir, 'orbit'), 'rev-parse', '--is-inside-work-tree')).toBe('true'); expect(await named('orbit')).toMatchObject({ machineId: S().id, empty: true })
   const group = p.getByRole('group', { name: 'orbit' }); await group.getByText('No sessions yet.').waitFor(); await shot(p, '85-created'); await group.hover(); await group.getByRole('button', { name: 'Settings of orbit' }).click(); await p.getByRole('button', { name: 'Remove project' }).click(); await p.waitForURL('**/new'); await group.waitFor({ state: 'detached' }); expect(await folder(S().id, '/orbit')).toBeTruthy() // the folder stays
   // Projects are offered by name in the palette, once something is typed.
   await p.keyboard.press('Control+k'); const pal = p.getByRole('dialog').last(); await pal.getByText('New project').waitFor(); expect(await pal.getByText('New session in Homepage').count()).toBe(0); await p.keyboard.type('homep'); await pal.getByText('New session in Homepage').click(); await p.waitForURL('**/p/' + (await named('Homepage')).id)
@@ -102,6 +105,14 @@ test('a session is archived and brought back from the sidebar', async () => {
   await side.getByRole('button', { name: 'Show archived' }).click(); await row.hover(); await row.getByRole('button', { name: /^Unarchive/ }).click(); await until('back', async () => !(await gone())); await p.getByText('Back in the list.').waitFor()
   // One that works has no such button.
   await w.admin.say(id, '!sleep 20000'); await row.getByText('Running').waitFor(); expect(await box.count()).toBe(0); await w.admin.ok('POST', `/api/threads/${id}/stop`, {}); await w.admin.idle(id); await p.context().close()
+}, 40_000)
+test('the machines page says how to add a login', async () => {
+  const p = await open('/new'); await p.getByRole('button', { name: /^Machines/ }).click(); const card = p.getByRole('dialog', { name: 'Machines' }).locator('.machine').filter({ has: p.locator('b', { hasText: 'snotrock' }) }); await card.getByRole('button', { name: 'Add a login' }).click()
+  const name = card.getByLabel('Name of the login'), cmd = card.locator('pre'); await name.fill('work'); await card.getByText('There is a login with this name already').waitFor(); expect(await cmd.count()).toBe(0)
+  await name.fill('side'); expect(await cmd.innerText()).toBe('sessions profile add side --adapter claude && sessions login side'); await card.getByText('Codex', { exact: true }).click(); await name.fill("Derek's team"); await until('command', async () => (await cmd.innerText()).includes('codex')); await shot(p, '90-add-login')
+  // The command works as it is written. Signing in needs the real program, so only the first half runs here.
+  const line = await cmd.innerText(); expect(line).toMatch(/ && sessions login derek-s-team$/); w.shell(S().env, line.split(' && ')[0]! + ' --simulated'); await card.getByText("Codex · Derek's team", { exact: false }).first().waitFor(); expect((await machine(S().id)).inventory.profiles.find((x: any) => x.id === 'derek-s-team')).toMatchObject({ label: "Derek's team", adapter: 'codex' })
+  await p.context().close()
 }, 40_000)
 test('it fits a phone', async () => {
   const p = await open('/', true); await p.getByRole('button', { name: 'Open sessions' }).tap(); const start = p.getByRole('link', { name: 'Start a session in Homepage' }); await start.waitFor(); await sleep(250); await shot(p, '86-sidebar-phone')
