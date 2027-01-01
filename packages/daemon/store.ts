@@ -5,7 +5,7 @@ import type { DaemonEvent } from '../protocol/index.ts'
 import { DATA_DIR } from './config.ts'
 
 export type RunRow = { id: string; thread: string; generation: number; checkout: string; status: string; started: number }
-export type WorktreeRow = { id: string; project: string; projectId: string; label: string; path: string; repo: string; branch: string; digest: string; used: number }
+export type WorktreeRow = { id: string; project: string; projectId: string; label: string; path: string; repo: string; branch: string; digest: string; used: number; /** What is still to do before the first turn: the folder to copy from, the files and the command, as JSON. */ setup: string | null }
 /** Local journal: runs are recorded before launch and events before sending, so a crash on either side is reconcilable. */
 export class Store {
   db: DatabaseSync
@@ -18,6 +18,7 @@ export class Store {
       create table if not exists runs (id text primary key, thread text not null, generation integer not null, checkout text not null, status text not null, started integer not null);
       create table if not exists generations (thread text primary key, generation integer not null);
       create table if not exists worktrees (id text primary key, project text not null, projectId text not null, label text not null, path text not null, repo text not null, branch text not null, digest text not null, used integer not null default 0);`)
+    if (!this.db.prepare(`select 1 from pragma_table_info('worktrees') where name='setup'`).get()) this.db.exec('alter table worktrees add column setup text')
     this.db.prepare(`delete from runs where status<>'running' and started < ?`).run(Date.now() - 30 * 864e5)
   }
   put(e: Omit<DaemonEvent, 'n'>) { this.db.prepare('insert into outbox(json) values (?)').run(JSON.stringify(e)) }

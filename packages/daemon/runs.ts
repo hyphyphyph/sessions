@@ -2,13 +2,14 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, realpathSync, rmSync } from 'node:fs'
 import { hostname, userInfo } from 'node:os'
 import { join } from 'node:path'
-import { HOME, LIMITS, Rpc, type Checkout, type DaemonBody, type Inventory, type Permission, type RpcName, type RpcParams, type RpcResult } from '../protocol/index.ts'
+import { HOME, LIMITS, Rpc, type Checkout, type DaemonBody, type Inventory, type Permission, type RpcName, type RpcParams, type RpcResult, type WorktreeSetup } from '../protocol/index.ts'
 import { DATA_DIR, loadConfig, saveConfig, SIMULATE, VERSION, type Config, type LocalProfile, type LocalProject } from './config.ts'
 import { Store } from './store.ts'
 import { profileEnv, quiesce } from './env.ts'
 import { bound, clean, TextBatch } from './redact.ts'
 import { deleteBranch, listBranches } from './branches.ts'
 import * as git from './git.ts'
+import * as worktrees from './worktrees.ts'
 import { activeAt, create, createFolder, discover, each, homeFolder, list, projectsFolder } from './projects.ts'
 import { ImageRefs, readImage, sniff } from './images.ts'
 import { claude } from './adapters/claude.ts'
@@ -86,7 +87,7 @@ export class Runner {
     const checkouts = await each(this.checkouts().filter((c) => existsSync(c.path)).slice(0, MAX_CHECKOUTS), async (c): Promise<Checkout> => ({ id: c.id, projectId: c.projectId, project: c.label, path: c.path, branch: await git.branch(c.path), worktree: c.worktree, activeAt: activeAt(c.path) }))
     return {
       folder: projectsFolder(this.cfg.folder) ?? undefined, home: homeFolder(),
-      hostname: hostname(), osUser: userInfo().username, daemonVersion: VERSION, branches: true, ...this.self(), checkouts,
+      hostname: hostname(), osUser: userInfo().username, daemonVersion: VERSION, branches: true, worktrees: true, ...this.self(), checkouts,
       profiles: this.cfg.profiles.filter(usable).map((p) => ({ id: p.id, label: p.label, adapter: p.adapter, simulated: p.simulated, permission: p.permission === 'acceptEdits' ? 'edits' as const : 'ask' as const, ...(this.health.get(p.id) ?? { status: 'checking' as const, models: [], efforts: [] }) })),
     }
   }
@@ -122,7 +123,7 @@ export class Runner {
       if (c.worktree) this.store.db.prepare('update worktrees set used=1 where id=?').run(c.id)
       const a: Active = { runId: p.runId, thread: p.threadId, generation: p.generation, path: c.path, permission: p.permission ?? null, auto: new Set(), asks: new Map(), cancelled: false }
       this.active.set(p.runId, a)
-      void this.execute(a, p, profile, c.id === HOME)
+      void this.execute(a, p, profile, c)
       return { accepted: true }
     },
     'run.cancel': (p) => { const a = this.active.get(p.runId); if (a && a.generation === p.generation) this.cancel(a, 'cancelled'); return { ok: true } },
@@ -163,6 +164,8 @@ export class Runner {
     },
     'branches.list': (p) => listBranches(this.checkout(p.checkoutId).path, p.fetch),
     'branches.delete': (p) => deleteBranch(this.checkout(p.checkoutId).path, p),
+    'worktree.look': (p) => worktrees.look(this.checkout(p.checkoutId).path),
+    'worktree.create': (p) => this.addWorktree(p),
     'projects.scan': () => { void this.scan().then(() => this.onInventory()); return { ok: true } },
     'folders.list': async ({ path }) => ({ folders: await list(this.folder(), path) }),
     'folders.create': ({ name, in: path }) => { createFolder(this.folder(), path, name); return { ok: true } },
@@ -177,12 +180,40 @@ export class Runner {
     'daemon.update': () => { this.onUpdate(); return { ok: true } },
   }
 
+  private adding: Promise<unknown> = Promise.resolve()
+  /** One at a time, so that asking twice for the same one makes it once. */
+  private addWorktree(p: RpcParams<'worktree.create'>): Promise<{ checkoutId: string }> {
+    const next = this.adding.then(async () => {
+      if (this.store.worktrees().some((w) => w.id === p.id)) return { checkoutId: p.id }
+      const c = this.checkout(p.checkoutId), from = this.store.worktrees().find((w) => w.id === c.id), repo = from?.repo ?? c.path, key = p.id.replace(/[^A-Za-z0-9]/g, '').slice(-12)
+      const path = join(realpathSync(DATA_DIR), 'worktrees', key, git.projectName(repo)), branch = await worktrees.add(repo, c.path, path, p.name, key.slice(-5).toLowerCase(), p.from)
+      try { this.store.db.prepare('insert into worktrees(id,project,projectId,label,path,repo,branch,digest,setup) values (?,?,?,?,?,?,?,?,?)').run(p.id, from?.project ?? c.id, c.projectId, c.label, path, repo, branch, '', p.setup.command.trim() || p.setup.copy.length ? JSON.stringify({ ...p.setup, from: c.path }) : null) } catch (e) { await git.removeWorktree(repo, path, branch); throw e }
+      this.onInventory(await this.inventory())
+      return { checkoutId: p.id }
+    })
+    this.adding = next.catch(() => {}); return next
+  }
+  /** Shown as the first step of the turn. A failure is reported and the agent still starts: it may be able to help. */
+  private async makeReady(a: Active, checkout: string) {
+    const w = this.store.worktrees().find((x) => x.id === checkout); if (!w?.setup) return
+    const s = JSON.parse(w.setup) as WorktreeSetup & { from: string }, item = 'setup-' + a.runId, command = s.command.trim()
+    this.emit(a, { type: 'tool_started', item, name: 'Setup', summary: clean(command || `Copy ${s.copy.join(', ')}`).slice(0, 4000) })
+    let notes: string[] = [], r = { code: 0, out: '' }
+    if (s.copy.length) try { notes = worktrees.copyFiles(s.from, w.path, s.copy) } catch { notes = [`${s.from} could not be read, so nothing was copied.`] }
+    if (command && !a.cancelled) r = await worktrees.setup(w.path, command, a.runId)
+    this.emit(a, { type: 'tool_finished', item, status: r.code || a.cancelled ? 'failed' : 'completed', exitCode: command ? r.code : undefined, output: bound(clean([...notes, r.out.trim()].filter(Boolean).join('\n')), LIMITS.output - 200) })
+    if (a.cancelled) return // the next turn does it again
+    this.store.db.prepare('update worktrees set setup=null where id=?').run(w.id)
+    if (r.code) this.emit(a, { type: 'notice', level: 'warn', code: 'setup', message: `The setup command of this project failed with exit code ${r.code}. The agent starts anyway.`, recovery: 'Change the command in the project settings. It runs once in each new worktree.' })
+  }
+
   private async permissionChanged(a: Active) {
     if (a.permission === 'all') for (const id of [...a.auto]) a.asks.get(id)?.('allow')
     await a.running?.permissionChanged?.()
   }
 
-  private async execute(a: Active, p: RpcParams<'run.start'>, profile: LocalProfile, home: boolean) {
+  private async execute(a: Active, p: RpcParams<'run.start'>, profile: LocalProfile, c: { id: string; worktree: boolean }) {
+    const home = c.id === HOME
     const t0 = Date.now(), refs = new ImageRefs(); let shown = 0
     const show = (item: string, i: { name: string; data: string } | null, src?: string) => { if (i && this.images && shown < LIMITS.shown) { shown++; this.emit(a, { type: 'image', item, src, ...i }) } }
     const text = new TextBatch((item, delta) => {
@@ -194,6 +225,8 @@ export class Runner {
     let out: Awaited<Running['done']>
     try {
       mkdirSync(scratch, { recursive: true, mode: 0o700 })
+      if (c.worktree) await this.makeReady(a, c.id)
+      if (a.cancelled) throw new Error('')
       a.running = adapterFor(profile).start({
         runId: a.runId, prompt: p.prompt, mode: p.mode, effort: p.effort, images: p.images, scratch, cwd: a.path, home, model: p.model, nativeId: p.nativeId, profile, env: profileEnv(profile, a.runId), permission: () => a.permission,
         emit: (b) => { text.flush(true); this.emit(a, b) }, text: (i, d) => text.push(i, d),

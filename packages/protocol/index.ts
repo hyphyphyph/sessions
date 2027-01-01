@@ -121,7 +121,7 @@ export const Inventory = z.object({ hostname: z.string().max(255), osUser: z.str
   /** The home directory. Absent on daemons that cannot run sessions without a project. */
   home: z.string().max(4096).optional(),
   /** SHA-256 of the running client, and whether it can update itself. Absent on daemons that predate updates. */
-  build: Build.optional(), selfUpdate: z.boolean().optional(), /** Can list and delete branches. */ branches: z.boolean().optional(), update: UpdateState.optional() })
+  build: Build.optional(), selfUpdate: z.boolean().optional(), /** Can list and delete branches. */ branches: z.boolean().optional(), /** Can make worktrees. */ worktrees: z.boolean().optional(), update: UpdateState.optional() })
 export type Inventory = z.infer<typeof Inventory>
 
 // ---- git transfer ----
@@ -141,8 +141,9 @@ export type Bundle = z.infer<typeof Bundle>
 // ---- hub -> daemon RPC ----
 // ---- branches ----
 const Sha = z.string().regex(/^[0-9a-f]{40,64}$/)
+export const BranchName = z.string().max(250).regex(/^[^-\x00-\x20\x7f~^:?*[\\][^\x00-\x20\x7f~^:?*[\\]*$/)
 /** The commits are those the user saw. Null leaves that copy alone. */
-export const BranchDelete = z.object({ name: z.string().max(250).regex(/^[^-\x00-\x20\x7f~^:?*[\\][^\x00-\x20\x7f~^:?*[\\]*$/), local: Sha.nullable(), remote: Sha.nullable(), force: z.boolean() })
+export const BranchDelete = z.object({ name: BranchName, local: Sha.nullable(), remote: Sha.nullable(), force: z.boolean() })
 export type BranchCopy = { sha: string; /** "content": the changes are in the default branch, but as other commits. */ merged: 'yes' | 'content' | 'no' }
 export type BranchView = {
   name: string; /** The default branch. */ base: boolean; local: BranchCopy | null; remote: BranchCopy | null; at: number; author: string; subject: string
@@ -152,6 +153,12 @@ export type BranchList = { base: string | null; remote: string | null; /** Why t
 /** Whether deleting these copies leaves commits that are neither merged nor in the copy that stays. */
 export const losesWork = (b: Pick<BranchView, 'local' | 'remote' | 'unpushed' | 'unpulled'>, local: boolean, remote: boolean) =>
   (local && b.local?.merged === 'no' && !(b.remote && !remote && !b.unpushed)) || (remote && b.remote?.merged === 'no' && !(b.local && !local && !b.unpulled))
+
+/** How a new worktree is made ready: ignored files to bring along, and a command to run. */
+export const WorktreeSetup = z.object({ copy: z.array(z.string().min(1).max(400)).max(50), command: z.string().max(4000) })
+export type WorktreeSetup = z.infer<typeof WorktreeSetup>
+/** What a new worktree of a folder could start from. `why` says why there can be none, `changed` counts uncommitted files, which stay behind. */
+export type WorktreeLook = { why: string | null; branch: string | null; branches: string[]; changed: number | null }
 
 export const Rpc = {
   'run.start': z.object({
@@ -173,6 +180,9 @@ export const Rpc = {
   /** `fetch` asks the remote first. */
   'branches.list': z.object({ checkoutId: Id, fetch: z.boolean() }),
   'branches.delete': BranchDelete.extend({ checkoutId: Id }),
+  'worktree.look': z.object({ checkoutId: Id }),
+  /** The same id gives the same worktree again. It is made ready by the first turn in it. `handoff.discard` takes back one that was never used. */
+  'worktree.create': z.object({ id: Id, checkoutId: Id, name: z.string().max(200), from: BranchName.nullable(), setup: WorktreeSetup }),
   /** Looks again in the background. The result arrives as an inventory. */
   'projects.scan': z.object({}),
   'folders.list': z.object({ path: FolderPath }),
@@ -198,6 +208,8 @@ export type RpcResult = {
   'handoff.discard': { ok: true }
   'branches.list': BranchList
   'branches.delete': { error: string | null }
+  'worktree.look': WorktreeLook
+  'worktree.create': { checkoutId: string }
   'projects.scan': { ok: true }
   'folders.list': { folders: Folder[] }
   'folders.create': { ok: true }
@@ -243,11 +255,11 @@ export type RunStatus = 'dispatching' | 'running' | 'unknown' | 'rejected' | 'qu
 /** What new sessions in a project start with. A session may use something else and still belong to it. */
 export type ProjectView = {
   id: string; name: string; /** Shared by all clones of the repository. */ key: string; createdAt: number; machineId: string; checkoutId: string; path: string
-  /** Null leaves the choice to the session. */ profileId: string | null; model: string | null; permission: Permission | null; /** Has no sessions, so it can be removed. */ empty: boolean
+  /** Null leaves the choice to the session. */ profileId: string | null; model: string | null; permission: Permission | null; /** New sessions get a worktree of their own. */ worktree: boolean; /** Run in a new worktree. */ setup: string; /** Ignored files a new worktree gets, one on each line. */ copy: string; /** Has no sessions, so it can be removed. */ empty: boolean
 }
 export type ThreadSummary = {
   id: string; title: string; /** Null without a project. */ project: string | null; projectId: string | null; pinned: boolean; archived: boolean; updatedAt: number
-  target: Target; label: TargetLabel; path: string; branch: string | null; permission: Permission | null
+  target: Target; label: TargetLabel; path: string; branch: string | null; /** Works in a worktree. */ worktree: boolean; permission: Permission | null
   run: { id: string; status: RunStatus; startedAt: number } | null; waiting: boolean; lastStatus: RunStatus | null; contextPending: boolean; seq: number; /** Started by a schedule. */ scheduled: boolean
   queued: { text: string; attachments: Attachment[]; paused: string | null } | null
 }

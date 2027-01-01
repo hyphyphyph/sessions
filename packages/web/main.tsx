@@ -7,7 +7,7 @@ import { batch, createComputed, createEffect, createMemo, createSignal, createUn
 import { render } from 'solid-js/web'
 import './style.css'
 import { HOME } from '../protocol/index.ts'
-import type { Checkout, Folder, MachineView, Permission, ProjectView, Target, ThreadSummary } from '../protocol/index.ts'
+import type { Checkout, Folder, MachineView, Permission, ProjectView, Target, ThreadSummary, WorktreeLook } from '../protocol/index.ts'
 import { ago, api, auth, connectHub, hub, linked, local, log, preload, refresh, removed, signedOut, type State } from './api.ts'
 import { Composer, Destination, Queued, type ComposerHandle, type Option, type Payload } from './composer.tsx'
 import { canNotify, commandOf, KEY, notifying, offer, offered, onShiftTwice, Palette, setNotify, Shortcuts, visited, watchNotices, type Action } from './palette.tsx'
@@ -16,7 +16,7 @@ import { Schedules } from './schedules.tsx'
 import { accounts, Gauges, loginColor, Swatch, tightest, UsageSheet } from './usage.tsx'
 import { DiffSheet, Enroll, Machines, MoveSheet, ProjectSheet, tilde } from './sheets.tsx'
 import { RunStatus, seek, seenKey, Transcript } from './thread.tsx'
-import { cap, Check, Err, Icon, Select, Sheet, sheetOpen, tell, Told, UpdateNote, type Choice } from './ui.tsx'
+import { cap, Check, Err, Icon, Radios, Select, Sheet, sheetOpen, tell, Told, UpdateNote, type Choice } from './ui.tsx'
 
 const themes = ['system', 'light', 'dark'] as const
 const applyTheme = (t: string) => { if (t && t !== 'system') document.documentElement.dataset.theme = t; else delete document.documentElement.dataset.theme }
@@ -175,14 +175,14 @@ function Item(p: { t: ThreadSummary; s: State; many: boolean }) {
   const t = p.t, off = () => !p.s.machines.find((m) => m.id === t.target.machineId)?.online, bad = () => ['failed', 'interrupted', 'rejected', 'quarantined'].includes(t.lastStatus ?? '') && !t.run, params = useParams(), here = () => t.id === params.id
   const st = () => t.waiting ? 'Needs you' : t.run ? (off() ? 'Offline' : 'Running') : bad() ? 'Failed' : off() ? 'Offline' : p.many ? t.label.machine : ago(t.updatedAt).replace(' ago', '').replace('just now', 'now')
   const unread = createMemo(() => !here() && t.seq > (Number(local.get(seenKey(t.id))) || Infinity)), dot = () => t.waiting ? 'wait' : t.run ? (off() ? 'bad' : 'on pulse') : unread() ? 'on' : ''
-  return <A class={'btn item' + (unread() ? ' unread' : '')} href={'/s/' + t.id} onClick={() => setDrawer(false)} title={`${t.title}\n${cap(t.label.adapter)} · ${t.label.profile}\n${t.label.machine} · ${ago(t.updatedAt)}${t.waiting ? `\n${KEY.waiting} goes to the next one that needs you` : ''}`}><Swatch color={loginColor(t.target.machineId, t.target.profileId)} /><Show when={dot()}><span class={'dot ' + dot()} /></Show><Show when={t.scheduled}><Icon n="clock" /></Show><span class="clip">{t.title}<Show when={unread()}><span class="sr"> (new activity)</span></Show></span><span class={'meta clip' + (t.waiting ? ' warn-t' : bad() ? ' del-t' : '')}>{st()}</span></A>
+  return <A class={'btn item' + (unread() ? ' unread' : '')} href={'/s/' + t.id} onClick={() => setDrawer(false)} title={`${t.title}\n${t.worktree ? `Worktree on ${t.branch ?? 'no branch'}\n` : ''}${cap(t.label.adapter)} · ${t.label.profile}\n${t.label.machine} · ${ago(t.updatedAt)}${t.waiting ? `\n${KEY.waiting} goes to the next one that needs you` : ''}`}><Swatch color={loginColor(t.target.machineId, t.target.profileId)} /><Show when={dot()}><span class={'dot ' + dot()} /></Show><Show when={t.scheduled}><Icon n="clock" /></Show><Show when={t.worktree}><Icon n="branch" /></Show><span class="clip">{t.title}<Show when={unread()}><span class="sr"> (new activity)</span></Show></span><span class={'meta clip' + (t.waiting ? ' warn-t' : bad() ? ' del-t' : '')}>{st()}</span></A>
 }
 
 function Thread(p: { s: State; t: ThreadSummary; nav: JSX.Element }) {
   const t = p.t, m = createMemo(() => p.s.machines.find((x) => x.id === t.target.machineId)), online = () => !!m()?.online, move = () => setSheet('move'), diff = () => setSheet('diff')
   let comp: ComposerHandle | undefined
   const last = () => log(t.id).events.at(-1)?.at, reuse = (x: string) => comp?.insert(x, true)
-  return <><header class="top row">{p.nav}<div class="grow"><h1 class="clip" style={{ 'font-size': '14px' }}>{t.title}</h1><small class="clip" style={{ display: 'block' }}>{t.project ?? 'No project'}{t.branch ? ` · ${t.branch}` : ''} · {t.label.machine}</small></div>
+  return <><header class="top row">{p.nav}<div class="grow"><h1 class="clip" style={{ 'font-size': '14px' }}>{t.title}</h1><small class="clip" style={{ display: 'block' }}>{t.project ?? 'No project'}{t.branch ? ` · ${t.branch}` : ''}{t.worktree ? ' (worktree)' : ''} · {t.label.machine}</small></div>
       <Show when={t.label.simulated}><span class="tag warn-t">Simulated</span></Show>
       <Show when={t.projectId}><button class="quiet" aria-label="Show changes" onClick={diff}><span class="phone-only"><Icon n="diff" /></span><span class="desk">Changes</span></button></Show>
       <button class="quiet desk" onClick={move}>Continue on</button>
@@ -212,12 +212,13 @@ const likely = (id?: string | null) => (usable().find((m) => m.id === id && m.on
 /** Folders on a machine that hold a project, the last used first. The machine is asked to look again. */
 function useFolders(m: () => MachineView) {
   const recent = createMemo(() => { const l = new Map<string, number>(); for (const t of threads()) if (t.target.machineId === m().id) l.set(t.target.checkoutId, Math.max(l.get(t.target.checkoutId) ?? 0, t.updatedAt)); return l })
-  const used = (c: Checkout) => Math.max(recent().get(c.id) ?? 0, c.activeAt ?? 0), cs = createMemo(() => [...m().inventory?.checkouts ?? []].sort((a, b) => used(b) - used(a) || a.project.localeCompare(b.project)))
+  const used = (c: Checkout) => Math.max(recent().get(c.id) ?? 0, c.activeAt ?? 0), cs = createMemo(() => [...m().inventory?.checkouts ?? []].sort((a, b) => Number(a.worktree) - Number(b.worktree) || used(b) - used(a) || a.project.localeCompare(b.project))) // a worktree belongs to a session, so none is chosen by itself
   createEffect(on(createMemo(() => m().online && m().inventory?.folder ? m().id : ''), (id) => { if (id) api('POST', `/api/machines/${id}/projects/scan`, {}).catch(() => {}) }))
   return { used, cs }
 }
 const Title = (p: { children: JSX.Element }) => <header class="top row"><Nav /><h1 style={{ 'font-size': '14px' }}>{p.children}</h1></header>
 
+const WORKS_IN = [{ value: 'folder', name: 'Project folder' }, { value: 'tree', name: 'New worktree' }] as const
 /** A session that has not started: where it works above, write below as in any session. In a project its defaults are filled in, and changes count for this session only. */
 function NewSession(p: { project?: ProjectView; /** Starts without a project. Another can still be chosen. */ free?: boolean }) {
   const go = useGo(), home = p.project, last = before(), own = home && usable().find((m) => m.id === home.machineId)
@@ -232,17 +233,28 @@ function NewSession(p: { project?: ProjectView; /** Starts without a project. An
   const ready = () => linked() && m().online && !!c() && x()?.status === 'ready'
   // Never remembered, and dropped when another machine or login is chosen.
   const at = () => m().id + ':' + x()?.id, [chosen, setChosen] = createSignal<{ at: string; permission: Permission } | null>(null), permission = () => chosen()?.at === at() ? chosen()!.permission : usual()?.permission ?? null
-  const problem = () => !m().online ? `${m().name} is offline.` : !ps().length ? `No login is configured on ${m().name}. There, run: sessions profile add <id> --adapter claude` : home && !c() ? `${home.name} has no folder on ${m().name}. Choose one above.` : free() && !c() ? `The daemon on ${m().name} has to update before it can work without a project.` : x()?.fix ?? ''
+  const problem = () => !m().online ? `${m().name} is offline.` : !ps().length ? `No login is configured on ${m().name}. There, run: sessions profile add <id> --adapter claude` : home && !c() ? `${home.name} has no folder on ${m().name}. Choose one above.` : free() && !c() ? `The daemon on ${m().name} has to update before it can work without a project.` : cannot() || (x()?.fix ?? '')
   const moved = () => !!home && !!c() && (m().id !== home.machineId || cid() !== home.checkoutId)
   // New defaults from the settings show at once.
   createEffect(on(createMemo(() => home && `${home.machineId} ${home.checkoutId} ${home.profileId}`), () => batch(() => { const to = usable().find((m) => m.id === home!.machineId); if (to) setMid(to.id); setPid(''); setCid(home!.checkoutId) }), { defer: true }))
+  // ---- a worktree of its own. What was chosen counts for the folder it was chosen for.
+  const spot = () => `${m().id} ${cid()}`, [apart, setApart] = createSignal<{ at: string; on: boolean; from?: string } | null>(null), [seen, setSeen] = createSignal<{ at: string; l?: WorktreeLook; err?: string } | null>(null)
+  const folder = () => cs().find((x) => x.id === cid()), able = () => !free() && !!c() && !!m().inventory?.worktrees, mine = () => apart()?.at === spot() ? apart()! : null
+  const tree = createMemo(() => able() && (mine()?.on ?? (!!(home ?? defaults())?.worktree && !folder()?.worktree))), look = () => seen()?.at === spot() ? seen()! : null
+  createEffect(on(createMemo(() => tree() && m().online ? spot() : ''), (at) => { if (at) api<WorktreeLook>('GET', `/api/machines/${m().id}/worktree?checkout=${encodeURIComponent(cid())}`).then((l) => setSeen({ at, l }), (e) => setSeen({ at, err: e.message })) }))
+  const from = () => mine()?.from ?? look()?.l?.branch ?? null, busy = () => threads().find((t) => t.run && t.target.machineId === m().id && t.target.checkoutId === cid()), cannot = () => tree() ? look()?.err ?? look()?.l?.why ?? '' : ''
+  const Place = () => <Show when={able()}><div class="apart">
+    <Radios class="segment" label="Works in" value={tree() ? 'tree' : 'folder'} items={WORKS_IN} onChange={(v) => setApart({ at: spot(), on: v === 'tree', from: mine()?.from })}>{(x) => x.name}</Radios>
+    <Show when={tree()} fallback={<Show when={busy()}>{(t) => <small class="warn-t" role="status">“{t().title}” is working in this folder. Wait for it, or use a new worktree.</small>}</Show>}>
+      <Show when={look()?.l?.branches.length}><Select label="Start from" value={from() ?? ''} onChange={(from) => setApart({ at: spot(), on: true, from })} items={[...(look()!.l!.branch ? [] : [{ value: '', label: 'The current commit' }]), ...look()!.l!.branches.map((b) => ({ value: b, label: b }))]} /></Show>
+      <small class="mut">A copy of the files on a branch of its own.{(home ?? defaults())?.setup ? ' The project’s setup command runs first.' : ''}<Show when={look()?.l?.changed}>{(n) => <span class="warn-t"> {n()} uncommitted {n() === 1 ? 'change' : 'changes'} in the folder {n() === 1 ? 'is' : 'are'} not in it.</span>}</Show></small></Show></div></Show>
   let comp: ComposerHandle | undefined
   // Not on phones, where it would raise the keyboard over the list, and not from under an open dialog.
   const write = () => { if (matchMedia('(pointer:fine)').matches && !sheetOpen()) comp?.focus() }
   onMount(write)
   const pick = (id: string) => { setCid(id); setBrowse(false); write() }
   const send = async (b: Payload) => {
-    const target: Target = { machineId: m().id, checkoutId: c()!.id, profileId: x()!.id, model: b.model }, r = await api('POST', '/api/threads', { ...b, target, permission: permission(), projectId: home?.id })
+    const target: Target = { machineId: m().id, checkoutId: c()!.id, profileId: x()!.id, model: b.model }, r = await api('POST', '/api/threads', { ...b, target, permission: permission(), projectId: home?.id, worktree: tree() ? { from: from() || null } : null })
     local.set('target:any', JSON.stringify(target)); void refresh().then(() => go('/s/' + r.id))
   }
   // Made once, because choosing here replaces the composer and the menu has to stay open.
@@ -251,10 +263,10 @@ function NewSession(p: { project?: ProjectView; /** Starts without a project. An
     { name: 'Login', value: x()?.id ?? '', items: ps().map((x) => ({ value: x.id, label: `${cap(x.adapter)} · ${x.label}`, color: loginColor(m().id, x.id), used: x.status === 'ready' ? tightest(x.limits)?.percent : undefined, note: x.status === 'ready' ? x.simulated ? 'simulated' : undefined : x.status.replace('_', ' ') })), onChange: setPid }]} />
   const list = () => <Projects list={cs()} value={cid()} used={used} machine={m()} onPick={pick} home={root()} />
   return <><Title>New session</Title>
-    <div class="scroll"><div class="content start"><Show when={home} fallback={<><h2>What are we working on?</h2><p class="mut">Choose a project on {m().name}, start a new one, or go without.</p>{list()}</>}>
+    <div class="scroll"><div class="content start"><Show when={home} fallback={<><h2>What are we working on?</h2><p class="mut">Choose a project on {m().name}, start a new one, or go without.</p>{list()}<Place /></>}>
       <div class="row"><h2 class="clip">{home!.name}</h2><button class="quiet push" aria-label="Project settings" onClick={() => setEdited(home!.id)}><Icon n="cog" />Project settings</button></div><p class="mut">Starts with the project’s defaults. What you change here is for this session only.</p>
       <Show when={browse()} fallback={<div class="projects"><div class="place"><span class="tile"><Icon n="folder" /></span><div class="grow"><b class="clip">{c() ? tilde(c()!.path) : 'No folder chosen'}</b><small class="clip">{[moved() ? 'Only for this session' : '', c()?.branch, m().name].filter(Boolean).join(' · ')}</small></div>
-        <Show when={moved()}><button class="quiet" onClick={() => batch(() => { setPid(''); if (own) setMid(own.id); setCid(home!.checkoutId) })}>Reset</button></Show><button class="line" onClick={() => setBrowse(true)}>Change folder</button></div></div>}>{list()}</Show></Show></div></div>
+        <Show when={moved()}><button class="quiet" onClick={() => batch(() => { setPid(''); if (own) setMid(own.id); setCid(home!.checkoutId) })}>Reset</button></Show><button class="line" onClick={() => setBrowse(true)}>Change folder</button></div></div>}>{list()}</Show><Place /></Show></div></div>
     <footer><UpdateNote m={m()} />
       <Show when={`${cid()} ${x()?.id} ${m().id}`} keyed>{(_) => <Composer id={home ? 'new:' + home.id : 'new'} once handle={(h) => { comp = h }} placeholder={free() ? `What should be done on ${m().name}?` : c() ? `What should be done in ${home?.name ?? c()!.project}?` : 'What should be done?'} profile={x()} initialModel={usual()?.model} files={c() && !free() ? { machineId: m().id, checkoutId: c()!.id } : null} ready={ready()} blocked={problem()} target={where}
         permission={permission()} onPermission={(permission) => setChosen({ at: at(), permission })} onSend={send} />}</Show></footer></>
@@ -271,7 +283,7 @@ function StartProject() {
 function Projects(p: { list: Checkout[]; value: string; used: (c: Checkout) => number; machine: MachineView; /** Starts with the form for a new one. */ creating?: boolean; /** The home directory, if a session may work there without a project. */ home?: string; onPick: (id: string) => void }) {
   const [q, setQ] = createSignal(''), [name, setName] = createSignal<string | null>(p.creating && p.machine.online && p.machine.inventory?.folder ? '' : null), [into, setInto] = createSignal(''), [busy, setBusy] = createSignal(false), [err, setErr] = createSignal('')
   const folder = () => p.machine.inventory?.folder, rel = (c: Checkout) => folder() && c.path.startsWith(folder() + '/') ? c.path.slice(folder()!.length + 1) : c.path
-  const found = createMemo(() => { const w = q().trim().toLowerCase(); return p.list.filter((c) => `${c.project} ${rel(c)} ${c.branch ?? ''}`.toLowerCase().includes(w)) }), item = (c: Checkout): Choice => ({ value: c.id, label: c.project })
+  const found = createMemo(() => { const w = q().trim().toLowerCase(); return p.list.filter((c) => (w || !c.worktree || c.id === p.value) && `${c.project} ${rel(c)} ${c.branch ?? ''}`.toLowerCase().includes(w)) }), item = (c: Checkout): Choice => ({ value: c.id, label: c.project })
   createEffect(on(createMemo(() => p.machine.id), () => { setQ(''); setName(null); setErr('') }, { defer: true }))
   const id = createUniqueId(), items = createMemo(() => listbox.collection({ items: found().map(item) }))
   const service = useMachine(listbox.machine as listbox.Machine<Choice>, () => ({ id, collection: items(), value: p.value ? [p.value] : [], onSelect: (e: { value: string }) => p.onPick(e.value) })), box = createMemo(() => listbox.connect(service, normalizeProps))
