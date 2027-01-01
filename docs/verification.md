@@ -36,7 +36,7 @@ Every pull request and push to `main` runs the tests, builds the Docker image an
 ## Known limits in 0.1
 
 - Two sessions cannot run in the same checkout at once. The second is refused; start it in a new worktree to work in parallel.
-- Worktrees stay until their branch is deleted on the Branches page, except those of merged sub-sessions, and schedules cannot use them.
+- Worktrees stay until they are deleted on the Worktrees page or their branch is on the Branches page, except those of merged sub-sessions, and schedules cannot use them.
 - Sub-sessions work on the machine of their parent. One that is moved to another machine is not merged.
 - Submodules, changed symbolic links, shallow clones and changes over 10 MB cannot move between machines.
 - Up to twenty follow-ups can wait per session. One that the agent has been given cannot be edited or taken back. Those it has not read are sent after a turn that completed; otherwise they wait for you.

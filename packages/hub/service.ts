@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { WebSocket } from 'ws'
 import { effortsOf, HOME, imageType, LIMITS, type Attachment, type Pending, type Checkout, type Mode, type Permission, type Profile } from '../protocol/index.ts'
-import type { DaemonEvent, EventBody, FromBrowser, HandoffPreview, Inspection, Inventory, MachineView, ProjectView, RunOutcome, ScheduleEdit, ScheduleRun, ScheduleTarget, ScheduleView, Target, TargetLabel, ThreadEvent, ThreadSummary, ToBrowser, ToHub } from '../protocol/index.ts'
+import type { DaemonEvent, EventBody, FromBrowser, HandoffPreview, Inspection, Inventory, MachineView, ProjectView, RunOutcome, ScheduleEdit, ScheduleRun, ScheduleTarget, ScheduleView, Target, TargetLabel, ThreadEvent, ThreadSummary, ToBrowser, ToHub, WorktreeDelete, WorktreeList } from '../protocol/index.ts'
 import type { Config } from './config.ts'
 import type { Db, Q } from './db.ts'
 import { Links, RemoteError, UncertainError } from './links.ts'
@@ -19,6 +19,7 @@ const VISIBLE = `t.owner=$1 and not exists (select 1 from thread_machines tm whe
 
 /** Everything the composer sends. Attachments are uploaded first and claimed when the message is committed. */
 export type Draft = { text: string; actionId: string; model?: string | null; mode: Mode; effort?: string | null; attachments: string[]; /** Written by the hub. */ from?: 'subs' | 'parent' | 'restart'; /** The sub-sessions whose results are in it. */ subs?: string[] }
+const FIXED = 'a project starts its sessions in it'
 /** How long a scheduled run waits for an offline machine or a busy folder. */
 const PATIENCE = 3_600_000
 /** A folder the machine reports, or its home directory. */
@@ -372,6 +373,30 @@ export class Service {
   async deleteBranch(user: User, id: string, b: { name: string; local: string | null; remote: string | null; force: boolean }) {
     const p = await this.repo(user, id), r = await this.remote(this.links.call(p.machineId, 'branches.delete', { checkoutId: p.checkoutId, ...b }, 120_000))
     await this.audit(user.id, 'branch.deleted', id, { ...b, error: r.error })
+    return r
+  }
+
+  // ---------- worktrees ----------
+  private async withTrees(user: User, id: string) {
+    const m = await this.db.one('select m.name, m.inventory from machines m join machine_access a on a.machine_id=m.id where a.user_id=$1 and m.id=$2 and m.revoked_at is null', [user.id, id])
+    if (!m) return fail(404, 'That machine is not available to you.')
+    if (!this.links.online(id)) return fail(409, `${m.name} is offline.`)
+    if (!(m.inventory as Inventory | null)?.trees) return fail(409, `Update the daemon on ${m.name} to see its worktrees.`)
+  }
+  /** The projects that start their sessions in one of these folders, whoever they belong to. */
+  private async startsIn(machineId: string, paths: string[]) { return new Set((await this.db.rows('select path from projects where machine_id=$1 and path=any($2)', [machineId, paths])).map((p) => p.path as string)) }
+  /** All worktrees on a machine, with the sessions that work in them. */
+  async worktrees(user: User, id: string, fetch: boolean): Promise<WorktreeList> {
+    await this.withTrees(user, id); const r = await this.remote(this.links.call(id, 'worktrees.list', { fetch }, 180_000))
+    await this.withTrees(user, id) // access can be removed while the machine is answering
+    const paths = r.trees.map((t) => t.path), fixed = await this.startsIn(id, paths)
+    const rows = await this.db.rows(`select t.id, t.title, t.archived, s.path, (${VISIBLE}) as mine from threads t join segments s on s.id=t.segment_id where s.machine_id=$2 and s.path=any($3) order by t.updated_at desc`, [user.id, id, paths]), at = Map.groupBy(rows, (x) => x.path as string)
+    return { ...r, trees: r.trees.map((t) => { const l = at.get(t.path) ?? []; return { ...t, why: t.why ?? (fixed.has(t.path) ? FIXED : null), sessions: l.filter((x) => x.mine).map((x) => ({ id: x.id, title: x.title, archived: x.archived })), others: l.filter((x) => !x.mine && !x.archived).length } }) }
+  }
+  async deleteWorktree(user: User, id: string, b: WorktreeDelete) {
+    await this.withTrees(user, id); if ((await this.startsIn(id, [b.path])).size) return fail(409, `This worktree cannot be deleted: ${FIXED}.`)
+    const r = await this.remote(this.links.call(id, 'worktrees.delete', b, 120_000))
+    await this.audit(user.id, 'worktree.deleted', id, { ...b, error: r.error })
     return r
   }
 

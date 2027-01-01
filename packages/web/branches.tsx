@@ -6,15 +6,19 @@ import { ago, api, hub } from './api.ts'
 import { tilde } from './sheets.tsx'
 import { Check, Copy, Err, Icon, Sheet } from './ui.tsx'
 
-const n = (x: number, what: string) => `${x} ${what}${x === 1 ? '' : 's'}`
+export const n = (x: number, what: string) => `${x} ${what}${x === 1 ? '' : 's'}`
 const isMerged = (b: BranchView) => b.local?.merged !== 'no' && b.remote?.merged !== 'no'
 /** Often merged into the default branch and still needed, so never suggested for deletion. */
-const LASTING = /^(main|master|trunk|dev|develop|development|staging|stable|production|prod|gh-pages|release([/-].*)?)$/
+export const LASTING = /^(main|master|trunk|dev|develop|development|staging|stable|production|prod|gh-pages|release([/-].*)?)$/
 /** The copy on the machine can go: nothing has it checked out, or only a worktree that goes with it. */
 const free = (b: BranchView) => !!b.local && (!b.usedIn || !!b.tree && !b.tree.why)
-type Done = { name: string; sha: string }
+export type Done = { name: string; sha: string; /** Needed when they are not all in the folder the page is about. */ repo?: string; machine?: string }
 /** The commits to go back to: one, unless both copies are deleted and each has something the other lacks. */
 const tips = (b: BranchView, w: { local: boolean; remote: boolean }) => w.local && w.remote ? !b.unpulled ? [b.local!.sha] : b.unpushed ? [b.local!.sha, b.remote!.sha] : [b.remote!.sha] : [(w.local ? b.local : b.remote)!.sha]
+
+const quoted = (s: string) => `'${s.replaceAll("'", "'\\''")}'`
+/** What was deleted, and the commands that bring the branches back. */
+export const Undo = (p: { done: Done[]; where: string }) => <Show when={p.done.length}><div class="undo" role="status"><span>Deleted {new Set(p.done.map((d) => d.name)).size === 1 ? p.done[0]!.name : `${new Set(p.done.map((d) => d.name)).size} branches`}. To bring back, run this {p.where}:</span><For each={p.done}>{(d) => <div class="row"><code class="grow">git branch {d.name} {d.sha.slice(0, 12)}</code><Show when={d.machine}><small>{d.machine}</small></Show><Copy text={`git ${d.repo ? `-C ${quoted(d.repo)} ` : ''}branch ${quoted(d.name)} ${d.sha}`} /></div>}</For></div></Show>
 
 /** The branches of a project here and on its remote, what is merged, and deleting them. */
 export function Branches(p: { p: ProjectView; machine?: MachineView }) {
@@ -41,7 +45,7 @@ export function Branches(p: { p: ProjectView; machine?: MachineView }) {
   return <><div class="scroll"><div class="content start"><div class="row"><h2>Branches</h2><button class="quiet push" disabled={busy()} onClick={() => void load(true)}><Icon n="retry" />{busy() ? 'Checking…' : 'Check again'}</button></div>
     <p class="mut">{tilde(p.p.path)} on {machine()}{s.l?.base ? `, compared with ${s.l.base}` : ''}.{s.l && !s.l.remote ? ' It has no remote.' : asked() ? ` ${remote()} checked ${ago(asked())}.` : ''}</p>
     <Err m={err()} /><Err m={s.l?.error ? `${remote()} could not be reached, so its branches may be out of date: ${s.l.error}` : ''} />
-    <Show when={done().length}><div class="undo" role="status"><span>Deleted {new Set(done().map((d) => d.name)).size === 1 ? done()[0]!.name : `${new Set(done().map((d) => d.name)).size} branches`}. To bring back, run this in the folder:</span><For each={done()}>{(d) => <div class="row"><code class="grow">git branch {d.name} {d.sha.slice(0, 12)}</code><Copy text={`git branch '${d.name.replaceAll("'", "'\\''")}' ${d.sha}`} /></div>}</For></div></Show>
+    <Undo done={done()} where="in the folder" />
     <div class="branches"><Show when={(s.l?.branches.length ?? 0) > 8}><label class="search"><Icon n="search" /><input type="text" aria-label="Search branches" placeholder="Search branches" value={q()} onInput={(e) => setQ(e.target.value)} /></label></Show>
       <Show when={s.l} fallback={<Show when={busy()}><p class="mut">Loading…</p></Show>}><Show when={rows().length} fallback={<p class="mut">{q() ? 'No branch matches.' : 'No branches yet. The first commit creates one.'}</p>}>
         <Group name="Default" list={rows().filter((b) => b.base)} /><Group name="Not merged" list={open()} /><Group name="Merged" list={merged()} all={ready()} /></Show>

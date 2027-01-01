@@ -125,7 +125,7 @@ export const Inventory = z.object({ hostname: z.string().max(255), osUser: z.str
   /** The home directory. Absent on daemons that cannot run sessions without a project. */
   home: z.string().max(4096).optional(),
   /** SHA-256 of the running client, and whether it can update itself. Absent on daemons that predate updates. */
-  build: Build.optional(), selfUpdate: z.boolean().optional(), /** Can list and delete branches. */ branches: z.boolean().optional(), /** Can make worktrees. */ worktrees: z.boolean().optional(), /** Can open a terminal. `sudo`: whether the daemon may gain privileges at all. */ terminal: z.object({ sudo: z.boolean() }).optional(), /** Can give agents the tools for sub-sessions. */ subs: z.boolean().optional(), update: UpdateState.optional() })
+  build: Build.optional(), selfUpdate: z.boolean().optional(), /** Can list and delete branches. */ branches: z.boolean().optional(), /** Can make worktrees. */ worktrees: z.boolean().optional(), /** Can list and delete all worktrees on the machine. */ trees: z.boolean().optional(), /** Can open a terminal. `sudo`: whether the daemon may gain privileges at all. */ terminal: z.object({ sudo: z.boolean() }).optional(), /** Can give agents the tools for sub-sessions. */ subs: z.boolean().optional(), update: UpdateState.optional() })
 export type Inventory = z.infer<typeof Inventory>
 
 // ---- git transfer ----
@@ -158,6 +158,21 @@ export type BranchList = { base: string | null; remote: string | null; /** Why t
 /** Whether deleting these copies leaves commits that are neither merged nor in the copy that stays. */
 export const losesWork = (b: Pick<BranchView, 'local' | 'remote' | 'unpushed' | 'unpulled'>, local: boolean, remote: boolean) =>
   (local && b.local?.merged === 'no' && !(b.remote && !remote && !b.unpushed)) || (remote && b.remote?.merged === 'no' && !(b.local && !local && !b.unpulled))
+
+/** A worktree as the user saw it. `repo` and `path` are as listed, and `branch` is null when none is checked out. */
+export const WorktreeDelete = z.object({ repo: z.string().min(1).max(4096), path: z.string().min(1).max(4096), branch: BranchName.nullable(), head: Sha, changed: z.number().int().min(0), /** Delete the branch too. */ withBranch: z.boolean(), /** Needed when commits or uncommitted changes would be lost. */ force: z.boolean() })
+export type WorktreeDelete = z.infer<typeof WorktreeDelete>
+/** A worktree on a machine, in any repository there. The folder of the repository itself is not one. */
+export type TreeInfo = {
+  /** The Git directory all worktrees of the repository share. */ repo: string; path: string; project: string; /** The default branch of the repository. */ base: string | null
+  branch: string | null; /** That branch is the default one, which always stays. */ isBase: boolean; head: string; subject: string; /** When the last commit was made. */ at: number
+  merged: BranchCopy['merged']; /** Against the default branch. */ ahead: number; behind: number; /** Commits that are nowhere else once it is deleted, with its branch if it has one. */ loses: boolean
+  /** Uncommitted files. */ changed: number; /** Why it cannot be deleted. */ why: string | null; /** The folder was deleted by hand, and only Git still lists it. */ missing: boolean
+}
+export type TreeList = { trees: TreeInfo[]; /** Left out, because there are too many. */ more: number; /** What could not be read or asked. */ errors: string[] }
+/** With the sessions that work in it. `others` counts those of other people which are not archived. */
+export type WorktreeView = TreeInfo & { sessions: { id: string; title: string; archived: boolean }[]; others: number }
+export type WorktreeList = Omit<TreeList, 'trees'> & { trees: WorktreeView[] }
 
 /** How a new worktree is made ready: ignored files to bring along, and a command to run. */
 export const WorktreeSetup = z.object({ copy: z.array(z.string().min(1).max(400)).max(50), command: z.string().max(4000) })
@@ -202,6 +217,9 @@ export const Rpc = {
   'branches.list': z.object({ checkoutId: Id, fetch: z.boolean() }),
   'branches.delete': BranchDelete.extend({ checkoutId: Id }),
   'worktree.look': z.object({ checkoutId: Id }),
+  /** All worktrees on the machine. `fetch` asks the remotes first. */
+  'worktrees.list': z.object({ fetch: z.boolean() }),
+  'worktrees.delete': WorktreeDelete,
   /** The same id gives the same worktree again. It is made ready by the first turn in it. `handoff.discard` takes back one that was never used. */
   'worktree.create': z.object({ id: Id, checkoutId: Id, name: z.string().max(200), from: BranchName.nullable(), setup: WorktreeSetup }),
   /** Commits the work in `child` and merges it into the checkout `into`. Without `merge` it only commits. */
@@ -239,6 +257,8 @@ export type RpcResult = {
   'branches.list': BranchList
   'branches.delete': { error: string | null }
   'worktree.look': WorktreeLook
+  'worktrees.list': TreeList
+  'worktrees.delete': { error: string | null }
   'worktree.create': { checkoutId: string }
   'sub.merge': SubMerge
   'sub.tidy': { gone: boolean; /** Why it stays, or what is left of it. */ why: string | null }

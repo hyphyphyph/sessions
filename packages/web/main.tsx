@@ -13,6 +13,7 @@ import { SubSessions } from './subs.tsx'
 import { Composer, Destination, Queued, type ComposerHandle, type Option, type Payload } from './composer.tsx'
 import { canNotify, commandOf, KEY, notifying, offer, offered, onShiftTwice, Palette, setNotify, Shortcuts, visited, watchNotices, type Action } from './palette.tsx'
 import { Branches } from './branches.tsx'
+import { treeName, Worktrees } from './worktrees.tsx'
 import { Schedules } from './schedules.tsx'
 import { accounts, Gauges, loginColor, Swatch, tightest, UsageSheet } from './usage.tsx'
 import { DiffSheet, Enroll, Machines, MoveSheet, ProjectSheet, tilde } from './sheets.tsx'
@@ -86,7 +87,7 @@ function Main(p: { s: State; t?: ThreadSummary; children: JSX.Element }) {
     ...projects().map((x) => ({ id: 'br:' + x.id, label: `Branches of ${x.name}`, icon: 'branch' as const, quiet: true, run: () => go(`/p/${x.id}/branches`) })),
     ...usable().filter((m) => m.inventory?.terminal).map((m) => ({ id: 'term:' + m.id, label: `Terminal on ${m.name}`, icon: 'term' as const, quiet: usable().length > 1, run: () => go(`/m/${m.id}/terminal`) })),
     ...(p.t ? [{ id: 'move', label: 'Continue on another login or machine', icon: 'swap' as const, run: () => setSheet('move') }, ...(p.t.projectId ? [{ id: 'diff', label: 'Show changes', icon: 'diff' as const, run: () => setSheet('diff') }] : []), { id: 'opts', label: 'Session options', icon: 'more' as const, run: () => setSheet('thread') }] : []),
-    { id: 'schedules', label: 'Schedules', icon: 'clock', run: () => go('/schedules') }, { id: 'usage', label: 'Usage', icon: 'gauge', run: () => setSheet('usage') }, { id: 'machines', label: 'Machines', icon: 'host', run: () => setSheet('machines') }, { id: 'user', label: 'Settings', icon: 'tune', run: () => setSheet('user') }, { id: 'keys', label: 'Keyboard shortcuts', icon: 'cmd', key: KEY.keys, run: () => setSheet('keys') },
+    { id: 'worktrees', label: 'Worktrees', icon: 'branch', run: () => go('/worktrees') }, { id: 'schedules', label: 'Schedules', icon: 'clock', run: () => go('/schedules') }, { id: 'usage', label: 'Usage', icon: 'gauge', run: () => setSheet('usage') }, { id: 'machines', label: 'Machines', icon: 'host', run: () => setSheet('machines') }, { id: 'user', label: 'Settings', icon: 'tune', run: () => setSheet('user') }, { id: 'keys', label: 'Keyboard shortcuts', icon: 'cmd', key: KEY.keys, run: () => setSheet('keys') },
   ]
   return <div class={'app' + (drawer() ? ' drawer' : '') + (folded() ? ' folded' : '')}>
     <Sidebar s={p.s} many={usable().length > 1} />
@@ -182,6 +183,7 @@ function Sidebar(p: { s: State; many: boolean }) {
       <Show when={groups().has('Archived')}><div class="label"><span class="clip">Archived</span></div><List of="Archived" /></Show>
       <Show when={!groups().size && !order().length}><p class="mut none">No sessions yet.</p></Show>
       <Show when={p.s.threads.some((t) => t.archived)}><button class="item mut" onClick={() => setOld(!old())}>{old() ? 'Hide archived' : 'Show archived'}</button></Show></nav>
+    <A class="btn item" href="/worktrees" onClick={() => setDrawer(false)}><Icon n="branch" />Worktrees</A>
     <A class="btn item" href="/schedules" onClick={() => setDrawer(false)}><Icon n="clock" />Schedules<Show when={p.s.schedules.filter((x) => x.enabled).length}>{(n) => <span class="meta">{n()} active</span>}</Show></A>
     <Show when={accounts().length}><button class="item" onClick={() => open('usage')}><Icon n="gauge" />Usage</button><Gauges onOpen={() => open('usage')} /></Show>
     <button class="item" onClick={() => open('machines')}><Icon n="host" />Machines<span class="meta">{p.s.machines.filter((m) => m.online).length} online</span></button>
@@ -209,12 +211,18 @@ function Item(p: { t: ThreadSummary; s: State; many: boolean; up?: ThreadSummary
     <Show when={!t.run && !p.kids?.some((x) => x.run)}><button class="icon" aria-label={`${t.archived ? 'Unarchive' : 'Archive'} ${t.title}`} title={t.archived ? 'Unarchive' : 'Archive'} onClick={archive}><Icon n={t.archived ? 'unarchive' : 'archive'} /></button></Show></div>
 }
 
+/** The branch and the folder a session works in. An agent can switch branches, so what the machine says now counts. */
+function Where(p: { t: ThreadSummary; m?: MachineView }) {
+  const c = createMemo(() => p.m?.inventory?.checkouts.find((c) => c.id === p.t.target.checkoutId)), branch = () => c() ? c()!.branch : p.t.branch
+  return <span class="where-at"><span class="on-branch" title={branch() ? `Branch ${branch()}` : 'No branch is checked out'}><Icon n="branch" /><span class="sr">Branch </span><span class="clip">{branch() ?? 'No branch'}</span></span>
+    <Show when={p.t.worktree} fallback={<span class="on-branch" title={p.t.path}><Icon n="folder" /><span class="clip">Project folder</span></span>}><A class="on-branch" href={'/worktrees?session=' + p.t.id} title={`${p.t.path}\nShow all worktrees`} aria-label={`Worktree ${treeName(p.t.path)}. Show all worktrees`}><Icon n="folder" /><span class="clip">{treeName(p.t.path)}</span></A></Show></span>
+}
 function Thread(p: { s: State; t: ThreadSummary; nav: JSX.Element }) {
   const t = p.t, m = createMemo(() => p.s.machines.find((x) => x.id === t.target.machineId)), online = () => !!m()?.online, move = () => setSheet('move'), diff = () => setSheet('diff')
   const up = createMemo(() => t.parentId ? p.s.threads.find((x) => x.id === t.parentId) : undefined)
   let comp: ComposerHandle | undefined
   const last = () => log(t.id).events.at(-1)?.at, reuse = (x: string) => comp?.insert(x, true)
-  return <><header class="top row">{p.nav}<div class="grow"><h1 class="clip" style={{ 'font-size': '14px' }}>{t.title}</h1><small class="clip" style={{ display: 'block' }}><Show when={up()}>{(u) => <><A href={'/s/' + u().id} title="The session that started this one">{u().title}</A> › </>}</Show>{t.project ?? 'No project'}{t.branch ? ` · ${t.branch}` : ''}{t.worktree ? ' (worktree)' : ''} · {t.label.machine}</small></div>
+  return <><header class="top row">{p.nav}<div class="grow"><h1 class="clip" style={{ 'font-size': '14px' }}>{t.title}</h1><small class="clip" style={{ display: 'block' }}><Show when={up()}>{(u) => <><A href={'/s/' + u().id} title="The session that started this one">{u().title}</A> › </>}</Show>{t.project ?? 'No project'} · {t.label.machine}</small></div><Show when={t.projectId}><Where t={t} m={m()} /></Show>
       <Show when={t.label.simulated}><span class="tag warn-t">Simulated</span></Show>
       <Show when={t.projectId}><button class="quiet" aria-label="Show changes" onClick={diff}><span class="phone-only"><Icon n="diff" /></span><span class="desk">Changes</span></button></Show>
       <button class="quiet desk" onClick={move}>Continue on</button>
@@ -413,5 +421,5 @@ function UserMenu(p: { s: State; onClose: () => void; onKeys: () => void }) {
 }
 
 // Only links made with <A> are the router's: signing in and exports are pages of the hub itself.
-render(() => <Router root={App} explicitLinks><Route path="/" component={Home} /><Route path="/new" component={New} /><Route path="/new/home" component={NewFree} /><Route path="/new-project" component={NewProject} /><Route path="/p/:id" component={InProject} matchFilters={{ id: ID }} /><Route path="/p/:id/branches" component={ProjectBranches} matchFilters={{ id: ID }} /><Route path="/schedules" component={() => <Usable><Title>Schedules</Title><Schedules projects={projects()} schedules={hub.state!.schedules} machines={usable()} /></Usable>} /><Route path="/m/:id/terminal" component={OnMachine} matchFilters={{ id: ID }} /><Route path="/s/:id" component={Open} matchFilters={{ id: ID }} /><Route path="*" component={Home} /></Router>, document.getElementById('root')!)
+render(() => <Router root={App} explicitLinks><Route path="/" component={Home} /><Route path="/new" component={New} /><Route path="/new/home" component={NewFree} /><Route path="/new-project" component={NewProject} /><Route path="/p/:id" component={InProject} matchFilters={{ id: ID }} /><Route path="/p/:id/branches" component={ProjectBranches} matchFilters={{ id: ID }} /><Route path="/schedules" component={() => <Usable><Title>Schedules</Title><Schedules projects={projects()} schedules={hub.state!.schedules} machines={usable()} /></Usable>} /><Route path="/worktrees" component={() => <Usable><Title>Worktrees</Title><Worktrees machines={usable()} /></Usable>} /><Route path="/m/:id/terminal" component={OnMachine} matchFilters={{ id: ID }} /><Route path="/s/:id" component={Open} matchFilters={{ id: ID }} /><Route path="*" component={Home} /></Router>, document.getElementById('root')!)
 if ('serviceWorker' in navigator && import.meta.env.PROD) navigator.serviceWorker.register('/sw.js').catch(() => {})

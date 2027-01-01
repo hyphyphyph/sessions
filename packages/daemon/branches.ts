@@ -9,21 +9,21 @@ import { clean } from './redact.ts'
 const MAX = 300, NET = 30_000, CLEAR = 45_000, PATIENCE = 20_000
 type Ref = { sha: string; at: number; author: string; subject: string }
 /** `bases` are the commits a branch may be merged into: the default branch on the remote, then here. */
-type Repo = { remote: string | null; base: string | null; bases: string[]; local: Map<string, Ref>; there: Map<string, Ref>; used: Map<string, string>; trees: Tree[] }
-type Tree = { path: string; /** The repository itself, not a worktree of it. */ main: boolean; locked: boolean }
+export type Repo = { remote: string | null; base: string | null; bases: string[]; local: Map<string, Ref>; there: Map<string, Ref>; used: Map<string, string>; trees: Tree[] }
+export type Tree = { path: string; /** The repository itself, not a worktree of it. */ main: boolean; locked: boolean; head: string; branch: string | null }
 /** Whether a session is working in a folder. */
-type Busy = (path: string) => boolean
+export type Busy = (path: string) => boolean
 
 async function refs(cwd: string, prefix: string) {
   const out = await text(cwd, ['for-each-ref', '--sort=-committerdate', '--format=%(refname)%00%(objectname)%00%(committerdate:unix)%00%(authorname)%00%(symref)%00%(contents:subject)', prefix]), m = new Map<string, Ref>()
   for (const l of out.split('\n')) { const [name, sha, at, author, symref, subject] = l.split('\0'); if (name && !symref) m.set(name.slice(prefix.length), { sha: sha!, at: Number(at) * 1000, author: clean(author ?? '').slice(0, 100), subject: clean(subject ?? '').slice(0, 300) }) }
   return m
 }
-async function read(cwd: string): Promise<Repo> {
+export async function read(cwd: string): Promise<Repo> {
   const names = ((await maybe(cwd, ['remote'])) ?? '').split('\n').filter(Boolean), remote = names.includes('origin') ? 'origin' : names[0] ?? null
   const [local, there, trees, head] = await Promise.all([refs(cwd, 'refs/heads/'), remote ? refs(cwd, `refs/remotes/${remote}/`) : new Map<string, Ref>(), text(cwd, ['worktree', 'list', '--porcelain']), remote ? maybe(cwd, ['symbolic-ref', '-q', `refs/remotes/${remote}/HEAD`]) : null])
   const used = new Map<string, string>(), all: Tree[] = []
-  for (const t of trees.split('\n\n')) { const f = t.split('\n'), at = f.find((x) => x.startsWith('worktree '))?.slice(9), b = f.find((x) => x.startsWith('branch refs/heads/'))?.slice(18); if (at) all.push({ path: at, main: !all.length, locked: f.some((x) => /^locked( |$)/.test(x)) }); if (at && b) used.set(b, at) }
+  for (const t of trees.split('\n\n')) { const f = t.split('\n'), at = f.find((x) => x.startsWith('worktree '))?.slice(9), b = f.find((x) => x.startsWith('branch refs/heads/'))?.slice(18); if (at) all.push({ path: at, main: !all.length, locked: f.some((x) => /^locked( |$)/.test(x)), head: f.find((x) => x.startsWith('HEAD '))?.slice(5) ?? '', branch: b ?? null }); if (at && b) used.set(b, at) }
   const told = head?.slice(`refs/remotes/${remote}/`.length), has = (n?: string | null) => !!n && (there.has(n) || local.has(n))
   const base = has(told) ? told! : ['main', 'master', 'trunk'].find(has) ?? [...used.keys()].find(has) ?? null
   return { remote, base, bases: base ? [...new Set([there.get(base)?.sha, local.get(base)?.sha].filter((x) => x !== undefined))] : [], local, there, used, trees: all }
@@ -32,6 +32,10 @@ const real = (p: string) => { try { return realpathSync(p) } catch { return p } 
 /** The worktree that has a branch checked out. Null for the repository itself and for the folder of the project, which always stay. */
 async function worktree(cwd: string, r: Repo, name: string, busy: Busy): Promise<BranchView['tree']> {
   const path = r.used.get(name), t = r.trees.find((x) => x.path === path); if (!t || t.main || real(t.path) === real(cwd)) return null
+  return condition(r, t, busy)
+}
+/** What would be lost with a worktree, and why it cannot be deleted. */
+export async function condition(r: Repo, t: Tree, busy: Busy): Promise<{ changed: number; why: string | null }> {
   if (t.locked) return { changed: 0, why: 'its worktree is locked' }
   if (busy(t.path)) return { changed: 0, why: 'a session is working in it' }
   if (r.trees.some((x) => x.path.startsWith(t.path + sep))) return { changed: 0, why: 'another worktree is inside it' }
@@ -50,14 +54,14 @@ export async function removeTree(cwd: string, path: string): Promise<string | nu
   // A very large one goes on being deleted after the answer.
   let t: NodeJS.Timeout; return Promise.race([gone, new Promise<null>((ok) => { t = setTimeout(() => ok(null), CLEAR) })]).finally(() => clearTimeout(t))
 }
-const count = async (cwd: string, a: string, b: string) => { const [x, y] = (await text(cwd, ['rev-list', '--left-right', '--count', `${a}...${b}`])).split(/\s+/).map(Number); return { behind: x!, ahead: y! } }
+export const count = async (cwd: string, a: string, b: string) => { const [x, y] = (await text(cwd, ['rev-list', '--left-right', '--count', `${a}...${b}`])).split(/\s+/).map(Number); return { behind: x!, ahead: y! } }
 /** "content": squashed or rebased, so the commits differ, but merging the branch again would change nothing. */
 export async function merged(cwd: string, bases: string[], sha: string, late = () => false): Promise<BranchCopy['merged']> {
   for (const b of bases) if ((await run(cwd, ['merge-base', '--is-ancestor', sha, b])).code === 0) return 'yes'
   for (const b of bases) { if (late()) break; const r = await run(cwd, ['merge-tree', '--write-tree', b, sha]); if (r.code === 0 && r.out.toString().trim() === await maybe(cwd, ['rev-parse', b + '^{tree}'])) return 'content' } // older versions of Git fail here, and the branch counts as not merged
   return 'no'
 }
-async function view(cwd: string, r: Repo, name: string, late?: () => boolean, busy: Busy = () => false): Promise<BranchView> {
+export async function view(cwd: string, r: Repo, name: string, late?: () => boolean, busy: Busy = () => false): Promise<BranchView> {
   const l = r.local.get(name), t = r.there.get(name), top = l && t ? (l.at >= t.at ? l : t) : (l ?? t)!, isBase = name === r.base
   const copy = async (x?: Ref): Promise<BranchCopy | null> => x ? { sha: x.sha, merged: isBase ? 'yes' : await merged(cwd, r.bases, x.sha, late) } : null
   const [local, same] = [await copy(l), l && t && l.sha === t.sha], there = same ? local : await copy(t)
@@ -67,7 +71,7 @@ async function view(cwd: string, r: Repo, name: string, late?: () => boolean, bu
 
 const fetching = new Map<string, Promise<string | null>>()
 /** Also forgets branches that are gone from the remote. One at a time for each repository. */
-function refresh(cwd: string, remote: string) {
+export function refresh(cwd: string, remote: string) {
   const now = fetching.get(cwd); if (now) return now
   const p = git(cwd, ['fetch', '--prune', '--no-tags', '--no-recurse-submodules', '--quiet', '--', remote], undefined, NET).then(() => null, (e) => e.message as string).finally(() => fetching.delete(cwd))
   fetching.set(cwd, p); return p

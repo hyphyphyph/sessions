@@ -9,6 +9,7 @@ import { deleteBranch, listBranches } from './branches.ts'
 import * as git from './git.ts'
 import { merge, tidy } from './subs.ts'
 import { Terminals, terminalSupport } from './terminals.ts'
+import { deleteTree, listTrees } from './trees.ts'
 import * as worktrees from './worktrees.ts'
 import { activeAt, create, createFolder, discover, each, homeFolder, list, projectsFolder } from './projects.ts'
 import { adapterFor, usable } from './adapters/index.ts'
@@ -67,7 +68,7 @@ export class Runner {
     const checkouts = await each(this.checkouts().filter((c) => existsSync(c.path)).slice(0, MAX_CHECKOUTS), async (c): Promise<Checkout> => ({ id: c.id, projectId: c.projectId, project: c.label, path: c.path, branch: await git.branch(c.path), worktree: c.worktree, activeAt: activeAt(c.path) }))
     return {
       folder: projectsFolder(this.cfg.folder) ?? undefined, home: homeFolder(),
-      hostname: hostname(), osUser: userInfo().username, daemonVersion: VERSION, branches: true, worktrees: true, subs: true, terminal: homeFolder() ? terminalSupport() : undefined, ...this.self(), checkouts,
+      hostname: hostname(), osUser: userInfo().username, daemonVersion: VERSION, branches: true, worktrees: true, trees: true, subs: true, terminal: homeFolder() ? terminalSupport() : undefined, ...this.self(), checkouts,
       profiles: this.cfg.profiles.filter(usable).map((p) => ({ id: p.id, label: p.label, adapter: p.adapter, simulated: p.simulated, permission: p.permission === 'acceptEdits' ? 'edits' as const : 'ask' as const, ...(this.health.get(p.id) ?? { status: 'checking' as const, models: [], efforts: [] }) })),
     }
   }
@@ -135,14 +136,10 @@ export class Runner {
     'branches.delete': async (p) => {
       const cwd = this.checkout(p.checkoutId).path, tree = p.local ? p.worktree?.path : undefined
       if (!tree) return deleteBranch(cwd, p, this.busy)
-      if (this.removing.has(tree)) throw new Error('This worktree is being deleted.')
-      this.removing.add(tree) // no turn starts in it from here on
-      try { return await deleteBranch(cwd, p, this.busy) } finally {
-        this.removing.delete(tree)
-        if (!existsSync(tree)) { if (this.store.db.prepare('delete from worktrees where path=?').run(tree).changes) try { rmdirSync(dirname(tree)) } catch {} // the folder made for it, unless something is left in it
-          this.found = this.found.filter((x) => x.root !== tree); this.onInventory(await this.inventory()) }
-      }
+      return this.remove(tree, () => deleteBranch(cwd, p, this.busy))
     },
+    'worktrees.list': (p) => listTrees(this.places(), p.fetch, this.busy),
+    'worktrees.delete': (p) => this.remove(p.path, () => deleteTree(this.places(), p, this.busy)),
     'sub.merge': (p) => this.hold([p.child, p.into], (child, into) => merge(child, p.merge ? into : null, into, p.name)),
     'sub.tidy': (p) => this.hold([p.child, p.into], async (child, into) => {
       const why = await tidy(child, into), gone = !existsSync(child)
@@ -178,6 +175,18 @@ export class Runner {
     try { return await now } finally { for (const i of ids) this.held.delete(i) }
   }
   private removing = new Set<string>()
+  /** Deletes a worktree with `f`, and forgets it once it is gone. */
+  private async remove<T>(tree: string, f: () => Promise<T>): Promise<T> {
+    if (this.removing.has(tree)) throw new Error('This worktree is being deleted.')
+    this.removing.add(tree) // no turn starts in it from here on
+    try { return await f() } finally {
+      this.removing.delete(tree)
+      if (!existsSync(tree)) { if (this.store.db.prepare('delete from worktrees where path=?').run(tree).changes) try { rmdirSync(dirname(tree)) } catch {} // the folder made for it, unless something is left in it
+        this.found = this.found.filter((x) => x.root !== tree); this.onInventory(await this.inventory()) }
+    }
+  }
+  /** Every folder that may belong to a repository with worktrees. */
+  private places() { return [...this.checkouts().filter((c) => !c.worktree), ...this.store.worktrees().map((w) => ({ path: w.repo, label: w.label }))] }
   private busy = (path: string) => this.store.paths().some((p) => p === path || p.startsWith(path + '/'))
   private adding: Promise<unknown> = Promise.resolve()
   /** One at a time, so that asking twice for the same one makes it once. */

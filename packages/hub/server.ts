@@ -9,7 +9,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { extname, join, normalize } from 'node:path'
 import { createHash, randomInt } from 'node:crypto'
 import { z } from 'zod'
-import { BranchDelete, BranchName, ScheduleEdit, Effort, FolderPath, FromBrowser, Id, imageType, Mode, LIMITS, Model, Permission, ProjectName, Target } from '../protocol/index.ts'
+import { BranchDelete, BranchName, ScheduleEdit, Effort, FolderPath, FromBrowser, Id, imageType, Mode, LIMITS, Model, Permission, ProjectName, Target, WorktreeDelete } from '../protocol/index.ts'
 import type { Config } from './config.ts'
 import { Db } from './db.ts'
 import { Auth, type Env } from './auth.ts'
@@ -104,6 +104,8 @@ export async function startHub(cfg: Config) {
   api.delete('/schedules/:id', async (c) => { await svc.removeSchedule(c.get('user'), uuid(c)); return c.json({ ok: true }) })
   // Asking the remote changes the clone, so listing is not a GET.
   api.get('/machines/:id/worktree', async (c) => c.json(await svc.lookWorktree(c.get('user'), uuid(c), Id.catch('-').parse(c.req.query('checkout')))))
+  api.post('/machines/:id/worktrees', async (c) => c.json(await svc.worktrees(c.get('user'), uuid(c), (await body(c, z.object({ fetch: z.boolean() }))).fetch)))
+  api.post('/machines/:id/worktrees/delete', async (c) => c.json(await svc.deleteWorktree(c.get('user'), uuid(c), await body(c, WorktreeDelete))))
   api.post('/projects/:id/branches', async (c) => c.json(await svc.branches(c.get('user'), uuid(c), (await body(c, z.object({ fetch: z.boolean() }))).fetch)))
   api.post('/projects/:id/branches/delete', async (c) => c.json(await svc.deleteBranch(c.get('user'), uuid(c), await body(c, BranchDelete))))
   api.patch('/threads/:id', async (c) => {
