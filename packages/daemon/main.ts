@@ -103,7 +103,7 @@ async function doctor() {
     const h = await adapterFor(p).check(p)
     if (!o.live || h.status !== 'ready') return { p, h, live: '' }
     const runId = 'doctor-' + randomUUID(); let said = ''
-    const run = adapterFor(p).start({ runId, prompt: 'Reply with only the word: ready', cwd: realpathSync(tmpdir()), model: p.adapter === 'claude' ? 'haiku' : null, profile: p, env: profileEnv(p, runId), emit() {}, image() {}, text: (_, d) => { said += d }, ask: async () => ({ decision: 'deny' }), permission: () => 'ask', mode: 'default', images: [], scratch: realpathSync(tmpdir()) })
+    const run = adapterFor(p).start({ runId, prompt: 'Reply with only the word: ready', cwd: realpathSync(tmpdir()), home: false, model: p.adapter === 'claude' ? 'haiku' : null, profile: p, env: profileEnv(p, runId), emit() {}, image() {}, text: (_, d) => { said += d }, ask: async () => ({ decision: 'deny' }), permission: () => 'ask', mode: 'default', images: [], scratch: realpathSync(tmpdir()) })
     const t = setTimeout(() => run.cancel(), 60_000), r = await run.done
     clearTimeout(t); await quiesce(runId)
     return { p, h, live: r.status === 'completed' ? `answered "${said.trim().slice(0, 40)}"` : `live check ${r.status}: ${r.error ?? ''}` }

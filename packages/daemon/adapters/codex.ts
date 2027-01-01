@@ -43,14 +43,14 @@ const files = (ch: any[], cwd: string): FileDiff[] => ch.slice(0, LIMITS.files).
   return { path: String(c.path).replace(cwd + '/', ''), diff: bound(clean(body), LIMITS.output), additions: (body.match(/^\+(?!\+\+ )/gm) ?? []).length, deletions: (body.match(/^-(?!-- )/gm) ?? []).length }
 })
 
-/** True when every path is an ordinary project file: inside the checkout, also after symlinks, and not repository or agent configuration. */
-export function inProject(cwd: string, paths: string[]) {
+/** True when every path is an ordinary project file: inside the checkout, also after symlinks, and not repository or agent configuration. In the home directory nothing hidden counts, because shells, SSH and others act on those files. */
+export function inProject(cwd: string, paths: string[], home = false) {
   return paths.length > 0 && paths.every((p) => {
     const full = resolve(cwd, p); let dir = full
     // lstat, so a dangling symlink counts as existing and is then refused by realpath.
     while (!lstatSync(dir, { throwIfNoEntry: false }) && dir !== dirname(dir)) dir = dirname(dir)
     let real; try { real = join(realpathSync(dir), relative(dir, full)) } catch { return false }
-    return [full, real].every((x) => { const r = relative(cwd, x), parts = r.split('/'); return r !== '' && parts[0] !== '..' && !parts.some((y) => ['.git', '.codex', '.agents', '.claude'].includes(y.toLowerCase())) })
+    return [full, real].every((x) => { const r = relative(cwd, x), parts = r.split('/'); return r !== '' && parts[0] !== '..' && !parts.some((y) => (home && y.startsWith('.')) || ['.git', '.codex', '.agents', '.claude'].includes(y.toLowerCase())) })
   })
 }
 
@@ -89,7 +89,7 @@ export const codex: Adapter = {
         }
         if (method === 'item/fileChange/requestApproval') {
           const list = changes.get(p.itemId) ?? [], text = files(list, c.cwd).map((f) => `${f.path}\n${f.diff}`).join('\n\n')
-          const d = await c.ask({ tool: 'File change', command: text || 'File details were not provided', reason: [p.reason && clean(p.reason), p.grantRoot && `Requests write access under ${p.grantRoot}`].filter(Boolean).join(' ') || undefined, item: p.itemId, auto: true, edit: !p.grantRoot && inProject(c.cwd, list.flatMap((x) => [x.path, x.kind?.move_path ?? []].flat())) })
+          const d = await c.ask({ tool: 'File change', command: text || 'File details were not provided', reason: [p.reason && clean(p.reason), p.grantRoot && `Requests write access under ${p.grantRoot}`].filter(Boolean).join(' ') || undefined, item: p.itemId, auto: true, edit: !p.grantRoot && inProject(c.cwd, list.flatMap((x) => [x.path, x.kind?.move_path ?? []].flat()), c.home) })
           return rpc.send({ id, result: { decision: d.decision === 'allow' ? 'accept' : 'decline' } })
         }
         c.emit({ type: 'notice', level: 'warn', code: 'unsupported', message: `Codex requested "${method}", which Sessions does not support. It was refused.` })
@@ -131,8 +131,9 @@ export const codex: Adapter = {
           return { status: 'failed', error: 'Sign-in required.' }
         }
         // Every request still comes to the daemon, which answers it. Only "all" also lifts the sandbox, which blocks the network.
+        // In the home directory everything is asked about, because the sandbox would let commands change all of it.
         const level = c.permission()
-        const opts = { cwd: c.cwd, model: c.model ?? null, approvalPolicy: c.mode === 'plan' ? 'never' : !level && c.profile.permission === 'on-request' ? 'on-request' : 'untrusted', approvalsReviewer: 'user', sandbox: c.mode === 'plan' ? 'read-only' : level === 'all' ? 'danger-full-access' : 'workspace-write' }
+        const opts = { cwd: c.cwd, model: c.model ?? null, approvalPolicy: c.mode === 'plan' ? 'never' : !level && !c.home && c.profile.permission === 'on-request' ? 'on-request' : 'untrusted', approvalsReviewer: 'user', sandbox: c.mode === 'plan' ? 'read-only' : level === 'all' ? 'danger-full-access' : 'workspace-write' }
         const t = thread ? await rpc.call('thread/resume', { threadId: thread, excludeTurns: true, ...opts }) : await rpc.call('thread/start', opts)
         thread = t.thread.id
         if (cancelled) return { status: 'cancelled', nativeId: thread }

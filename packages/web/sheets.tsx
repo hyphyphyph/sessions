@@ -1,4 +1,5 @@
 import { batch, createEffect, createMemo, createSignal, For, Index, Match, on, onCleanup, Show, Switch } from 'solid-js'
+import { HOME } from '../protocol/index.ts'
 import type { FileDiff, HandoffPreview, MachineView, ProjectView, ThreadSummary } from '../protocol/index.ts'
 import { actionId, ago, api, hub, type State } from './api.ts'
 import { LEVELS } from './composer.tsx'
@@ -17,7 +18,7 @@ function suggest(t: ThreadSummary, ms: MachineView[]) {
 }
 
 export function MoveSheet(p: { t: ThreadSummary; draft: string; onClose: () => void; onDone: (sent: boolean) => void }) {
-  const t = p.t, usable = () => hub.state?.machines.filter((m) => m.granted && !m.revoked) ?? [], [sel, setSel] = createSignal(suggest(t, usable())), [model, setModel] = createSignal('')
+  const t = p.t, free = t.target.checkoutId === HOME, usable = () => hub.state?.machines.filter((m) => m.granted && !m.revoked) ?? [], [sel, setSel] = createSignal(suggest(t, usable())), [model, setModel] = createSignal('')
   const [pv, setPv] = createSignal<HandoffPreview | null>(null), [ctx, setCtx] = createSignal(''), [files, setFiles] = createSignal<string[]>([]), [text, setText] = createSignal(p.draft || 'Continue from the current state. Verify what is still unverified, then finish the task.')
   const [err, setErr] = createSignal(''), [busy, setBusy] = createSignal(false), [nonce, setNonce] = createSignal(0), [stopping, setStopping] = createSignal(false), act = actionId()
   const m = () => usable().find((x) => x.id === sel().m), profiles = () => m()?.inventory?.profiles ?? [], login = () => profiles().find((x) => x.id === sel().p)
@@ -35,7 +36,7 @@ export function MoveSheet(p: { t: ThreadSummary; draft: string; onClose: () => v
   }
   const stop = () => { setStopping(true); api('POST', `/api/threads/${t.id}/stop`, {}).then((r) => { if (!r.stopped) { setErr('The machine is offline, so the turn cannot be confirmed as stopped.'); setStopping(false) } }, (e) => { setErr(e.message); setStopping(false) }) }
   return <Sheet title="Continue on" onClose={close}><Show when={!running()} fallback={
-    <div class="stack"><p>A turn is still running on {t.label.machine}. Files move only when it has stopped.</p>
+    <div class="stack"><p>A turn is still running on {t.label.machine}. {free ? 'The session moves' : 'Files move'} only when it has stopped.</p>
       <div class="actions"><button class="line" onClick={close}>Wait for turn</button><button class="primary" disabled={stopping()} onClick={stop}>{stopping() ? 'Waiting for it to stop…' : 'Stop and continue'}</button></div><Err m={err()} /></div>}>
     <div class="stack">
       <Select label="Machine" value={sel().m} disabled={busy()} items={usable().map((x) => ({ value: x.id, label: `${x.name}${x.id === t.target.machineId ? ' (current)' : ''}${x.online ? '' : ' · offline'}` }))} onChange={(v) => { const l = usable().find((x) => x.id === v)?.inventory?.profiles; batch(() => { setModel(''); setSel({ m: v, p: l?.find((x) => x.status === 'ready' && x.adapter === t.label.adapter)?.id ?? l?.[0]?.id ?? '' }) }) }} />
@@ -43,12 +44,12 @@ export function MoveSheet(p: { t: ThreadSummary; draft: string; onClose: () => v
       <Select label="Model" value={model()} disabled={busy()} items={modelChoices(login())} onChange={setModel} />
     </div>
     <Show when={same()}><p class="mut">This is the current destination. Choose another login or machine.</p></Show>
-    <Show when={!same() && !pv() && !err()}><p class="mut" role="status">Checking files and destination…</p></Show>
+    <Show when={!same() && !pv() && !err()}><p class="mut" role="status">{free ? 'Checking the destination…' : 'Checking files and destination…'}</p></Show>
     <Show when={pv()} keyed>{(pv) => { const insp = pv.inspection
       return <>
         <div class="box pad stack" style={{ margin: 0 }}>
-          <Show when={pv.blockers.length} fallback={<div class="row ok"><Icon n="check" /><b>{pv.sameHost ? 'Keeps the current checkout' : `Matching base ${insp?.head?.slice(0, 8)}, new worktree`}</b></div>}><For each={pv.blockers}>{(b) => <div class="row err" style={{ 'align-items': 'start' }}><Icon n="hand" /><span>{b}</span></div>}</For></Show>
-          <Show when={!pv.sameHost} fallback={<small class="path" title={pv.destination}><bdi>{pv.destination}</bdi></small>}><Show when={insp} keyed>{(insp) => <>
+          <Show when={pv.blockers.length} fallback={<div class="row ok"><Icon n="check" /><b>{free ? pv.sameHost ? 'Stays in the home directory' : 'Continues in the home directory there. Files stay where they are.' : pv.sameHost ? 'Keeps the current checkout' : `Matching base ${insp?.head?.slice(0, 8)}, new worktree`}</b></div>}><For each={pv.blockers}>{(b) => <div class="row err" style={{ 'align-items': 'start' }}><Icon n="hand" /><span>{b}</span></div>}</For></Show>
+          <Show when={!pv.sameHost && !free} fallback={<small class="path" title={pv.destination}><bdi>{pv.destination}</bdi></small>}><Show when={insp} keyed>{(insp) => <>
             <small>{insp.files.length} changed file{insp.files.length === 1 ? '' : 's'}, {size(insp.patchBytes)}. Staged and unstaged state is preserved. Ignored files and credentials stay behind.</small>
             <For each={insp.files}>{(f) => <div class="row mono"><span class="path" title={f.path}><bdi>{f.path}</bdi></span><span class="amt">{f.staged ? 'staged ' : ''}<span class="add-t">+{f.additions ?? 'bin'}</span> <span class="del-t">−{f.deletions ?? 'bin'}</span></span></div>}</For>
             <Show when={insp.untracked.length}><div><small>Untracked files. Select the ones to include:</small><For each={insp.untracked}>{(u) => <Check disabled={!!u.blocked || busy()} checked={files().includes(u.path)} onChange={(v) => setFiles(v ? [...files(), u.path] : files().filter((x) => x !== u.path))}><span class="path mono" title={u.path}><bdi>{u.path}</bdi></span><small class="amt">{u.blocked ? `stays: ${u.blocked}` : size(u.size)}</small></Check>}</For></div></Show></>}</Show></Show>

@@ -2,14 +2,14 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, realpathSync, rmSync } from 'node:fs'
 import { hostname, userInfo } from 'node:os'
 import { join } from 'node:path'
-import { LIMITS, Rpc, type Checkout, type DaemonBody, type Inventory, type Permission, type RpcName, type RpcParams, type RpcResult } from '../protocol/index.ts'
+import { HOME, LIMITS, Rpc, type Checkout, type DaemonBody, type Inventory, type Permission, type RpcName, type RpcParams, type RpcResult } from '../protocol/index.ts'
 import { DATA_DIR, loadConfig, saveConfig, SIMULATE, VERSION, type Config, type LocalProfile, type LocalProject } from './config.ts'
 import { Store } from './store.ts'
 import { profileEnv, quiesce } from './env.ts'
 import { bound, clean, TextBatch } from './redact.ts'
 import { deleteBranch, listBranches } from './branches.ts'
 import * as git from './git.ts'
-import { activeAt, create, createFolder, discover, each, list, projectsFolder } from './projects.ts'
+import { activeAt, create, createFolder, discover, each, homeFolder, list, projectsFolder } from './projects.ts'
 import { ImageRefs, readImage, sniff } from './images.ts'
 import { claude } from './adapters/claude.ts'
 import { codex } from './adapters/codex.ts'
@@ -71,6 +71,7 @@ export class Runner {
   }
   /** Only paths registered or found on this machine resolve, and a path that has since become a symlink elsewhere is refused. */
   private checkout(id: string) {
+    if (id === HOME) return { id, projectId: HOME, label: 'Home', path: homeFolder() ?? (() => { throw new Error('This machine has no home directory.') })(), worktree: false }
     const c = this.checkouts().find((x) => x.id === id)
     if (!c) throw new Error('That checkout is not registered on this machine.')
     let real; try { real = realpathSync(c.path) } catch { throw new Error(`${c.path} no longer exists.`) }
@@ -84,7 +85,7 @@ export class Runner {
   private async read(): Promise<Inventory> {
     const checkouts = await each(this.checkouts().filter((c) => existsSync(c.path)).slice(0, MAX_CHECKOUTS), async (c): Promise<Checkout> => ({ id: c.id, projectId: c.projectId, project: c.label, path: c.path, branch: await git.branch(c.path), worktree: c.worktree, activeAt: activeAt(c.path) }))
     return {
-      folder: projectsFolder(this.cfg.folder) ?? undefined,
+      folder: projectsFolder(this.cfg.folder) ?? undefined, home: homeFolder(),
       hostname: hostname(), osUser: userInfo().username, daemonVersion: VERSION, branches: true, ...this.self(), checkouts,
       profiles: this.cfg.profiles.filter(usable).map((p) => ({ id: p.id, label: p.label, adapter: p.adapter, simulated: p.simulated, permission: p.permission === 'acceptEdits' ? 'edits' as const : 'ask' as const, ...(this.health.get(p.id) ?? { status: 'checking' as const, models: [], efforts: [] }) })),
     }
@@ -116,12 +117,12 @@ export class Runner {
       const profile = this.cfg.profiles.find((x) => x.id === p.profileId && usable(x))
       if (!profile) throw new Error('That login is not configured on this machine.')
       const c = this.checkout(p.checkoutId)
-      if ([...this.active.values()].some((a) => a.path === c.path)) throw new Error('Another turn is still using this checkout.')
+      if (c.id !== HOME && [...this.active.values()].some((a) => a.path === c.path)) throw new Error('Another turn is still using this checkout.')
       if (!this.store.begin({ id: p.runId, thread: p.threadId, generation: p.generation, checkout: c.id })) throw new Error('This turn is stale and was not started.')
       if (c.worktree) this.store.db.prepare('update worktrees set used=1 where id=?').run(c.id)
       const a: Active = { runId: p.runId, thread: p.threadId, generation: p.generation, path: c.path, permission: p.permission ?? null, auto: new Set(), asks: new Map(), cancelled: false }
       this.active.set(p.runId, a)
-      void this.execute(a, p, profile)
+      void this.execute(a, p, profile, c.id === HOME)
       return { accepted: true }
     },
     'run.cancel': (p) => { const a = this.active.get(p.runId); if (a && a.generation === p.generation) this.cancel(a, 'cancelled'); return { ok: true } },
@@ -138,9 +139,10 @@ export class Runner {
       if (!f) throw new Error('This request is no longer waiting.')
       f(p.decision, { message: p.message, answers: p.answers }); return { ok: true }
     },
-    'files.search': async (p) => ({ files: await git.searchFiles(this.checkout(p.checkoutId).path, p.query) }),
-    'checkout.diff': (p) => git.checkoutDiff(this.checkout(p.checkoutId).path),
-    'handoff.inspect': (p) => { const c = this.checkout(p.checkoutId); return git.inspect(c.path, c.projectId) },
+    // The home directory is not treated as a repository, even if it is one: listing and comparing all of it would take very long.
+    'files.search': async (p) => ({ files: p.checkoutId === HOME ? [] : await git.searchFiles(this.checkout(p.checkoutId).path, p.query) }),
+    'checkout.diff': (p) => p.checkoutId === HOME ? { files: [], truncated: false, branch: null, head: null } : git.checkoutDiff(this.checkout(p.checkoutId).path),
+    'handoff.inspect': (p) => { if (p.checkoutId === HOME) return { projectId: HOME, head: null, branch: null, files: [], untracked: [], blockers: [], patchBytes: 0, digest: HOME }; const c = this.checkout(p.checkoutId); return git.inspect(c.path, c.projectId) },
     'handoff.check': async (p) => { const r = await this.project(p.projectId); return r ? { blockers: await git.checkBase(this.checkout(r.id).path, p.base), checkoutId: r.id } : { blockers: [`This project was not found on the destination. Clone it there${this.cfg.folder ? ` into ${this.cfg.folder}` : ', in the home directory'}.`], checkoutId: null } },
     'handoff.export': (p) => { const c = this.checkout(p.checkoutId); if ([...this.active.values()].some((a) => a.path === c.path)) throw new Error('The source checkout is still in use.'); return git.exportBundle(c.path, c.projectId, p.digest, p.untracked) },
     'handoff.prepare': async ({ handoffId, bundle }) => {
@@ -180,7 +182,7 @@ export class Runner {
     await a.running?.permissionChanged?.()
   }
 
-  private async execute(a: Active, p: RpcParams<'run.start'>, profile: LocalProfile) {
+  private async execute(a: Active, p: RpcParams<'run.start'>, profile: LocalProfile, home: boolean) {
     const t0 = Date.now(), refs = new ImageRefs(); let shown = 0
     const show = (item: string, i: { name: string; data: string } | null, src?: string) => { if (i && this.images && shown < LIMITS.shown) { shown++; this.emit(a, { type: 'image', item, src, ...i }) } }
     const text = new TextBatch((item, delta) => {
@@ -193,13 +195,13 @@ export class Runner {
     try {
       mkdirSync(scratch, { recursive: true, mode: 0o700 })
       a.running = adapterFor(profile).start({
-        runId: a.runId, prompt: p.prompt, mode: p.mode, effort: p.effort, images: p.images, scratch, cwd: a.path, model: p.model, nativeId: p.nativeId, profile, env: profileEnv(profile, a.runId), permission: () => a.permission,
+        runId: a.runId, prompt: p.prompt, mode: p.mode, effort: p.effort, images: p.images, scratch, cwd: a.path, home, model: p.model, nativeId: p.nativeId, profile, env: profileEnv(profile, a.runId), permission: () => a.permission,
         emit: (b) => { text.flush(true); this.emit(a, b) }, text: (i, d) => text.push(i, d),
         image: (item, i) => { text.flush(true); show(item, 'path' in i ? readImage(a.path, i.path) : sniff(i.data)) },
         ask: (q) => {
           text.flush(true)
           if (a.cancelled) return Promise.resolve({ decision: 'deny' })
-          const level = a.permission
+          const level = a.permission ?? (profile.permission === 'acceptEdits' ? 'edits' : null)
           if ((level === 'all' && (q.auto || q.edit)) || (level === 'edits' && q.edit)) return Promise.resolve({ decision: 'allow' })
           return new Promise((ok) => {
             const approvalId = randomUUID(), expiresAt = Date.now() + APPROVAL_TTL

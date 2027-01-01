@@ -233,6 +233,9 @@ importers:
       '@zag-js/solid':
         specifier: ^1.50.0
         version: 1.50.0(solid-js@1.9.21)
+      '@zag-js/toggle-group':
+        specifier: ^1.50.0
+        version: 1.50.0
       '@zag-js/tree-view':
         specifier: 1.50.0
         version: 1.50.0
@@ -1114,6 +1117,9 @@ packages:
 
   '@zag-js/store@1.50.0':
     resolution: {integrity: sha512-tAF3R/Jt9hxA6iU2pzxGzqZMsmzt6OsSkdqNol7r6HUoR+vAxHmdw9A686MBhOCkRO3WDV4piMR9pqDTtefEqQ==}
+
+  '@zag-js/toggle-group@1.50.0':
+    resolution: {integrity: sha512-wNL7b7NBHQtb0WFrsoerA/FwmzYIvZfLlIMwgVJNdPfYwnPmvO3r7ntV97C9/ZV4jBrZEOs377lw6HHwAGkxKg==}
 
   '@zag-js/tree-view@1.50.0':
     resolution: {integrity: sha512-JidtXtd06LNiralVPu6/qjeo8zfEIa96R0f16jGiBAR9hRCtjILfEhiaXHLWs2Dg93HWQ5gAMlguPcqgwfkRAA==}
@@ -3020,6 +3026,14 @@ snapshots:
   '@zag-js/store@1.50.0':
     dependencies:
       proxy-compare: 3.0.1
+
+  '@zag-js/toggle-group@1.50.0':
+    dependencies:
+      '@zag-js/anatomy': 1.50.0
+      '@zag-js/core': 1.50.0
+      '@zag-js/dom-query': 1.50.0
+      '@zag-js/types': 1.50.0
+      '@zag-js/utils': 1.50.0
 
   '@zag-js/tree-view@1.50.0':
     dependencies:

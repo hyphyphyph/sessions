@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, realpathSync, rmdirSync, statSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { readdir } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import type { Folder } from '../protocol/index.ts'
@@ -10,6 +11,8 @@ import * as git from './git.ts'
 export const idFor = (root: string) => 'dir:' + createHash('sha256').update(root).digest('hex').slice(0, 32)
 /** Where projects are looked for and created: the home directory unless another one is set. */
 export function projectsFolder(set?: string) { try { const f = realpathSync(expand(set ?? '~')); return statSync(f).isDirectory() ? f : null } catch { return null } }
+/** Where sessions without a project work. */
+export function homeFolder() { try { const f = realpathSync(homedir()); return f !== '/' && statSync(f).isDirectory() ? f : undefined } catch { return undefined } }
 /** Runs `f` on every item, a few at a time. */
 export async function each<T, R>(items: T[], f: (x: T) => Promise<R>): Promise<R[]> {
   const out: R[] = []; let i = 0
