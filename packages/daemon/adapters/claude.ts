@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, readFileSync } from 'node:fs'
+import { constants, existsSync, readdirSync, readFileSync } from 'node:fs'
+import { copyFile, cp, mkdir, rename, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Query, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
@@ -58,7 +59,26 @@ async function list(p: LocalProfile, env: Record<string, string>, account?: stri
   } finally { clearTimeout(t); stop.abort() }
 }
 
+/** Claude Code refuses to go on with the conversation of another account unless it is told that the user wants this. */
+const SWITCH = 'allow-account-switch'
+/** The folder in which a login keeps a conversation, named after the directory it works in. */
+const folderOf = (p: LocalProfile, id: string) => { const all = join(p.configDir, 'projects'); return existsSync(all) ? readdirSync(all).find((d) => existsSync(join(all, d, id + '.jsonl'))) : undefined }
+
 export const claude: Adapter = {
+  async carry(from, to, id, copy) {
+    if (!/^[\w-]+$/.test(id)) return false
+    const name = folderOf(from, id); if (!name) return false
+    if (!copy) return (await exec(to.command, ['--help'], profileEnv(to))).out.includes('--' + SWITCH)
+    const src = join(from.configDir, 'projects', name), dest = join(to.configDir, 'projects', name), part = join(dest, `${id}.${randomUUID()}.part`)
+    await mkdir(dest, { recursive: true, mode: 0o700 })
+    try {
+      // Beside the conversation are the long outputs and the subagents it refers to.
+      if (existsSync(join(src, id))) await cp(join(src, id), join(dest, id), { recursive: true, mode: constants.COPYFILE_FICLONE })
+      // An older copy is replaced at once and only by a complete one: it is from before the conversation moved away.
+      await copyFile(join(src, id + '.jsonl'), part, constants.COPYFILE_FICLONE); await rename(part, join(dest, id + '.jsonl'))
+    } finally { await rm(part, { force: true }) }
+    return true
+  },
   async check(p) {
     const env = profileEnv(p), v = await exec(p.command, ['--version'], env)
     if (v.code) return { status: 'missing_cli', fix: 'Install Claude Code on this machine, then check again.', models: [], efforts: [] }
@@ -99,7 +119,7 @@ export const claude: Adapter = {
           settingSources: c.home ? [] : ['project'], /* there, they would be the user's own settings */ effort: (c.effort as 'low' | null) ?? undefined, permissionMode: planning ? 'plan' : claudeMode(), includePartialMessages: true, forwardSubagentText: c.nested, disallowedTools: DISALLOWED,
           systemPrompt: { type: 'preset', preset: 'claude_code', append: SHOW(c.home) + (c.tools ? '\n\n' + c.tools.about : '') },
           ...(c.tools ? { mcpServers: { sessions: { type: 'stdio' as const, command: c.tools.command, args: c.tools.args, alwaysLoad: true } }, allowedTools: ['mcp__sessions'] /* the daemon asks by itself */ } : {}),
-          extraArgs: { 'replay-user-messages': null },
+          extraArgs: { 'replay-user-messages': null, ...(c.carried ? { [SWITCH]: null } : {}) },
           spawnClaudeCodeProcess: (o) => spawn(o.command, o.args, { cwd: o.cwd, env: o.env as Record<string, string>, stdio: ['pipe', 'pipe', 'ignore'], signal: o.signal }) as any,
           canUseTool: async (tool, i, o) => {
             if (tool === 'AskUserQuestion') {

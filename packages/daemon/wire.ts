@@ -10,7 +10,7 @@ import { DATA_DIR, type LocalProfile } from './config.ts'
 /** What the connected hub understands. `subs` is false while there is no connection. */
 export type Hub = { images: boolean; background: boolean; subs: boolean }
 /** What a turn is started with. It waits in the journal until its process takes it. */
-export type Spec = { run: RpcParams<'run.start'>; profile: LocalProfile; worktree: boolean; hub: Hub }
+export type Spec = { run: RpcParams<'run.start'>; profile: LocalProfile; worktree: boolean; hub: Hub; /** See Store.carry. */ carried?: boolean }
 export type Orders = 'run.cancel' | 'run.say' | 'run.permission' | 'approval.resolve'
 export type ToTurn = { t: 'hub'; hub: Hub } | { t: 'req'; id: number; method: Orders; params: unknown } | { t: 'answer'; id: string; ok: boolean; text: string } | { t: 'stop'; reason: 'cancelled' | 'interrupted' }
 export type FromTurn = { t: 'new' /* something is in the journal */ } | { t: 'res'; id: number; ok: boolean; data?: unknown; error?: string } | { t: 'ask'; id: string; ask: SubAsk }

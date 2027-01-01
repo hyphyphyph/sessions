@@ -129,7 +129,7 @@ export const Inventory = z.object({ hostname: z.string().max(255), osUser: z.str
   /** The home directory. Absent on daemons that cannot run sessions without a project. */
   home: z.string().max(4096).optional(),
   /** SHA-256 of the running client, and whether it can update itself. Absent on daemons that predate updates. */
-  build: Build.optional(), selfUpdate: z.boolean().optional(), /** Can list and delete branches. */ branches: z.boolean().optional(), /** Can make worktrees. */ worktrees: z.boolean().optional(), /** Can list and delete all worktrees on the machine. */ trees: z.boolean().optional(), /** Can open a terminal. `sudo`: whether the daemon may gain privileges at all. */ terminal: z.object({ sudo: z.boolean() }).optional(), /** Can give agents the tools for sub-sessions. */ subs: z.boolean().optional(), /** Takes attached files that are not images. */ files: z.boolean().optional(), update: UpdateState.optional() })
+  build: Build.optional(), selfUpdate: z.boolean().optional(), /** Can list and delete branches. */ branches: z.boolean().optional(), /** Can make worktrees. */ worktrees: z.boolean().optional(), /** Can list and delete all worktrees on the machine. */ trees: z.boolean().optional(), /** Can open a terminal. `sudo`: whether the daemon may gain privileges at all. */ terminal: z.object({ sudo: z.boolean() }).optional(), /** Can give agents the tools for sub-sessions. */ subs: z.boolean().optional(), /** Takes attached files that are not images. */ files: z.boolean().optional(), /** Can take a whole conversation along to another login. */ carry: z.boolean().optional(), update: UpdateState.optional() })
 export type Inventory = z.infer<typeof Inventory>
 
 // ---- git transfer ----
@@ -219,6 +219,8 @@ export const Rpc = {
   'handoff.export': z.object({ checkoutId: Id, digest: z.string(), untracked: z.array(z.string()).max(LIMITS.files) }),
   'handoff.prepare': z.object({ handoffId: Id, bundle: Bundle }),
   'handoff.discard': z.object({ handoffId: Id }),
+  /** Takes the agent's own record of a conversation along to another login of this machine. Without `copy` it only tells whether that is possible. */
+  'handoff.carry': z.object({ from: Id, to: Id, nativeId: z.string().max(200), copy: z.boolean() }),
   /** `fetch` asks the remote first. */
   'branches.list': z.object({ checkoutId: Id, fetch: z.boolean() }),
   'branches.delete': BranchDelete.extend({ checkoutId: Id }),
@@ -260,6 +262,7 @@ export type RpcResult = {
   'handoff.export': Bundle
   'handoff.prepare': { checkoutId: string }
   'handoff.discard': { ok: true }
+  'handoff.carry': { possible: boolean }
   'branches.list': BranchList
   'branches.delete': { error: string | null }
   'worktree.look': WorktreeLook

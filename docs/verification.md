@@ -4,7 +4,7 @@ Last run: 2027-01-01 on one Arch Linux host with Node 26.15, Claude Code 2.1.358
 
 ## Automated: `pnpm test`
 
-147 tests against real PostgreSQL, a real OIDC provider library, the real hub and separate daemon processes. **Providers are simulated here**; commands, Git transfers and process handling are real. Includes the opening demo in Chromium at desktop and phone sizes; screenshots go to `test-results/`. The test of the daemon as a systemd service is skipped where systemd has no session for the user.
+159 tests against real PostgreSQL, a real OIDC provider library, the real hub and separate daemon processes. **Providers are simulated here**; commands, Git transfers and process handling are real. Includes the opening demo in Chromium at desktop and phone sizes; screenshots go to `test-results/`. The test of the daemon as a systemd service is skipped where systemd has no session for the user.
 
 ## Automated: CI
 
@@ -14,7 +14,7 @@ Every pull request and push to `main` runs the tests, builds the Docker image an
 
 | Command | What was real | Not covered |
 | --- | --- | --- |
-| `LIVE_CLAUDE_DIR=~/.claude pnpm check:live` | Claude Code on a subscription: approval, diff, exact resume, portable handoff between two daemons, stop, reading an attached image, a question card, plan mode with approval, context usage | Both daemons ran on one host with one login |
+| `LIVE_CLAUDE_DIR=~/.claude pnpm check:live` | Claude Code on a subscription: approval, diff, exact resume, portable handoff between two daemons, stop, reading an attached image, a question card, plan mode with approval, context usage. With `LIVE_CLAUDE_DIR_2` set to a second subscription: a whole conversation goes to the other login and back | Both daemons ran on one host. A very long conversation was not moved |
 | `LIVE_CLAUDE_DIR=~/.claude pnpm check:live-subs` | Claude Code (Haiku) splits a task into three sub-sessions in a worktree session; they are merged, cleaned up and reported, and it goes on. The steps of its own subagent are told apart | Conflicts and approvals were only tested with simulated agents |
 | `LIVE_CLAUDE_DIR=~/.claude pnpm check:live-background` | Claude Code (Haiku) answers while its background command runs, gets a second message meanwhile, and the command finishes; one that never ends is stopped. Messages written while it works are read after the command that runs, in the same turn; one that was not read before Stop is kept; one written during the last answer is answered once | Images and plan mode in such a message |
 | `LIVE_CLAUDE_DIR=~/.claude CODEX_BIN=codex pnpm check:live-restart` | Claude Code (Haiku) and the Codex program each run a command while the systemd service of the daemon is restarted; the same turn goes on and answers. A Claude turn whose processes were all killed is told to continue, and still knows the conversation | Codex had a local fake model. The reboot of a whole machine was only imitated |
@@ -23,7 +23,6 @@ Every pull request and push to `main` runs the tests, builds the Docker image an
 
 ## Still unverified
 
-- Two different Claude subscriptions at once: `LIVE_CLAUDE_DIR=~/.claude-personal LIVE_CLAUDE_DIR_2=~/.claude-work pnpm check:live`
 - Codex on a real ChatGPT login, and a live Claude to Codex handoff. On a machine with both: `jibjarb doctor --live`, then hand a thread over in the app and have it run the tests.
 - Branches with a real remote such as GitHub, over SSH or HTTPS. Tests use a bare repository on disk.
 - The model list and used limits of a real Codex login. Claude Code marks its own call for used limits as experimental; if it changes, the numbers disappear and nothing else is affected. The one of Claude Code was checked once by hand against version 2.1.358.
@@ -35,6 +34,7 @@ Every pull request and push to `main` runs the tests, builds the Docker image an
 
 ## Known limits in 0.1
 
+- A whole conversation goes along only between Claude logins on the same machine, with a Claude Code that has `--allow-account-switch`. To another machine, or between Claude and Codex, the agent gets a summary of up to 24,000 characters.
 - Two sessions cannot run in the same checkout at once. The second is refused; start it in a new worktree to work in parallel.
 - Worktrees stay until they are deleted on the Worktrees page or their branch is on the Branches page, except those of merged sub-sessions, and schedules cannot use them.
 - Sub-sessions work on the machine of their parent. One that is moved to another machine is not merged.
