@@ -63,6 +63,22 @@ test('sending the same message twice makes one worktree, and a failed start leav
   expect((await w.admin.req('POST', '/api/threads', { ...msg('Home'), target: { ...(await w.target('snotrock')), checkoutId: 'home' }, worktree: { from: null } })).status).toBe(400)
 }, T)
 
+test('deleting the branch deletes the worktree; the session stays to read', async () => {
+  const id = await begin('To be deleted'); await w.admin.idle(id); const t = (await w.admin.thread(id))!, url = `/api/projects/${project}/branches`, row = async () => (await w.admin.ok('POST', url, { fetch: false })).branches.find((x: any) => x.name === t.branch), n = trees()
+  const del = (x: any, more = {}) => w.admin.req('POST', url + '/delete', { name: t.branch, local: x.local.sha, remote: null, force: false, worktree: { path: x.usedIn, changed: x.tree.changed }, ...more })
+  const x = await row(); expect(x).toMatchObject({ usedIn: t.path, tree: { changed: 0, why: null } })
+  await w.admin.say(id, '!sleep 1500'); expect((await row()).tree.why).toMatch(/session is working/); expect((await del(x, { force: true })).status).toBe(502); await w.admin.idle(id)
+  const p = await (await b.newContext({ viewport: { width: 1280, height: 860 }, colorScheme: 'dark', reducedMotion: 'reduce' })).newPage(); p.setDefaultTimeout(6000); p.on('pageerror', (e) => errors.push(e.message))
+  await p.goto(w.origin); await p.getByRole('link', { name: /Sign in/ }).click(); await p.getByRole('link', { name: 'Derek McTavish' }).click(); await p.waitForURL(/\/s\//); writeFileSync(join(t.path, 'draft.txt'), 'x'); await p.goto(`${w.origin}/p/${project}/branches`)
+  await p.locator('.branch', { hasText: t.branch }).getByText(/1 uncommitted change/).waitFor(); await p.getByRole('button', { name: 'Delete ' + t.branch }).click(); const d = p.getByRole('dialog'); await d.getByText(/1 uncommitted change in the worktree will be lost/).waitFor(); await d.getByText(/“To be deleted” stays readable/).waitFor(); await sleep(150); await p.screenshot({ path: join(shots, '147-worktree-delete.png') })
+  await p.setViewportSize({ width: 390, height: 844 }); await sleep(150); await p.screenshot({ path: join(shots, '148-worktree-delete-phone.png') }); expect(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true); expect(await d.evaluate((e) => [...e.querySelectorAll('p,small')].every((x) => x.getBoundingClientRect().right <= innerWidth))).toBe(true); await p.setViewportSize({ width: 1280, height: 860 })
+  await d.getByRole('button', { name: 'Delete anyway' }).click(); await d.waitFor({ state: 'detached' }); expect(existsSync(join(t.path, '..'))).toBe(false); expect(trees()).toBe(n - 1); expect(git(repo, 'branch', '--list', t.branch)).toBe(''); expect(existsSync(repo)).toBe(true)
+  await p.goto(`${w.origin}/s/${id}`); await p.getByText('Heard: To be deleted').first().waitFor(); await p.getByText('The worktree of this session was deleted').waitFor(); await sleep(150); await p.screenshot({ path: join(shots, '149-worktree-gone.png') })
+  expect((await w.admin.req('POST', `/api/threads/${id}/messages`, msg('Go on'))).status).toBe(409); expect((await w.admin.ok('GET', '/api/audit')).find((a: any) => a.action === 'branch.deleted').detail).toMatchObject({ name: t.branch, worktree: { path: t.path, changed: 1 } })
+  // Merged ones together: ones with changes are left out.
+  const c = await begin('Has a draft'); await w.admin.idle(c); const keep = (await w.admin.thread(c))!; writeFileSync(join(keep.path, 'draft.txt'), 'x'); await p.goto(`${w.origin}/p/${project}/branches`); await p.getByRole('button', { name: 'Delete merged…' }).click(); await d.getByText(/worktrees? will be deleted too/).waitFor(); expect(await d.getByText(keep.branch!).count()).toBe(0); await sleep(150); await p.screenshot({ path: join(shots, '150-worktrees-delete-merged.png') }); await p.context().close()
+}, 30_000)
+
 test('in the browser: the choice, the project default, and where worktrees are shown', async () => {
   for (const phone of [false, true]) {
     await edit({ worktree: false, setup: 'echo set up', copy: '.env' }); const title = phone ? 'From the phone' : 'From the page'

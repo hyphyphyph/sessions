@@ -396,7 +396,7 @@ export class Service {
     if (!m) return fail(404, 'That machine is not available to you.')
     const inv = m.inventory as Inventory | null, p = inv?.profiles.find((x) => x.id === target.profileId), c = placeOf(inv, target.checkoutId)
     if (!p) return fail(409, 'That login is no longer configured on the machine.')
-    if (!c) return fail(409, target.checkoutId === HOME ? noHome(m.name) : 'That checkout is no longer registered on the machine.')
+    if (!c) return fail(409, target.checkoutId === HOME ? noHome(m.name) : 'The folder of this session is no longer on the machine. If it was a worktree, it was deleted, perhaps with its branch.')
     if (needReady && !this.links.online(m.id)) return fail(409, `${m.name} is offline. Nothing was sent.`)
     if (needReady && p.status !== 'ready') return fail(409, `${p.label} on ${m.name} is not ready. ${p.fix ?? ''}`.trim())
     if (target.model && !p.models.includes(target.model)) return fail(400, 'That model is not offered by this login.')

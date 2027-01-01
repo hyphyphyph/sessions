@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, realpathSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, realpathSync, rmdirSync, rmSync } from 'node:fs'
 import { hostname, userInfo } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { HOME, LIMITS, Rpc, type Checkout, type DaemonBody, type Inventory, type Permission, type RpcName, type RpcParams, type RpcResult, type WorktreeSetup } from '../protocol/index.ts'
 import { DATA_DIR, loadConfig, saveConfig, SIMULATE, VERSION, type Config, type LocalProfile, type LocalProject } from './config.ts'
 import { Store } from './store.ts'
@@ -75,6 +75,7 @@ export class Runner {
     if (id === HOME) return { id, projectId: HOME, label: 'Home', path: homeFolder() ?? (() => { throw new Error('This machine has no home directory.') })(), worktree: false }
     const c = this.checkouts().find((x) => x.id === id)
     if (!c) throw new Error('That checkout is not registered on this machine.')
+    if (this.removing.has(c.path)) throw new Error('This worktree is being deleted.')
     let real; try { real = realpathSync(c.path) } catch { throw new Error(`${c.path} no longer exists.`) }
     if (real !== c.path) throw new Error(`${c.path} now points somewhere else. Register it again.`)
     return c
@@ -162,8 +163,18 @@ export class Runner {
       if (w && !w.used) { await git.removeWorktree(w.repo, w.path, w.branch); this.store.db.prepare('delete from worktrees where id=?').run(w.id); this.onInventory() }
       return { ok: true }
     },
-    'branches.list': (p) => listBranches(this.checkout(p.checkoutId).path, p.fetch),
-    'branches.delete': (p) => deleteBranch(this.checkout(p.checkoutId).path, p),
+    'branches.list': (p) => listBranches(this.checkout(p.checkoutId).path, p.fetch, this.busy),
+    'branches.delete': async (p) => {
+      const cwd = this.checkout(p.checkoutId).path, tree = p.local ? p.worktree?.path : undefined
+      if (!tree) return deleteBranch(cwd, p, this.busy)
+      if (this.removing.has(tree)) throw new Error('This worktree is being deleted.')
+      this.removing.add(tree) // no turn starts in it from here on
+      try { return await deleteBranch(cwd, p, this.busy) } finally {
+        this.removing.delete(tree)
+        if (!existsSync(tree)) { if (this.store.db.prepare('delete from worktrees where path=?').run(tree).changes) try { rmdirSync(dirname(tree)) } catch {} // the folder made for it, unless something is left in it
+          this.found = this.found.filter((x) => x.root !== tree); this.onInventory(await this.inventory()) }
+      }
+    },
     'worktree.look': (p) => worktrees.look(this.checkout(p.checkoutId).path),
     'worktree.create': (p) => this.addWorktree(p),
     'projects.scan': () => { void this.scan().then(() => this.onInventory()); return { ok: true } },
@@ -180,6 +191,8 @@ export class Runner {
     'daemon.update': () => { this.onUpdate(); return { ok: true } },
   }
 
+  private removing = new Set<string>()
+  private busy = (path: string) => [...this.active.values()].some((a) => a.path === path || a.path.startsWith(path + '/'))
   private adding: Promise<unknown> = Promise.resolve()
   /** One at a time, so that asking twice for the same one makes it once. */
   private addWorktree(p: RpcParams<'worktree.create'>): Promise<{ checkoutId: string }> {
