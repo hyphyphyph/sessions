@@ -152,6 +152,11 @@ function view(all: Turn[], t: ThreadSummary, start: Place, unread: number, opene
   })
 }
 
+/** A message in one line. */
+const brief = (x: Turn) => x.user!.text.replace(/\s+/g, ' ').trim().slice(0, 300) || ((n) => n === 1 ? 'An image' : `${n} images`)(x.user!.attachments?.length ?? 0)
+/** Whether a turn begins with a message someone wrote, and not one from the hub. */
+const written = (x: Turn) => !!x.user && x.user.from !== 'subs' && x.user.from !== 'restart'
+
 export function Transcript(p: { t: ThreadSummary; online: boolean; onMove: () => void; onReuse: (s: string) => void; onQuote: (s: string) => void; onDiff: () => void }) {
   const t = p.t, unread = Number(local.get(seenKey(t.id))) || 0, all = createMemo(() => turns(log(t.id).events))
   const [away, setAway] = createSignal(false), [from, setFrom] = createSignal<{ seq: number; cut: number } | null>(null), [img, setImg] = createSignal<Attachment | null>(null), [quote, setQuote] = createSignal<{ x: number; y: number; text: string } | null>(null), [askOff, setAskOff] = createSignal(false)
@@ -174,7 +179,22 @@ export function Transcript(p: { t: ThreadSummary; online: boolean; onMove: () =>
 
   let box!: HTMLDivElement, stick = true, hold: { e: Element; y: number; /** The first turn so far, which may only now be drawn in full. */ top: Element } | null = null
   const bottom = () => { box.scrollTop = box.scrollHeight }, pending = createMemo(() => !!t.run && t.waiting)
-  const scan = () => { const a = box.querySelector('.approve')?.getBoundingClientRect(), r = box.getBoundingClientRect(); setAskOff(!!a && (a.top > r.bottom - 60 || a.bottom < r.top + 60)) }
+  const scan = () => { const a = box.querySelector('.approve')?.getBoundingClientRect(), r = box.getBoundingClientRect(); setAskOff(!!a && (a.top > r.bottom - 60 || a.bottom < r.top + 60)); setAbout(reading(r)) }
+  /** The message that what is in view answers, if no message is in view. It may not be drawn. */
+  const [about, setAbout] = createSignal<Turn | null>(null, { equals: (a, b) => a?.id === b?.id })
+  const reading = (r: DOMRect) => {
+    if ([...box.querySelectorAll('.bubble')].some((e) => { const b = e.getBoundingClientRect(); return b.bottom > r.top + 12 && b.top < r.bottom - 12 })) return null
+    const first = [...box.querySelectorAll<HTMLElement>('[data-turn]')].find((e) => e.getBoundingClientRect().bottom > r.top + 12), l = all(), i = first ? l.findIndex((x) => x.id === first.dataset.turn) : -1
+    return i < 0 ? null : l[l.findLastIndex((x, n) => n <= i && written(x))] ?? null
+  }
+  /** Shows a message, after drawing everything from there on if need be. */
+  const show = (x: Turn) => {
+    const i = all().findIndex((y) => y.id === x.id); if (i < 0) return
+    stick = false; hold = null; if (i < start().i || (i === start().i && start().cut)) setFrom(at({ i, cut: 0 }))
+    // Turns get their real height only once they are in view, so the place is set again until it is right.
+    let n = 0; const place = () => { const e = box.querySelector(`[data-turn="${x.id}"] .bubble`); if (!e || stick) return; box.scrollTop += e.getBoundingClientRect().top - box.getBoundingClientRect().top - 14; if (n++ < 3) requestAnimationFrame(place) }
+    place()
+  }
   createEffect(on([all, start, pending], () => {
     if (hold) {
       // The new turns are laid out in full once, so that their real height counts and is remembered.
@@ -196,6 +216,7 @@ export function Transcript(p: { t: ThreadSummary; online: boolean; onMove: () =>
     const x = all().findLast((x) => !x.boundary), done = x?.end, copy = all().findLast((x) => x.end && answerText(x)), list: Action[] = []
     if (done && done.status !== 'completed' && x.user?.text && !['subs', 'restart'].includes(x.user.from ?? '') && !t.run) list.push({ id: 'retry', label: 'Edit and retry', hint: x.user.text.slice(0, 80), icon: 'retry', run: () => p.onReuse(x.user!.text) })
     if (copy) list.push({ id: 'copy', label: 'Copy the last answer', icon: 'copy', run: () => void navigator.clipboard.writeText(answerText(copy)).then(() => tell('Copied.'), () => tell('This browser did not allow copying.')) })
+    const mine = about(); if (mine) list.push({ id: 'asked', label: mine.user!.from === 'parent' ? 'Go to the task' : 'Go to your message', hint: brief(mine).slice(0, 80), icon: 'up', run: () => show(mine) })
     if (away()) list.push({ id: 'latest', label: 'Jump to latest', icon: 'down', run: latest })
     return list
   })
@@ -219,13 +240,14 @@ export function Transcript(p: { t: ThreadSummary; online: boolean; onMove: () =>
   const jump = (dir: 1 | -1) => {
     const top = box.getBoundingClientRect().top, us = [...box.querySelectorAll<HTMLElement>('.user')], at = us.map((u) => u.getBoundingClientRect().top - top)
     const i = dir < 0 ? at.findLastIndex((y) => y < -4) : at.findIndex((y) => y > 30)
-    if (i >= 0) { stick = false; box.scrollTop += at[i]! - 14 } else if (dir > 0) { stick = true; bottom() } else if (older()) { stick = false; box.scrollTop = 0 } // its beginning may not be drawn yet
+    if (i >= 0) { stick = false; box.scrollTop += at[i]! - 14 } else if (dir > 0) { stick = true; bottom() } else if (about()) show(about()!) // it is not drawn yet
+    else if (older()) { stick = false; box.scrollTop = 0 }
   }
-  return <><div class="scroll" ref={box} onScroll={() => { const end = box.scrollHeight - box.scrollTop - box.clientHeight < 60; stick = end; setAway(!end); setQuote(null); scan(); near() }}>
+  return <><div style={{ position: 'relative' }}><Show when={about()} keyed>{(x) => <button class="about" title={x.user!.text.slice(0, 600)} aria-label={`Go to ${x.user!.from === 'parent' ? 'the task' : 'your message'}: ${brief(x)}`} onClick={() => show(x)}><span><b>{x.user!.from === 'parent' ? 'Task' : 'You'}</b><span class="clip">{brief(x)}</span><Icon n="up" /></span></button>}</Show></div><div class="scroll" ref={box} onScroll={() => { const end = box.scrollHeight - box.scrollTop - box.clientHeight < 60; stick = end; setAway(!end); setQuote(null); scan(); near() }}>
     <div class="content" role="log" aria-label="Conversation" aria-live="off">
       <Show when={older()}><button class="line" style={{ width: '100%' }} onClick={() => { stick = false; grow() }}>Show earlier turns</button></Show>
       <Show when={!all().length}><Show when={log(t.id).ready} fallback={<div class="skeleton" role="status"><span class="sr">Loading conversation</span><i /><i /><i /></div>}><p class="mut">No activity yet.</p></Show></Show>
-      <For each={rows.list}>{(x) => <div><Show when={x.day}><div class="day"><span>{x.day}</span></div></Show><Show when={x.fresh}><div class="day new"><span>New since your last visit</span></div></Show>
+      <For each={rows.list}>{(x) => <div data-turn={x.id}><Show when={x.day}><div class="day"><span>{x.day}</span></div></Show><Show when={x.fresh}><div class="day new"><span>New since your last visit</span></div></Show>
         {x.boundary ? <Boundary b={x.boundary} /> : <TurnView thread={t.id} t={x} online={p.online} machine={t.label.machine} onReuse={p.onReuse} onMove={p.onMove} onDiff={p.onDiff} onImage={setImg} />}</div>}</For>
     </div></div>
     <Show when={quote()}><button class="quote line" style={{ left: quote()!.x + 'px', top: quote()!.y + 'px' }} onMouseDown={(e) => { e.preventDefault(); p.onQuote(quote()!.text.split('\n').map((l) => '> ' + l).join('\n') + '\n\n'); getSelection()?.removeAllRanges() }}><Icon n="quote" />Quote</button></Show>
