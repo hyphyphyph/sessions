@@ -1,4 +1,4 @@
-import type { Inventory, SubAsk } from '../protocol/index.ts'
+import { inBox, type Inventory, type SubAsk } from '../protocol/index.ts'
 import type { Db, Q } from './db.ts'
 import { UncertainError } from './links.ts'
 import type { Service } from './service.ts'
@@ -22,6 +22,8 @@ export class Subs {
     if (!r) return fail(409, 'This turn is over.')
     const parent = r.thread_id as string, user = { id: r.owner as string }
     await this.s.thread(user.id, parent)
+    if (inBox(r.folder) !== null) return fail(409, 'Sub-sessions cannot be used from a box yet.')
+    await this.s.mustDirect(user.id, machineId)
     if (await this.db.one('select 1 from subs where thread_id=$1', [parent])) return fail(409, 'A sub-session cannot start or message others.')
     if (a.tool === 'list_subsessions') {
       const l = await this.list(parent); if (!l.length) return 'There are no sub-sessions.'
@@ -83,7 +85,7 @@ export class Subs {
   private async step(id: string, force: boolean) {
     const t = await this.db.one(`select t.*, s.machine_id, s.checkout_id, s.profile_id, s.worktree, s.model, s.permission, coalesce(p.parallel,4) as parallel, m.inventory from threads t join segments s on s.id=t.segment_id join machines m on m.id=s.machine_id left join projects p on p.id=t.parent where t.id=$1`, [id])
     if (!t) return
-    if (!(await this.s.thread(t.owner, id).catch(() => null))) return // access has ended
+    if (!(await this.s.thread(t.owner, id).catch(() => null)) || !(await this.s.direct(t.owner, t.machine_id))) return // access has ended, or what it may do there
     const user = { id: t.owner as string }, online = () => this.s.links.online(t.machine_id)
     const set = async (x: any, v: Record<string, unknown>) => { Object.assign(x, v); const k = Object.keys(v); await this.db.rows(`update subs set ${k.map((c, i) => `${c}=$${i + 2}`).join(', ')} where id=$1`, [x.id, ...k.map((c) => c === 'conflicts' ? JSON.stringify(v[c]) : v[c])]); this.s.poke(user.id) }
 

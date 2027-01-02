@@ -56,7 +56,7 @@ test('project settings are checked, and private', async () => {
   expect(await named('Website')).toEqual(p); expect((await post({ projectId: randomUUID(), target: await w.target('snotrock') })).status).toBe(404)
   const sam = await new Client(w.origin).login('sam'); expect(await projects(sam)).toEqual([]); expect((await put(p, { name: 'mine' }, sam)).status).toBe(404); expect((await sam.req('DELETE', `/api/projects/${p.id}`)).status).toBe(404); expect((await sam.req('POST', '/api/projects', { machineId: S().id, checkoutId: p.checkoutId })).status).toBe(404)
   // With access to the machine, someone else's project is still theirs alone.
-  await w.admin.ok('POST', `/api/machines/${S().id}/access`, { userId: (await sam.state()).me.id, allow: true }); expect((await projects(sam))).toEqual([]); const theirs = await sam.req('POST', '/api/threads', { projectId: p.id, target: await w.target('snotrock'), text: 'x', actionId: randomUUID() }); expect(theirs.status).toBe(404)
+  await w.admin.ok('POST', `/api/machines/${S().id}/access`, { userId: (await sam.state()).me.id, allow: true, direct: true }); expect((await projects(sam))).toEqual([]); const theirs = await sam.req('POST', '/api/threads', { projectId: p.id, target: await w.target('snotrock'), text: 'x', actionId: randomUUID() }); expect(theirs.status).toBe(404)
   expect(await w.admin.ok('GET', '/api/audit')).toContainEqual(expect.objectContaining({ action: 'project.permission', target: p.id, detail: { permission: 'all' } }))
 })
 

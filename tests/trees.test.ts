@@ -73,7 +73,7 @@ test('across machines, with their sessions: shown in the session, and cleaned up
   const body = { repo: t.repo, path: t.path, branch: t.branch, head: t.head, changed: 0, withBranch: true, force: false }, sam = await new Client(w.origin).login('sam')
   expect((await sam.req('POST', url, { fetch: false })).status).toBe(404); expect((await sam.req('POST', url + '/delete', body)).status).toBe(404); expect((await w.admin.req('POST', url + '/delete', { ...body, head: '--all' })).status).toBe(400)
   // Someone else on the machine sees that it is used, but not by what.
-  const me = (await w.admin.ok('GET', `/api/machines/${own.id}/access`)).users.find((u: any) => u.name === 'Sam Ito').id; await w.admin.ok('POST', `/api/machines/${own.id}/access`, { userId: me, allow: true })
+  const me = (await w.admin.ok('GET', `/api/machines/${own.id}/access`)).users.find((u: any) => u.name === 'Sam Ito').id; await w.admin.ok('POST', `/api/machines/${own.id}/access`, { userId: me, allow: true, direct: true })
   expect((await sam.ok('POST', url, { fetch: false })).trees.find((t: any) => t.path === open.path)).toMatchObject({ sessions: [], others: 1 })
   // Names: friendly unless chosen, never used twice, and changed without moving anything.
   const call = async (name: string) => { const id = (await w.admin.ok('POST', '/api/threads', { ...message('Called'), target: await w.target('snotrock'), worktree: { from: null, name } })).id; await w.admin.idle(id); return (await w.admin.thread(id))! }, nameOf = async (path: string) => (await w.admin.state()).machines.find((m: any) => m.id === own.id).inventory.checkouts.find((c: any) => c.path === path)?.name

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { WebSocket } from 'ws'
-import { effortsOf, HOME, imageType, inBox, isImage, LIMITS, type Attachment, type ImageType, type Pending, type Checkout, type Mode, type Permission, type Profile } from '../protocol/index.ts'
+import { BOX, BOX_HOME, boxOf, effortsOf, HOME, ImageName, imageType, inBox, isImage, LIMITS, RepoUrl, type Attachment, type BoxRepo, type BoxSpec, type ImageType, type Pending, type Checkout, type Mode, type Permission, type Profile } from '../protocol/index.ts'
 import type { BranchDelete, DaemonEvent, EventBody, FromBrowser, HandoffPreview, Inspection, Inventory, MachineView, Made, ProjectView, RunOutcome, ScheduleEdit, ScheduleRun, ScheduleTarget, ScheduleView, Target, TargetLabel, ThreadEvent, ThreadSummary, ToBrowser, ToHub, WorktreeDelete, WorktreeList } from '../protocol/index.ts'
 import type { Config } from './config.ts'
 import { Previews } from './previews.ts'
@@ -23,12 +23,32 @@ export type Draft = { text: string; actionId: string; model?: string | null; mod
 const FIXED = 'a project starts its sessions in it'
 /** How long a scheduled run waits for an offline machine or a busy folder. */
 const PATIENCE = 3_600_000
-/** A folder the machine reports, or its home directory. */
-const placeOf = (inv: Inventory | null, id: string): Checkout | undefined => id !== HOME ? inv?.checkouts.find((x) => x.id === id) : inv?.home ? { id: HOME, projectId: HOME, project: 'Home', path: inv.home, worktree: false } : undefined
+const boxed = (checkoutId: string) => checkoutId === BOX || inBox(checkoutId) !== null
+/** A folder the machine reports, its home directory, or a box, which is there as soon as it is needed. */
+const placeOf = (inv: Inventory | null, id: string): Checkout | undefined => boxed(id) ? { id, projectId: id, project: 'Box', path: BOX_HOME, worktree: false } : id !== HOME ? inv?.checkouts.find((x) => x.id === id) : inv?.home ? { id: HOME, projectId: HOME, project: 'Home', path: inv.home, worktree: false } : undefined
 const written = (m: Draft, files: Attachment[]): EventBody => ({ type: 'user_message', text: m.text, ...(files.length ? { attachments: files } : {}), ...(m.mode === 'plan' ? { mode: m.mode } : {}), ...(m.effort ? { effort: m.effort } : {}), ...(m.from ? { from: m.from } : {}) })
 const setupFor = (p?: ProjectView) => ({ command: p?.setup ?? '', copy: [...new Set((p?.copy ?? '').split('\n').map((l) => l.trim()).filter(Boolean))].slice(0, 50) })
 const noHome = (machine: string) => `Update the daemon on ${machine} to work without a project.`
-export type ProjectEdit = Pick<ProjectView, 'name' | 'machineId' | 'checkoutId' | 'profileId' | 'model' | 'permission'> & /** Left as they are by a page from before worktrees. */ Partial<Pick<ProjectView, 'worktree' | 'setup' | 'copy' | 'parallel'>>
+/** Why sessions cannot run in boxes on a machine, or null if they can. */
+const noBoxes = (m: { name: string; inventory: Inventory | null }) => { const b = m.inventory?.boxes; return !b ? `Update the daemon on ${m.name} to run sessions in boxes.` : b.ready ? null : `${m.name} cannot run sessions in boxes. ${b.why ?? ''}`.trim() }
+/** Why a login cannot be used in the boxes of a project, or null if it can. */
+const barred = (logins: string[] | null | undefined, l: { id: string; label: string }) => logins && !logins.includes(l.id) ? `${l.label} is not among the logins of this project. Choose another login, or add it to the project.` : null
+/** The same for all ways to write the address of one repository. */
+const repoKey = (u: string) => { const m = u.match(/^\w+:\/\/(?:[^@/]+@)?([^/]+)\/+(.*)$/) ?? u.match(/^(?:[^@:/]+@)?([^:/]+):\/*(.*)$/); return m ? `${m[1]!.toLowerCase()}/${m[2]!.replace(/\/+$/, '').replace(/\.git$/, '')}` : u }
+function checkRepos(l: string[]) {
+  if (l.length > 30) return fail(400, 'A project can have up to 30 repositories.')
+  const seen = new Set<string>()
+  return l.map((raw) => {
+    const r = RepoUrl.safeParse(raw); if (!r.success) return fail(400, `"${raw.trim().slice(0, 200)}" is not an address of a Git repository. Use one like https://github.com/name/repo or git@github.com:name/repo, without a password in it.`)
+    const k = repoKey(r.data); if (seen.has(k)) return fail(400, `${r.data} is in the list twice.`)
+    seen.add(k); return r.data
+  })
+}
+function checkImage(image: string | null | undefined) {
+  if (!image?.trim()) return null
+  const r = ImageName.safeParse(image); return r.success ? r.data : fail(400, `"${image.trim().slice(0, 200)}" is not the name of a container image. Use one like docker.io/library/node:26.`)
+}
+export type ProjectEdit = Pick<ProjectView, 'name' | 'machineId' | 'checkoutId' | 'profileId' | 'model' | 'permission'> & /** Left as they are by a page from before worktrees. */ Partial<Pick<ProjectView, 'worktree' | 'setup' | 'copy' | 'parallel' | 'place' | 'repos' | 'image' | 'logins'>>
 type Client = { ws: WebSocket; user: User; subs: Map<string, { busy: boolean; buffer: ThreadEvent[] }> }
 
 export class Service {
@@ -42,9 +62,9 @@ export class Service {
     this.links = new Links({
       inventory: async (id, inv, back) => {
         await db.rows(`update machines set inventory=$2, last_seen=now()${back ? ', gone_at=last_seen, back_at=now()' : ''} where id=$1`, [id, inv]); this.pokeMachine(id)
-        if (!back) void this.restarts.go(id).catch((e) => console.error('after a restart:', e.message)) // a login may have become ready
+        if (!back) { void this.restarts.go(id).catch((e) => console.error('after a restart:', e.message)); void this.keepBoxes(id) } // a login or the boxes may have become ready
       },
-      connected: async (id) => { this.kept.delete(id); await this.keepTerminals(); await this.reconcileMachine(id) },
+      connected: async (id) => { this.kept.delete(id); await this.keepTerminals(); await this.reconcileMachine(id); await this.keeping.get(id); this.swept.delete(id); await this.keepBoxes(id) },
       disconnected: async (id) => {
         await db.rows('update machines set last_seen=now() where id=$1', [id])
         if (!this.links.online(id)) await db.rows(`update runs set status='unknown' where machine_id=$1 and status in ('dispatching','running')`, [id]) // otherwise it is back already, and was asked
@@ -66,6 +86,14 @@ export class Service {
 
   // ---------- access ----------
   async canUse(user: string, machine: string, q?: Q) { return !!(await this.db.one('select 1 from machine_access where user_id=$1 and machine_id=$2', [user, machine], q)) }
+  /** Whether someone may run things directly on a machine, and not only in boxes. */
+  async direct(user: string, machine: string, q?: Q) { return !!(await this.db.one('select 1 from direct_access where user_id=$1 and machine_id=$2', [user, machine], q)) }
+  /** Before anything starts or goes on directly on a machine. */
+  async mustDirect(user: string, machine: string, q?: Q) {
+    if (await this.direct(user, machine, q)) return
+    const m = await this.db.one('select m.name from machines m join machine_access a on a.machine_id=m.id where a.user_id=$1 and m.id=$2', [user, machine], q)
+    return m ? fail(403, `You may use ${m.name} only for sessions in boxes. An administrator can allow you to work directly on it.`) : fail(404, 'That machine is not available to you.')
+  }
   async thread(user: string, id: string, q?: Q, lock = false) {
     const t = await this.db.one(`select t.* from threads t where ${VISIBLE} and t.id=$2 ${lock ? 'for update of t' : ''}`, [user, id], q)
     return t ?? fail(404, 'This session does not exist or is no longer available to you.')
@@ -76,8 +104,12 @@ export class Service {
 
   /** Applied after every grant or identity change, and on a timer for grants that expire. */
   async enforce(userId?: string) {
+    // Gone with the access, so that getting access again does not bring it back. A group that only has to be confirmed again still counts.
+    await this.db.rows(`delete from direct_runs d where ($1::uuid is null or d.user_id=$1) and not exists (select 1 from direct_grants g where g.user_id=d.user_id and g.machine_id=d.machine_id)
+      and not exists (select 1 from user_groups ug join group_grants gg using (group_name) where ug.user_id=d.user_id and gg.machine_id=d.machine_id)`, [userId ?? null])
     const lost = await this.db.rows(`select r.id, r.machine_id, r.generation, r.thread_id, r.owner from runs r where r.status in ${ACTIVE} and not r.cancel_requested and ($1::uuid is null or r.owner=$1)
-      and exists (select 1 from thread_machines tm where tm.thread_id=r.thread_id and not exists (select 1 from machine_access a where a.user_id=r.owner and a.machine_id=tm.machine_id))`, [userId ?? null])
+      and (exists (select 1 from thread_machines tm where tm.thread_id=r.thread_id and not exists (select 1 from machine_access a where a.user_id=r.owner and a.machine_id=tm.machine_id))
+        or (r.checkout_id not like 'box:%' and not exists (select 1 from direct_access a where a.user_id=r.owner and a.machine_id=r.machine_id)))`, [userId ?? null])
     for (const r of lost) {
       await this.db.rows('update runs set cancel_requested=true where id=$1', [r.id])
       await this.db.rows(`update approvals set status='revoked' where run_id=$1 and status='pending'`, [r.id])
@@ -86,6 +118,7 @@ export class Service {
     }
     await this.db.rows(`update handoffs h set status='cancelled', error='Access changed.' where status in ('preparing','ready','transferring') and ($1::uuid is null or owner=$1)
       and (not exists (select 1 from machine_access a where a.user_id=h.owner and a.machine_id=(h.target->>'machineId')::uuid)
+        or (h.target->>'checkoutId' not like 'box:%' and not exists (select 1 from direct_access a where a.user_id=h.owner and a.machine_id=(h.target->>'machineId')::uuid))
         or exists (select 1 from thread_machines tm where tm.thread_id=h.thread_id and not exists (select 1 from machine_access a where a.user_id=h.owner and a.machine_id=tm.machine_id)))`, [userId ?? null])
     for (const c of this.clients) {
       if (userId && c.user.id !== userId) continue
@@ -102,9 +135,9 @@ export class Service {
   private terms = new Map<string, { machineId: string; c: Client }>()
   /** Whose terminals each machine was last told to keep. */
   private kept = new Map<string, string>()
-  /** Ends terminals of people without access, also ones nobody is looking at, and after the hub or the machine was away. */
+  /** Ends terminals of people who may not work directly on the machine, also ones nobody is looking at, and after the hub or the machine was away. */
   private async keepTerminals() {
-    const rows = await this.db.rows(`select m.id, array(select a.user_id::text from machine_access a where a.machine_id=m.id order by 1) as owners from machines m where m.id=any($1) and m.inventory->'terminal' is not null`, [this.links.ready()])
+    const rows = await this.db.rows(`select m.id, array(select a.user_id::text from direct_access a where a.machine_id=m.id order by 1) as owners from machines m where m.id=any($1) and m.inventory->'terminal' is not null`, [this.links.ready()])
     for (const r of rows) {
       const now = r.owners.join(); if (this.kept.get(r.id) === now) continue
       this.kept.set(r.id, now)
@@ -126,6 +159,7 @@ export class Service {
     const gone = (message: string) => this.send(c, { t: 'term_gone', machineId, why: 'error', message })
     const r = await this.db.one('select m.inventory from machines m join machine_access a on a.machine_id=m.id where a.user_id=$1 and m.id=$2 and m.revoked_at is null', [owner, machineId])
     if (!r) return gone('That machine is not available to you.')
+    if (!(await this.direct(owner, machineId))) return gone('You may use this machine only for sessions in boxes.')
     if (!this.links.online(machineId)) return this.send(c, { t: 'term_gone', machineId, why: 'offline' })
     if (!(r.inventory as Inventory | null)?.terminal) return gone('This machine cannot open a terminal. Its daemon may need an update.')
     if (c.ws.readyState !== 1) return
@@ -134,7 +168,7 @@ export class Service {
     try {
       const { created } = await this.links.call(machineId, 'terminal.open', { owner, cols: m.cols, rows: m.rows })
       if (created) await this.audit(owner, 'terminal.opened', machineId)
-      if (!(await this.canUse(owner, machineId))) { this.kept.delete(machineId); await this.keepTerminals() } // access ended while it opened
+      if (!(await this.direct(owner, machineId))) { this.kept.delete(machineId); await this.keepTerminals() } // access ended while it opened
     } catch (e: any) { if (this.terms.get(k) === mine) { this.terms.delete(k); this.send(c, this.links.online(machineId) ? { t: 'term_gone', machineId, why: 'error', message: e.message } : { t: 'term_gone', machineId, why: 'offline' }) } }
   }
   /** The browser is gone. The shells go on. */
@@ -290,13 +324,14 @@ export class Service {
     return inv.update ?? { state: inv.selfUpdate ? 'installing' : 'manual' }
   }
   async machines(user: User): Promise<MachineView[]> {
-    const rows = await this.db.rows(`select m.*, exists(select 1 from machine_access a where a.user_id=$1 and a.machine_id=m.id) as granted, exists(select 1 from direct_runs d where d.user_id=$1 and d.machine_id=m.id) as direct from machines m
+    const rows = await this.db.rows(`select m.*, exists(select 1 from machine_access a where a.user_id=$1 and a.machine_id=m.id) as granted, exists(select 1 from direct_access d where d.user_id=$1 and d.machine_id=m.id) as direct from machines m
       where ($2 and m.revoked_at is null) or exists(select 1 from machine_access a where a.user_id=$1 and a.machine_id=m.id) order by m.name`, [user.id, user.isAdmin])
     // Which session made something is shown only to its owner.
-    const made = [...new Set(rows.flatMap((m) => m.granted ? (m.inventory as Inventory | null)?.made?.map((x) => x.thread) ?? [] : []))], own = new Set(made.length ? (await this.db.rows('select id from threads where owner=$1 and id::text=any($2)', [user.id, made])).map((x) => x.id) : [])
+    const made = [...new Set(rows.flatMap((m) => { const i = m.granted ? m.inventory as Inventory | null : null; return [...i?.made ?? [], ...i?.boxes?.list ?? []].map((x) => x.thread) }))], own = new Set(made.length ? (await this.db.rows('select id from threads where owner=$1 and id::text=any($2)', [user.id, made])).map((x) => x.id) : [])
+    const only = (i: Inventory): Inventory => ({ ...i, ...(i.made ? { made: i.made.filter((x: Made) => own.has(x.thread)) } : {}), ...(i.boxes ? { boxes: { ...i.boxes, list: i.boxes.list.filter((x) => own.has(x.thread)) } } : {}) })
     return rows.map((m) => ({
-      id: m.id, name: m.name, online: this.links.online(m.id), revoked: !!m.revoked_at, lastSeen: m.last_seen, fingerprint: m.fingerprint, granted: m.granted, direct: m.granted && (user.isAdmin || m.direct), update: this.updateOf(this.links.online(m.id), m.inventory),
-      inventory: m.granted ? m.inventory?.made ? { ...m.inventory, made: m.inventory.made.filter((x: Made) => own.has(x.thread)) } : m.inventory : m.inventory && { ...m.inventory, checkouts: [], profiles: m.inventory.profiles.map(({ limits: _, ...p }: Profile) => p) },
+      id: m.id, name: m.name, online: this.links.online(m.id), revoked: !!m.revoked_at, lastSeen: m.last_seen, fingerprint: m.fingerprint, granted: m.granted, direct: m.direct, update: this.updateOf(this.links.online(m.id), m.inventory),
+      inventory: !m.inventory ? null : m.granted ? only(m.inventory) : { ...only(m.inventory), checkouts: [], profiles: m.inventory.profiles.map(({ limits: _, ...p }: Profile) => p) },
     }))
   }
   async threads(user: string, search = '', id?: string): Promise<ThreadSummary[]> {
@@ -337,29 +372,60 @@ export class Service {
         on conflict (owner,machine_id,checkout_id) do update set key=excluded.key returning id`, [user, c.project, c.projectId, machineId, c.id, c.path, start?.profileId ?? null, start?.model ?? null], q)
     return mine!.id as string
   }
+  private async machine(user: string, id: string) { return await this.db.one('select m.* from machines m join machine_access a on a.machine_id=m.id where a.user_id=$1 and m.id=$2 and m.revoked_at is null', [user, id]) ?? fail(404, 'That machine is not available to you.') }
   private async folder(user: string, machineId: string, checkoutId: string) {
-    const m = await this.db.one('select m.* from machines m join machine_access a on a.machine_id=m.id where a.user_id=$1 and m.id=$2 and m.revoked_at is null', [user, machineId])
-    if (!m) return fail(404, 'That machine is not available to you.')
-    const inv = m.inventory as Inventory | null
+    const inv = (await this.machine(user, machineId)).inventory as Inventory | null
     return { inv, c: inv?.checkouts.find((x) => x.id === checkoutId) ?? fail(409, 'That folder is no longer among the projects of the machine.') }
   }
   async addProject(user: User, machineId: string, checkoutId: string) {
-    const { c } = await this.folder(user.id, machineId, checkoutId), id = await this.db.tx((q) => this.projectFor(q, user.id, machineId, c, null))
+    const { c } = await this.folder(user.id, machineId, checkoutId); await this.mustDirect(user.id, machineId)
+    const id = await this.db.tx((q) => this.projectFor(q, user.id, machineId, c, null))
+    this.poke(user.id); return id
+  }
+  /** One whose sessions run in boxes. It has no folder on the machine. */
+  async addBoxProject(user: User, b: { machineId: string; name: string; repos: string[]; image?: string | null }) {
+    const m = await this.machine(user.id, b.machineId), why = noBoxes(m as any), repos = checkRepos(b.repos), image = checkImage(b.image), id = randomUUID(); if (why) return fail(409, why)
+    await this.db.tx(async (q) => {
+      await q.query(`insert into projects(id,owner,name,key,machine_id,checkout_id,path,place,repos,image) values ($1,$2,$3,$4,$5,$4,'','box',$6,$7)`, [id, user.id, b.name, boxOf(id), m.id, JSON.stringify(repos), image])
+      await this.audit(user.id, 'project.created', id, { name: b.name, machine: m.id, place: 'box', repos, image }, q)
+    })
     this.poke(user.id); return id
   }
   async editProject(user: User, id: string, b: ProjectEdit) {
-    const old = await this.project(user.id, id), same = b.machineId === old.machineId && b.checkoutId === old.checkoutId
+    const old = await this.project(user.id, id), place = b.place ?? old.place, box = place === 'box', checkoutId = box ? boxOf(id) : b.checkoutId, same = b.machineId === old.machineId && checkoutId === old.checkoutId
+    if (!box && boxed(checkoutId)) return fail(400, 'Choose a folder for this project.')
+    const at = async () => { if (!box) return this.folder(user.id, b.machineId, checkoutId); const inv = (await this.machine(user.id, b.machineId)).inventory as Inventory | null; return { inv, c: placeOf(inv, checkoutId)! } }
     // A folder that is gone may stay the default while other things change, but it cannot be chosen.
-    const f = same && !(await this.canUse(user.id, b.machineId)) ? null : same ? await this.folder(user.id, b.machineId, b.checkoutId).catch(() => null) : await this.folder(user.id, b.machineId, b.checkoutId)
+    const f = same && !(await this.canUse(user.id, b.machineId)) ? null : same ? await at().catch(() => null) : await at()
+    if (!same && !box) await this.mustDirect(user.id, b.machineId)
+    if (!same && box) { const why = noBoxes(await this.machine(user.id, b.machineId) as any); if (why) return fail(409, why) }
     const p = b.profileId ? f?.inv?.profiles.find((x) => x.id === b.profileId) : undefined
     if (f && b.profileId && !p) return fail(409, 'That login is no longer configured on the machine.')
     if (b.model && (!b.profileId || (p && !p.models.includes(b.model)))) return fail(400, 'That model is not offered by this login.')
     if (p) this.checkPermission(p, b.permission)
-    await this.db.rows('update projects set name=$2, machine_id=$3, checkout_id=$4, path=coalesce($5,path), key=coalesce($6,key), profile_id=$7, model=$8, permission=$9, worktree=coalesce($10,worktree), setup=coalesce($11,setup), copy=coalesce($12,copy), parallel=coalesce($13,parallel) where id=$1',
-      [id, b.name, b.machineId, b.checkoutId, f?.c.path ?? null, f?.c.projectId ?? null, b.profileId, b.model, b.permission, b.worktree ?? null, b.setup ?? null, b.copy ?? null, b.parallel ?? null]).catch((e) => e.code === '23505' ? fail(409, 'Another project already has that folder.') : Promise.reject(e))
-    if (b.permission !== old.permission) await this.audit(user.id, 'project.permission', id, { permission: b.permission })
-    if (b.setup !== undefined && b.setup !== old.setup) await this.audit(user.id, 'project.setup', id, { setup: b.setup })
+    const now = { place, repos: b.repos ? checkRepos(b.repos) : old.repos, image: b.image === undefined ? old.image : checkImage(b.image), logins: b.logins ? [...new Set(b.logins)] : b.logins === undefined ? old.logins : null }
+    const changed = (['place', 'repos', 'image', 'logins'] as const).filter((k) => JSON.stringify(now[k]) !== JSON.stringify(old[k]))
+    // The same id can be another login elsewhere, or none.
+    if (now.logins && f && (changed.includes('logins') || (box && !same)) && !now.logins.every((l) => f.inv?.profiles.some((x) => x.id === l))) return fail(409, 'Not all logins of this project are configured on the machine. Choose again which ones its boxes get.')
+    if (box && p) { const why = barred(now.logins, p); if (why) return fail(409, why) }
+    await this.db.tx(async (q) => {
+      await q.query(`update projects set name=$2, machine_id=$3, checkout_id=$4, path=coalesce($5,path), key=coalesce($6,key), profile_id=$7, model=$8, permission=$9, worktree=coalesce($10,worktree), setup=coalesce($11,setup), copy=coalesce($12,copy), parallel=coalesce($13,parallel),
+          folder_key=case when $14='machine' then null when place='machine' then key else folder_key end, place=$14, repos=$15, image=$16, logins=$17 where id=$1`,
+        [id, b.name, b.machineId, checkoutId, box ? '' : f?.c.path ?? null, f?.c.projectId ?? null, b.profileId, b.model, b.permission, b.worktree ?? null, b.setup ?? null, b.copy ?? null, b.parallel ?? null, place, JSON.stringify(now.repos), now.image, now.logins && JSON.stringify(now.logins)])
+      for (const k of changed) await this.audit(user.id, 'project.' + k, id, { [k]: now[k] }, q)
+      if (b.permission !== old.permission) await this.audit(user.id, 'project.permission', id, { permission: b.permission }, q)
+      if (b.setup !== undefined && b.setup !== old.setup) await this.audit(user.id, 'project.setup', id, { setup: b.setup }, q)
+    }).catch((e) => e.code === '23505' ? fail(409, 'Another project already has that folder.') : Promise.reject(e))
     this.poke(user.id)
+  }
+  /** The public half of the SSH key with which its boxes get the repositories. Each machine has its own. */
+  async projectKey(user: User, id: string) {
+    const p = await this.project(user.id, id), m = await this.machine(user.id, p.machineId)
+    if (!this.links.online(m.id)) return fail(409, `${m.name} is offline. The key is made there.`)
+    const why = noBoxes(m as any); if (why) return fail(409, why)
+    const r = await this.remote(this.links.call(m.id, 'box.key', { key: boxOf(p.id) }, 60_000))
+    await this.machine(user.id, p.machineId) // access can be removed while the machine is answering
+    return r
   }
   /** Only the entry on the hub. The folder on the machine stays. */
   async removeProject(user: User, id: string) {
@@ -369,7 +435,8 @@ export class Service {
   }
 
   private async repo(user: User, id: string) {
-    const p = await this.project(user.id, id), { inv } = await this.folder(user.id, p.machineId, p.checkoutId)
+    const p = await this.project(user.id, id); if (p.place === 'box') return fail(409, 'This project has no folder on the machine. Its repositories are in the boxes of its sessions.')
+    const { inv } = await this.folder(user.id, p.machineId, p.checkoutId); await this.mustDirect(user.id, p.machineId)
     if (!this.links.online(p.machineId)) return fail(409, 'The machine is offline.')
     if (!inv?.branches) return fail(409, 'Update the daemon on this machine to see branches.')
     return p
@@ -390,6 +457,7 @@ export class Service {
   private async withTrees(user: User, id: string) {
     const m = await this.db.one('select m.name, m.inventory from machines m join machine_access a on a.machine_id=m.id where a.user_id=$1 and m.id=$2 and m.revoked_at is null', [user.id, id])
     if (!m) return fail(404, 'That machine is not available to you.')
+    await this.mustDirect(user.id, id)
     if (!this.links.online(id)) return fail(409, `${m.name} is offline.`)
     if (!(m.inventory as Inventory | null)?.trees) return fail(409, `Update the daemon on ${m.name} to see its worktrees.`)
   }
@@ -424,7 +492,8 @@ export class Service {
   private async revive(user: string, threadId: string) {
     const s = await this.db.one('select s.*, t.title, t.parent, m.inventory from threads t join segments s on s.id=t.segment_id join machines m on m.id=s.machine_id join machine_access a on a.machine_id=m.id and a.user_id=$2 where t.id=$1 and s.worktree and m.revoked_at is null', [threadId, user])
     const inv = s?.inventory as Inventory | null; if (!s || !inv?.worktrees || inv.checkouts.some((c) => c.id === s.checkout_id) || !this.links.online(s.machine_id)) return
-    const p = (await this.projects(user)).find((p) => p.id === s.parent), c = p && inv.checkouts.find((c) => p.machineId === s.machine_id ? c.id === p.checkoutId : !c.worktree && c.projectId === p.key)
+    const p = (await this.projects(user)).find((p) => p.id === s.parent), key = p?.place === 'box' ? (await this.db.one('select folder_key from projects where id=$1', [p.id]))?.folder_key : p?.key // it may be for boxes by now
+    const c = p && inv.checkouts.find((c) => p.place === 'machine' && p.machineId === s.machine_id ? c.id === p.checkoutId : !c.worktree && c.projectId === key)
     if (!c) return // said when the message is sent
     const l = await this.remote(this.links.call(s.machine_id, 'worktree.look', { checkoutId: c.id }, 90_000)); if (l.why) return fail(409, l.why)
     await this.remote(this.links.call(s.machine_id, 'worktree.create', { id: s.checkout_id, checkoutId: c.id, name: s.title.slice(0, 200), again: true, from: l.branches.includes(s.branch) ? s.branch : null, setup: setupFor(p) }, 330_000))
@@ -439,12 +508,13 @@ export class Service {
     return rows.map((s) => ({ id: s.id, projectId: s.project, project: s.project_name, name: s.name, prompt: s.prompt, rule: s.rule, zone: s.zone, targets: s.targets, permission: s.permission, tidy: s.tidy, enabled: s.enabled, nextAt: s.next_at,
       runs: s.runs.map((r: any): ScheduleRun => ({ id: r.id, at: Date.parse(r.at), machineId: r.machine_id, status: r.status, threadId: r.thread_id, error: r.error, outcome: r.outcome })) }))
   }
-  /** Where a schedule works on a machine: the project's folder, or the clone of the same repository there. Without a project, the home directory. */
+  /** Where a schedule works on a machine: a new box, the project's folder, or the clone of the same repository there. Without a project, the home directory. */
   private async placeFor(user: string, p: ProjectView | null, machineId: string) {
     const m = await this.db.one('select m.* from machines m join machine_access a on a.machine_id=m.id where a.user_id=$1 and m.id=$2 and m.revoked_at is null', [user, machineId])
     if (!m) return fail(404, 'The machine is not available to you.')
-    const inv = m.inventory as Inventory | null, own = p?.machineId === machineId, c = !p ? placeOf(inv, HOME) : inv?.checkouts.find((x) => own ? x.id === p.checkoutId : x.projectId === p.key && !x.worktree)
-    return { m, own, profiles: inv?.profiles ?? [], c: c ?? fail(409, p ? `${p.name} has no folder on ${m.name}.` : noHome(m.name)) }
+    const box = p?.place === 'box'; if (!box) await this.mustDirect(user, machineId); else { const why = noBoxes(m as any); if (why) return fail(409, why) }
+    const inv = m.inventory as Inventory | null, own = p?.machineId === machineId, c = !p ? placeOf(inv, HOME) : box ? placeOf(inv, BOX) : inv?.checkouts.find((x) => own ? x.id === p.checkoutId : x.projectId === p.key && !x.worktree)
+    return { m, own, profiles: inv?.profiles ?? [], logins: box ? p.logins : null, c: c ?? fail(409, p ? `${p.name} has no folder on ${m.name}.` : noHome(m.name)) }
   }
   async saveSchedule(user: User, id: string | null, b: ScheduleEdit) {
     const p = b.projectId ? await this.project(user.id, b.projectId) : null, old = id ? await this.db.one('select * from schedules where id=$1 and owner=$2', [id, user.id]) ?? fail(404, 'This schedule no longer exists.') : null
@@ -452,7 +522,7 @@ export class Service {
     if (new Set(b.targets.map((t) => t.machineId)).size !== b.targets.length) return fail(400, 'Each machine can be chosen once.')
     // A schedule can always be paused, also when one of its machines is gone.
     if (b.enabled) for (const t of b.targets) {
-      const { m, profiles } = await this.placeFor(user.id, p, t.machineId), l = profiles.find((x) => x.id === t.profileId)
+      const { m, profiles, logins } = await this.placeFor(user.id, p, t.machineId), l = profiles.find((x) => x.id === t.profileId), why = l && barred(logins, l); if (why) return fail(409, why)
       if (t.profileId && !l) return fail(409, `That login is no longer configured on ${m.name}.`)
       if (t.model && !l?.models.includes(t.model)) return fail(400, 'That model is not offered by this login.')
       if (l) this.checkPermission(l, b.permission)
@@ -502,8 +572,8 @@ export class Service {
     try {
       // Too late is worse than not at all: a morning report should not appear in the evening.
       if (r.at < Date.now() - PATIENCE) return await set('failed', r.error ?? 'The hub was not running at that time.')
-      const t = r.target as ScheduleTarget, p = r.project ? await this.project(r.owner, r.project) : null, { own, profiles, c, m } = await this.placeFor(r.owner, p, t.machineId)
-      const wanted = t.profileId ?? (own ? p!.profileId : null), l = wanted ? profiles.find((x) => x.id === wanted) : profiles.find((x) => x.status === 'ready')
+      const t = r.target as ScheduleTarget, p = r.project ? await this.project(r.owner, r.project) : null, { own, profiles, logins, c, m } = await this.placeFor(r.owner, p, t.machineId)
+      const wanted = t.profileId ?? (own ? p!.profileId : null), l = wanted ? profiles.find((x) => x.id === wanted) : profiles.find((x) => x.status === 'ready' && !barred(logins, x))
       if (!l) return await set('pending', wanted ? `That login is no longer configured on ${m.name}.` : `No login is ready on ${m.name}.`)
       const usual = own && (!p!.profileId || p!.profileId === l.id) ? p! : null, model = t.model ?? (usual?.model && l.models.includes(usual.model) ? usual.model : null)
       const thread = await this.create({ id: r.owner }, { machineId: t.machineId, checkoutId: c.id, profileId: l.id, model }, { text: r.prompt, actionId: 'schedule-' + r.id, model, mode: 'default', attachments: [] }, r.permission ?? usual?.permission ?? null, p?.id, r.name)
@@ -522,14 +592,21 @@ export class Service {
   private async resolveTarget(user: string, target: Target, needReady = true, q?: Q, effort?: string | null) {
     const m = await this.db.one('select m.* from machines m join machine_access a on a.machine_id=m.id where a.user_id=$1 and m.id=$2 and m.revoked_at is null', [user, target.machineId], q)
     if (!m) return fail(404, 'That machine is not available to you.')
+    const box = boxed(target.checkoutId); if (needReady && !box) await this.mustDirect(user, m.id, q)
     const inv = m.inventory as Inventory | null, p = inv?.profiles.find((x) => x.id === target.profileId), c = placeOf(inv, target.checkoutId)
     if (!p) return fail(409, 'That login is no longer configured on the machine.')
     if (!c) return fail(409, target.checkoutId === HOME ? noHome(m.name) : 'The folder of this session is no longer on the machine. If it was a worktree, it was deleted, perhaps with its branch.')
     if (needReady && !this.links.online(m.id)) return fail(409, `${m.name} is offline. Nothing was sent.`)
+    if (needReady && box) { const why = noBoxes(m as any); if (why) return fail(409, why) }
     if (needReady && p.status !== 'ready') return fail(409, `${p.label} on ${m.name} is not ready. ${p.fix ?? ''}`.trim())
     if (target.model && !p.models.includes(target.model)) return fail(400, 'That model is not offered by this login.')
     if (effort && !effortsOf(p, target.model).includes(effort)) return fail(400, 'That effort level is not offered by this model.')
     return { m, p, c, label: { machine: m.name, adapter: p.adapter, profile: p.label, model: target.model ?? null, simulated: p.simulated } satisfies TargetLabel }
+  }
+  /** What the box of a session is made with, as its project says now. */
+  private async boxSpec(q: Q, owner: string, project: string | null, login: { id: string; label: string }): Promise<BoxSpec> {
+    const p = project ? await this.db.one('select id, repos, image, setup, logins from projects where id=$1', [project], q) : null, why = barred(p?.logins, login); if (why) return fail(403, why)
+    return { repos: p?.repos ?? [], image: p?.image ?? null, setup: p?.setup ?? '', logins: p?.logins ?? null, key: p ? boxOf(p.id) : 'free-' + owner }
   }
   private checkPermission(p: Profile, permission: Permission | null | undefined) {
     if (permission && !p.permission) return fail(400, 'Update the daemon on that machine to set permissions.')
@@ -545,6 +622,10 @@ export class Service {
   async create(user: { id: string }, target: Target, msg: Draft, permission: Permission | null = null, projectId?: string | null, name?: string, /** Works in a new worktree of the folder, from a branch or from what the folder is at. */ tree?: { from: string | null; /** What to call it. */ name?: string } | null, /** The sub-session that this becomes. */ sub?: string) {
     const again = await this.db.one('select thread_id from runs where owner=$1 and client_action_id=$2', [user.id, msg.actionId])
     if (again) return again.thread_id as string
+    const box = target.checkoutId === BOX
+    if (!box && boxed(target.checkoutId)) return fail(400, 'A new session cannot use the box of another one.')
+    if (box && sub) return fail(400, 'Sub-sessions cannot run in boxes yet.')
+    if (box && tree) return fail(400, 'A session in a box cannot start in a worktree. It has its own copy of the repositories.')
     const base = await this.resolveTarget(user.id, target, true, undefined, msg.effort)
     this.checkPermission(base.p, permission)
     if (projectId) await this.project(user.id, projectId)
@@ -552,9 +633,10 @@ export class Service {
     const line = first && !isImage(first) ? first.name as string : msg.text.trim().split('\n')[0]!, title = name ?? ((line.length > 80 ? line.slice(0, 79).trimEnd() + '…' : line) || 'Image')
     const made = tree ? await this.addWorktree(user.id, base, target, msg.actionId, title, tree, projectId) : null
     const run = await this.guard(async () => { const r = made ? await this.resolveTarget(user.id, { ...target, checkoutId: made }, true, undefined, msg.effort) : base; return this.db.tx(async (q) => {
-      const t = (await this.db.one('insert into threads(owner,title,parent) values ($1,$2,$3) returning id', [user.id, title, target.checkoutId === HOME ? null : projectId ?? await this.projectFor(q, user.id, base.m.id, base.c, target)], q))!
+      const t = (await this.db.one('insert into threads(owner,title,parent) values ($1,$2,$3) returning id', [user.id, title, target.checkoutId === HOME ? null : box ? projectId ?? null : projectId ?? await this.projectFor(q, user.id, base.m.id, base.c, target)], q))!
       if (sub && !(await this.db.one(`update subs set thread_id=$2, status='running', note=null where id=$1 and status='queued' returning id`, [sub, t.id], q))) return fail(409, 'This was stopped before it started.')
-      await this.addSegment(q, t.id, r, target.model, null, permission)
+      await this.addSegment(q, t.id, box ? { ...r, c: { ...r.c, id: boxOf(t.id) } } : r, target.model, null, permission)
+      if (target.checkoutId === HOME) await this.audit(user.id, 'system.started', t.id, { machine: base.m.id }, q)
       if (permission) await this.audit(user.id, 'permission', t.id, { permission }, q)
       const run = await this.beginRun(q, user.id, t.id, msg)
       return run.duplicate ? fail(409, 'This message was already sent.') : run // without leaving an empty session behind
@@ -576,7 +658,7 @@ export class Service {
   }
   async setupOf(user: string, project: string | null) { return setupFor((await this.projects(user)).find((p) => p.id === project)) }
   async lookWorktree(user: User, machineId: string, checkoutId: string) {
-    const { inv, c } = await this.folder(user.id, machineId, checkoutId)
+    const { inv, c } = await this.folder(user.id, machineId, checkoutId); await this.mustDirect(user.id, machineId)
     if (!inv?.worktrees) return fail(409, 'Update the daemon on this machine to use worktrees.')
     const r = await this.remote(this.links.call(machineId, 'worktree.look', { checkoutId: c.id }, 90_000))
     await this.folder(user.id, machineId, checkoutId) // access can be removed while the machine is answering
@@ -586,8 +668,9 @@ export class Service {
   async message(user: { id: string }, threadId: string, msg: Draft, queued = false) {
     await this.thread(user.id, threadId)
     if (await this.db.one('select 1 from runs where owner=$1 and client_action_id=$2', [user.id, msg.actionId])) return
-    await this.subs.restore(user.id, threadId); await this.revive(user.id, threadId)
-    const s = (await this.db.one('select s.* from threads t join segments s on s.id=t.segment_id where t.id=$1', [threadId]))!
+    const at = () => this.db.one('select s.* from threads t join segments s on s.id=t.segment_id where t.id=$1', [threadId]), was = (await at())!
+    if (!boxed(was.checkout_id)) { await this.mustDirect(user.id, was.machine_id); await this.subs.restore(user.id, threadId); await this.revive(user.id, threadId) }
+    const s = (await at())!
     await this.resolveTarget(user.id, { machineId: s.machine_id, checkoutId: s.checkout_id, profileId: s.profile_id, model: msg.model }, true, undefined, msg.effort)
     const run = await this.guard(() => this.db.tx(async (q) => {
       await this.thread(user.id, threadId, q, true)
@@ -628,23 +711,25 @@ export class Service {
   private async beginRun(q: Q, owner: string, threadId: string, msg: Draft, expectSegment?: string) {
     const dup = await this.db.one('select id from runs where owner=$1 and client_action_id=$2', [owner, msg.actionId], q)
     if (dup) return { duplicate: true as const, threadId }
-    const t = (await this.db.one('update threads set generation=generation+1, archived=false where id=$1 returning generation, segment_id', [threadId], q))!
+    const t = (await this.db.one('update threads set generation=generation+1, archived=false where id=$1 returning generation, segment_id, parent', [threadId], q))!
+    if (this.deleting.has(threadId)) return fail(409, 'This session is being deleted.')
     if (expectSegment && t.segment_id !== expectSegment) return fail(409, 'The destination changed. Review it and send again.')
     if (await this.db.one(`select 1 from handoffs where thread_id=$1 and status='transferring'`, [threadId], q)) return fail(409, 'A handoff is in progress.')
-    const s = (await this.db.one('select * from segments where id=$1', [t.segment_id], q))!
+    const s = (await this.db.one('select * from segments where id=$1', [t.segment_id], q))!, box = boxed(s.checkout_id) ? await this.boxSpec(q, owner, t.parent, { id: s.profile_id, label: s.profile_label }) : undefined
     const r = (await this.db.one(`insert into runs(thread_id,segment_id,machine_id,checkout_id,owner,generation,client_action_id,status) values ($1,$2,$3,$4,$5,$6,$7,'dispatching') returning id`,
       [threadId, s.id, s.machine_id, s.checkout_id, owner, t.generation, msg.actionId], q))!
     const files = await this.claim(q, owner, threadId, msg.attachments, s.machine_id)
     const ev = (await this.append(q, threadId, r.id, written(msg, files)))!
     if (msg.subs) await q.query('update subs set told=true, asked=false where id=any($1)', [msg.subs])
-    return { duplicate: false as const, threadId, owner, ev, s, runId: r.id as string, generation: t.generation as number, msg, files }
+    return { duplicate: false as const, threadId, owner, ev, s, box, runId: r.id as string, generation: t.generation as number, msg, files }
   }
   private async dispatch(r: Extract<Awaited<ReturnType<Service['beginRun']>>, { duplicate: false }>) {
     this.publish(r.owner, r.threadId, [r.ev]); this.poke(r.owner)
     const s = r.s, m = (await this.db.one(`select m.inventory->'subs' as able, exists(select 1 from subs where thread_id=$2) as sub from machines m where m.id=$1`, [s.machine_id, r.threadId]))!
     const prompt = (s.pending_context ? `${s.pending_context}\n\n# Current instruction from the user\n\n${r.msg.text}` : r.msg.text) + (m.sub && r.generation === 1 ? '\n\n' + NOTE : '')
     try {
-      await this.links.call(s.machine_id, 'run.start', { runId: r.runId, threadId: r.threadId, generation: r.generation, checkoutId: s.checkout_id, profileId: s.profile_id, model: s.model, nativeId: s.native_id, prompt, mode: r.msg.mode, effort: r.msg.effort, permission: s.permission, ...await this.contents(r.files), ...(m.able && !m.sub && r.msg.mode !== 'plan' && s.checkout_id !== HOME ? { tools: true } : {}) })
+      const contents = await this.contents(r.files); if (r.box) await this.keeping.get(s.machine_id) // the machine may be deleting boxes it was not told about
+      await this.links.call(s.machine_id, 'run.start', { runId: r.runId, threadId: r.threadId, generation: r.generation, checkoutId: s.checkout_id, profileId: s.profile_id, model: s.model, nativeId: s.native_id, prompt, mode: r.msg.mode, effort: r.msg.effort, permission: s.permission, ...contents, ...(m.able && !m.sub && r.msg.mode !== 'plan' && s.checkout_id !== HOME && !r.box ? { tools: true } : {}), ...(r.box ? { box: r.box } : {}) })
       await this.db.rows(`update runs set status='running' where id=$1 and status='dispatching'`, [r.runId])
       await this.enforce(r.owner) // access may have changed between the check and the launch
     } catch (e: any) {
@@ -675,7 +760,8 @@ export class Service {
     await this.db.tx(async (q) => {
       const t = await this.thread(user.id, threadId, q, true)
       if ((await this.db.one('select count(*)::int as n from queued where thread_id=$1', [threadId], q))!.n >= 20) return fail(409, 'Twenty messages are waiting already.')
-      const files = await this.claim(q, user.id, threadId, msg.attachments, (await this.db.one('select machine_id from segments where id=$1', [t.segment_id], q))!.machine_id)
+      const s = (await this.db.one('select machine_id, checkout_id from segments where id=$1', [t.segment_id], q))!; if (!boxed(s.checkout_id)) await this.mustDirect(user.id, s.machine_id, q)
+      const files = await this.claim(q, user.id, threadId, msg.attachments, s.machine_id)
       await q.query('insert into queued(thread_id,owner,segment_id,message) values ($1,$2,$3,$4) on conflict do nothing', [threadId, user.id, t.segment_id, { ...msg, files }])
     })
     // Most are with the agent at once, so they are not shown as waiting first.
@@ -703,11 +789,11 @@ export class Service {
     return p
   }
   private async drainNow(threadId: string): Promise<void> {
-    const l = await this.db.rows(`select qd.*, t.segment_id as current, r.id as run, r.machine_id, r.generation, r.resume, r.cancel_requested, r.status as last from queued qd join threads t on t.id=qd.thread_id left join lateral (select * from runs where thread_id=t.id order by generation desc limit 1) r on true where qd.thread_id=$1 and paused is null order by qd.id`, [threadId]), r = l[0]
+    const l = await this.db.rows(`select qd.*, t.segment_id as current, r.id as run, r.machine_id, r.checkout_id, r.generation, r.resume, r.cancel_requested, r.status as last from queued qd join threads t on t.id=qd.thread_id left join lateral (select * from runs where thread_id=t.id order by generation desc limit 1) r on true where qd.thread_id=$1 and paused is null order by qd.id`, [threadId]), r = l[0]
     if (!r || r.resume || ['dispatching', 'unknown'].includes(r.last)) return
     if (r.last === 'running') {
       if (r.cancel_requested) return
-      await this.thread(r.owner, threadId)
+      await this.thread(r.owner, threadId); if (!boxed(r.checkout_id) && !(await this.direct(r.owner, r.machine_id))) return // about to be stopped
       // The daemon reports `said` once the agent has read one, which takes it out of here. Until then it stays, and if the turn ends first, it is treated like any other.
       for (const x of l) {
         if (x.given === r.run) continue
@@ -730,16 +816,16 @@ export class Service {
   /** Has the machine look for projects again. Older daemons would drop the connection over an unknown request, so they are not asked. */
   async scanProjects(user: User, machineId: string) { if (await this.findsProjects(user, machineId)) await this.remote(this.links.call(machineId, 'projects.scan', {})) }
   async folders(user: User, machineId: string, path: string) {
-    if (!(await this.findsProjects(user, machineId))) return fail(409, 'Folders on this machine cannot be browsed. Update its daemon, or check its projects folder.')
+    await this.mustDirect(user.id, machineId); if (!(await this.findsProjects(user, machineId))) return fail(409, 'Folders on this machine cannot be browsed. Update its daemon, or check its projects folder.')
     return this.remote(this.links.call(machineId, 'folders.list', { path }))
   }
   async createFolder(user: User, machineId: string, b: { name: string; in: string }) {
-    if (!(await this.findsProjects(user, machineId))) return fail(409, 'Folders cannot be created on this machine. Update its daemon, or check its projects folder.')
+    await this.mustDirect(user.id, machineId); if (!(await this.findsProjects(user, machineId))) return fail(409, 'Folders cannot be created on this machine. Update its daemon, or check its projects folder.')
     await this.remote(this.links.call(machineId, 'folders.create', b))
     await this.audit(user.id, 'folder.created', machineId, b)
   }
   async createProject(user: User, machineId: string, b: { name: string; in: string }) {
-    if (!(await this.findsProjects(user, machineId))) return fail(409, 'Projects cannot be created on this machine. Update its daemon, or check its projects folder.')
+    await this.mustDirect(user.id, machineId); if (!(await this.findsProjects(user, machineId))) return fail(409, 'Projects cannot be created on this machine. Update its daemon, or check its projects folder.')
     const r = await this.remote(this.links.call(machineId, 'projects.create', b))
     await this.audit(user.id, 'project.created', machineId, b)
     return r
@@ -750,21 +836,69 @@ export class Service {
   }
   async files(user: User, machineId: string, checkoutId: string, query: string) {
     if (!(await this.canUse(user.id, machineId))) return fail(404, 'Not found.')
+    if (checkoutId === BOX) return { files: [] } // made with the first message
+    if (!boxed(checkoutId)) await this.mustDirect(user.id, machineId)
+    else if (!(await this.db.one(`select 1 from threads t join segments s on s.id=t.segment_id where ${VISIBLE} and s.machine_id=$2 and s.checkout_id=$3`, [user.id, machineId, checkoutId]))) return fail(404, 'Not found.')
     return this.remote(this.links.call(machineId, 'files.search', { checkoutId, query }))
   }
 
-  /** Removes the hub's record: messages, images and history. Files and native sessions on machines are not touched. */
-  async remove(user: User, threadId: string) {
-    await this.db.tx(async (q) => {
+  /** Sessions whose box is being deleted. No turn starts in them meanwhile. */
+  private deleting = new Set<string>()
+  /** Removes the hub's record: messages, images and history. Files and native sessions on machines are not touched, except that a box goes along: now, or once its machine is back.
+   * Returns what would be lost in the box instead, if there is something and it is not forced. */
+  async remove(user: User, threadId: string, force = false): Promise<BoxRepo[] | null> {
+    await this.thread(user.id, threadId)
+    if (this.deleting.has(threadId)) return fail(409, 'This session is being deleted already.')
+    const idle = async (q: Q) => {
       const t = await this.thread(user.id, threadId, q, true)
       if (await this.db.one(`select 1 from runs where thread_id=$1 and status in ${ACTIVE}`, [t.id], q)) return fail(409, 'A turn is still running. Stop it before deleting the session.')
       if (await this.db.one(`select 1 from handoffs where thread_id=$1 and status='transferring'`, [t.id], q)) return fail(409, 'This session is moving. Try again when that has finished.')
-      await q.query(`update subs set status='stopped', note='The user deleted it.' where thread_id=$1 and status not in ('merged','empty')`, [t.id])
-      await this.db.rows('delete from threads where id=$1', [t.id], q)
-      await this.audit(user.id, 'thread.deleted', t.id, null, q)
-    })
+      return t
+    }
+    this.deleting.add(threadId)
+    try {
+      await this.db.tx(idle) // waits for a message that is just being sent, and then sees its turn
+      const s = (await this.db.one('select s.machine_id, s.checkout_id, m.inventory from threads t join segments s on s.id=t.segment_id join machines m on m.id=s.machine_id where t.id=$1', [threadId]))!
+      let box: 'deleted' | 'later' | null = boxed(s.checkout_id) ? 'later' : null
+      if (box && this.links.online(s.machine_id) && (s.inventory as Inventory | null)?.boxes?.ready) {
+        const r = await this.remote(this.links.call(s.machine_id, 'box.delete', { thread: threadId, force }, 120_000)).catch((e) => force && e.status === 502 ? null : Promise.reject(e))
+        if (r && !r.gone && !force) return r.repos
+        if (r?.gone) box = 'deleted'
+      }
+      await this.db.tx(async (q) => {
+        const t = await idle(q)
+        await q.query(`update subs set status='stopped', note='The user deleted it.' where thread_id=$1 and status not in ('merged','empty')`, [t.id])
+        await this.db.rows('delete from threads where id=$1', [t.id], q)
+        await this.audit(user.id, 'thread.deleted', t.id, box && { box, force }, q)
+      })
+      if (box === 'later') this.swept.delete(s.machine_id)
+    } finally { this.deleting.delete(threadId) }
     for (const c of this.clients) if (c.user.id === user.id && c.subs.delete(threadId)) this.send(c, { t: 'removed', threadId })
-    this.poke(user.id)
+    this.poke(user.id); return null
+  }
+  /** Machines that know which boxes to keep, and those being told. */
+  private swept = new Set<string>(); private keeping = new Map<string, Promise<void>>()
+  /** Has a machine delete the boxes of sessions that were deleted while it was away. What is missing in the list is deleted, so it is complete or not sent at all, and turns in new boxes wait until the machine is done. */
+  private keepBoxes(id: string): Promise<void> {
+    const now = this.keeping.get(id); if (now || this.swept.has(id)) return now ?? Promise.resolve()
+    this.swept.add(id)
+    const p = (async () => {
+      if (!((await this.db.one('select inventory from machines where id=$1', [id]))?.inventory as Inventory | null)?.boxes?.ready) { this.swept.delete(id); return }
+      // All sessions of all people. A machine that was disconnected and enrolled again still has the boxes from before under its old entry, so those are in it too.
+      const most = 100_000, l = await this.db.rows(`select distinct s.thread_id from segments s join machines m on m.id=s.machine_id where s.checkout_id like 'box:%' and (m.id=$1 or m.revoked_at is not null) limit $2`, [id, most + 1])
+      if (l.length > most) return console.error('boxes: too many sessions to tell a machine which boxes to keep')
+      await this.links.call(id, 'box.keep', { threads: l.map((x) => x.thread_id) }, 600_000)
+    })().catch((e) => console.error('boxes:', e.message)).finally(() => this.keeping.delete(id))
+    this.keeping.set(id, p); return p
+  }
+  /** Ends what still runs in the box, such as servers. The next turn starts it again. */
+  async stopBox(user: User, threadId: string) {
+    const t = await this.thread(user.id, threadId), s = (await this.db.one('select s.machine_id, s.checkout_id, m.name, m.inventory from segments s join machines m on m.id=s.machine_id where s.id=$1', [t.segment_id]))!
+    if (!boxed(s.checkout_id)) return fail(409, 'This session does not run in a box.')
+    if (await this.db.one(`select 1 from runs where thread_id=$1 and status in ${ACTIVE}`, [t.id])) return fail(409, 'A turn is still running. Stop it first.')
+    if (!this.links.online(s.machine_id)) return fail(409, `${s.name} is offline.`)
+    const why = noBoxes(s as any); if (why) return fail(409, why)
+    await this.remote(this.links.call(s.machine_id, 'box.stop', { thread: t.id }, 60_000))
   }
 
   async stop(user: { id: string }, threadId: string) {
@@ -781,6 +915,7 @@ export class Service {
     await this.thread(user.id, a.thread_id)
     const r = await this.db.one('select r.*, t.generation as current from runs r join threads t on t.id=r.thread_id where r.id=$1', [a.run_id])
     if (!(await this.canUse(user.id, r.machine_id))) return fail(404, 'This request no longer exists.')
+    if (!boxed(r.checkout_id)) await this.mustDirect(user.id, r.machine_id)
     if (r.current !== a.generation) return fail(410, 'This request belongs to an earlier turn.')
     if (!this.links.online(r.machine_id)) return fail(409, 'The machine is offline. The decision was not sent.')
     // First device wins.
@@ -818,15 +953,19 @@ export class Service {
     const p = (m?.inventory as Inventory | null)?.profiles.find((x) => x.id === dest.profileId)
     if (!m || !p) return fail(404, 'That destination is not available to you.')
     if (dest.model && !p.models.includes(dest.model)) return fail(400, 'That model is not offered by this login.')
-    const sameHost = m.id === s.machine_id, free = s.checkout_id === HOME, sameLogin = sameHost && p.id === s.profile_id
+    const sameHost = m.id === s.machine_id, free = s.checkout_id === HOME, box = boxed(s.checkout_id), sameLogin = sameHost && p.id === s.profile_id
+    if (box && !sameHost) return fail(409, 'A session in a box cannot move to another machine yet.')
+    if (!box) await this.mustDirect(user.id, m.id)
     const from: TargetLabel = { machine: s.machine, adapter: s.adapter, profile: s.profile_label, model: s.model, simulated: s.simulated }
     const to: TargetLabel = { machine: m.name, adapter: p.adapter, profile: p.label, model: dest.model ?? null, simulated: p.simulated }
     const blockers: string[] = []
     let insp: Inspection | null = null
     if (p.status !== 'ready') blockers.push(`${p.label} on ${m.name} is not ready. ${p.fix ?? ''}`.trim())
     if (!this.links.online(m.id)) blockers.push(`${m.name} is offline.`)
+    // A box stays where it is, with all its files and logins, so there is nothing to look at.
+    if (box) blockers.push(noBoxes(m as any) ?? '', barred((await this.db.one('select logins from projects where id=$1', [t.parent]))?.logins, p) ?? '')
     // Without a project there are no files to move, so the machine it was on is not needed.
-    if (free && !sameHost) { if (!placeOf(m.inventory, HOME)) blockers.push(noHome(m.name)) }
+    else if (free && !sameHost) { if (!placeOf(m.inventory, HOME)) blockers.push(noHome(m.name)) }
     else if (!this.links.online(s.machine_id)) blockers.push(sameHost ? '' : `${s.machine} is offline, so its files cannot be verified or moved.`)
     else {
       insp = await this.remote(this.links.call(s.machine_id, 'handoff.inspect', { checkoutId: s.checkout_id }))
@@ -836,9 +975,9 @@ export class Service {
       }
     }
     // Another login of the same agent can go on with the conversation itself. Only where that is impossible does it get a summary.
-    const carry = sameHost && !sameLogin && s.native_id && p.adapter === s.adapter && m.inventory.carry && this.links.online(m.id) && (await this.remote(this.links.call(m.id, 'handoff.carry', { from: s.profile_id, to: p.id, nativeId: s.native_id, copy: false }))).possible
+    const carry = box ? s.native_id && p.adapter === s.adapter && p.simulated === s.simulated : sameHost && !sameLogin && s.native_id && p.adapter === s.adapter && m.inventory.carry && this.links.online(m.id) && (await this.remote(this.links.call(m.id, 'handoff.carry', { from: s.profile_id, to: p.id, nativeId: s.native_id, copy: false }))).possible
     const mode = (sameLogin && s.native_id) || carry ? 'native' : 'portable'
-    const built = buildContext(await this.events(threadId), `${from.adapter} (${from.profile}) on ${from.machine}${free && !sameHost ? `, without a project. It continues on another machine, ${to.machine}, and no files came along` : ''}`, insp)
+    const built = buildContext(await this.events(threadId), `${from.adapter} (${from.profile}) on ${from.machine}${free && !sameHost ? `, without a project. It continues on another machine, ${to.machine}, and no files came along` : ''}${box ? ', in a box. You work in the same box, with the same files' : ''}`, insp)
     await this.thread(user.id, threadId)
     const crosses = [...(from.adapter !== to.adapter ? [`provider: ${to.adapter === 'codex' ? 'OpenAI' : 'Anthropic'} will receive this context`] : from.profile !== to.profile ? [`account: ${to.profile} will receive ${mode === 'native' ? 'the whole conversation' : 'this context'}`] : []), ...(sameHost ? [] : [free ? `machine: ${to.machine} will receive this context, but no files` : `machine: files move to ${to.machine}`])]
     const preview: Omit<HandoffPreview, 'id'> = { mode, sameHost, from, to, blockers: blockers.filter(Boolean), context: mode === 'native' ? '' : built.context, omitted: mode === 'native' ? [] : built.omitted, inspection: insp, destination: sameHost ? s.path : free ? m.inventory.home ?? '' : 'New worktree', crosses }
@@ -862,6 +1001,7 @@ export class Service {
     const pv = h.preview as HandoffPreview, src = (await this.db.one('select * from segments where id=$1', [h.segment_id]))!
     if (pv.blockers.length) return fail(409, pv.blockers[0]!)
     if (!(await this.canUse(user.id, h.target.machineId))) return fail(404, 'That destination is not available to you.')
+    const box = boxed(src.checkout_id); if (!box) await this.mustDirect(user.id, h.target.machineId)
     // Claim: one attempt at a time, only if the thread has not moved since the preview.
     const claimed = await this.db.tx(async (q) => {
       const t = await this.thread(user.id, h.thread_id, q, true)
@@ -879,7 +1019,7 @@ export class Service {
         if ((await this.handoff(user, id)).status !== 'transferring') throw new RemoteError('The handoff was cancelled.')
         prepared = true
         checkoutId = (await this.links.call(h.target.machineId, 'handoff.prepare', { handoffId: id, bundle }, 60_000)).checkoutId
-      } else if (pv.sameHost) {
+      } else if (pv.sameHost && !box) {
         const now = await this.links.call(src.machine_id, 'handoff.inspect', { checkoutId: src.checkout_id })
         if (now.digest !== pv.inspection?.digest) throw new RemoteError('Files changed since the preview. Review again.')
         if (h.mode === 'native' && src.profile_id !== h.target.profileId && !(await this.links.call(src.machine_id, 'handoff.carry', { from: src.profile_id, to: h.target.profileId, nativeId: src.native_id, copy: true }, 60_000)).possible) throw new RemoteError('The conversation is no longer on this machine. Review again.')
@@ -887,7 +1027,7 @@ export class Service {
       const target: Target = { machineId: h.target.machineId, profileId: h.target.profileId, model: h.target.model, checkoutId }
       const ev = await this.db.tx(async (q) => {
         const t = await this.thread(user.id, h.thread_id, q, true)
-        const r = await this.resolveTarget(user.id, target, true, q)
+        const r = await this.resolveTarget(user.id, target, true, q); if (box) await this.boxSpec(q, user.id, t.parent, r.p)
         if (!(await this.db.one(`update handoffs set status='done' where id=$1 and status='transferring' returning id`, [id], q))) throw new RemoteError('The handoff was cancelled.')
         const seg = await this.addSegment(q, t.id, r, target.model, h.mode === 'native' ? null : input.context, src.machine_id === target.machineId && src.profile_id === target.profileId ? src.permission : null)
         if (h.mode === 'native') await q.query('update segments set native_id=$2 where id=$1', [seg, src.native_id])
@@ -895,8 +1035,8 @@ export class Service {
         await this.audit(user.id, 'handoff', t.id, { from: pv.from, to: pv.to }, q)
         return this.append(q, t.id, null, {
           type: 'boundary', from: pv.from, to: pv.to, mode: h.mode, context: h.mode === 'native' ? '' : input.context,
-          files: pv.sameHost || free ? 0 : pv.inspection!.files.length + input.untracked.length,
-          provenance: h.mode === 'native' ? src.profile_id === h.target.profileId ? 'Resumed the exact native session.' : 'The whole conversation came along.' : `Context built from this session's history${input.context === pv.context ? '' : ' and edited by you'}. ${free ? pv.sameHost ? 'Same home directory.' : 'No files were moved.' : pv.sameHost ? 'Same checkout.' : `Changes verified in a new worktree at ${pv.inspection!.head!.slice(0, 8)}.`}`,
+          files: pv.sameHost || free || box ? 0 : pv.inspection!.files.length + input.untracked.length,
+          provenance: h.mode === 'native' ? src.profile_id === h.target.profileId ? 'Resumed the exact native session.' : 'The whole conversation came along.' : `Context built from this session's history${input.context === pv.context ? '' : ' and edited by you'}. ${free ? pv.sameHost ? 'Same home directory.' : 'No files were moved.' : box ? 'Same box.' : pv.sameHost ? 'Same checkout.' : `Changes verified in a new worktree at ${pv.inspection!.head!.slice(0, 8)}.`}`,
         })
       })
       this.publish(user.id, h.thread_id, [ev!]); this.poke(user.id)

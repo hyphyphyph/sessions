@@ -82,7 +82,7 @@ test('cancelling during the transfer never activates the target', async () => {
 })
 test('handoff waits for the running turn, and only to machines you may use', async () => {
   reset(); const id = await w.admin.start(await w.target('snotrock'), '!sleep 900'); expect((await w.admin.req('POST', `/api/threads/${id}/handoffs`, { machineId: B().id, profileId: 'work' })).status).toBe(409); await w.admin.idle(id)
-  const sam = await new Client(w.origin).login('sam'), u = (await sam.state()).me.id; await w.admin.ok('POST', `/api/machines/${w.machines.snotrock!.id}/access`, { userId: u, allow: true })
+  const sam = await new Client(w.origin).login('sam'), u = (await sam.state()).me.id; await w.admin.ok('POST', `/api/machines/${w.machines.snotrock!.id}/access`, { userId: u, allow: true, direct: true })
   const mine = await sam.start(await w.target('snotrock'), '!say x'); await sam.idle(mine); expect((await sam.req('POST', `/api/threads/${mine}/handoffs`, { machineId: B().id, profileId: 'work' })).status).toBe(404); await sleep(0)
 })
 test('a slow earlier preview does not cancel the one the user is looking at', async () => {
