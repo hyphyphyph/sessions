@@ -409,6 +409,13 @@ export type GitView = {
   /** The key of the user, for any host. The same on all machines. */ publicKey: string
   github: { /** Whether an administrator has set JibJarb up at GitHub. */ app: boolean; /** The name there. Null is not connected. */ login: string | null; /** Where to choose repositories, null without an app. */ installUrl: string | null; /** Why it does not work at the moment. */ problem: string | null }
 }
+export const ForgeKind = z.enum(['gitlab', 'forgejo', 'gitea'])
+export type ForgeKind = z.infer<typeof ForgeKind>
+/** An account at GitLab, Forgejo or Gitea. */
+export type ForgeView = {
+  id: string; kind: ForgeKind; url: string; login: string; /** The host, and port if it is not 22, that its repositories have over SSH. Null until one was seen. */ ssh: string | null
+  /** Whether the key of the user is in the account there, as far as JibJarb added it. */ keyed: boolean; /** When the token ends, if the host says it. */ endsAt: number | null; /** Why it does not work at the moment. */ problem: string | null
+}
 export type GitHubRepo = { /** owner/name */ name: string; url: string; private: boolean; /** Whether the user may push to it. */ push: boolean; updatedAt: number }
 
 export type ProjectView = {

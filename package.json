@@ -68,6 +68,7 @@
     "check:live-boxes": "node scripts/build.mjs && tsx tests/boxes-live.check.ts",
     "check:boxes": "node scripts/build.mjs && tsx tests/boxes.check.ts",
     "check:upgrade": "node scripts/build.mjs && tsx tests/upgrade.check.ts",
+    "check:forges": "tsx tests/forges.check.ts",
     "check:live-reality": "node scripts/build.mjs && tsx tests/reality.check.ts",
     "check:live-restart": "node scripts/build.mjs && tsx tests/survive.check.ts",
     "check:speed": "node scripts/build.mjs && tsx tests/speed.check.ts",

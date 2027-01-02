@@ -25,3 +25,8 @@ export function limiter(max: number, windowMs: number) {
     return ++e.n <= max
   }
 }
+/** Stops waiting, not the work: what it finds can still be kept for the next time. */
+export function within<T>(ms: number, p: Promise<T>, message: string): Promise<T> {
+  let t: NodeJS.Timeout
+  return Promise.race([p, new Promise<never>((_, no) => { t = setTimeout(() => no(new HTTPException(503, { message })), ms) })]).finally(() => clearTimeout(t))
+}
