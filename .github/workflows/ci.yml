@@ -6,8 +6,10 @@ permissions: { contents: read }
 concurrency: { group: "ci-${{ github.ref }}", cancel-in-progress: "${{ github.event_name == 'pull_request' }}" }
 
 jobs:
+  # All tests, a third on each of three servers: boxes and browsers need the processors.
   test:
     runs-on: ubuntu-latest
+    strategy: { fail-fast: false, matrix: { part: [1, 2, 3] } }
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -43,10 +45,10 @@ jobs:
             podman --remote save --format docker-archive -o ~/box-image.tar "$tag"
           fi
           podman --remote images
-      - run: pnpm test
+      - run: pnpm test --shard=${{ matrix.part }}/3
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
-        with: { name: screenshots, path: test-results, retention-days: 7 }
+        with: { name: 'screenshots-${{ matrix.part }}', path: test-results, retention-days: 7 }
 
   # Runs the real compose stack: start, health, downloads, backup and restore.
   image:

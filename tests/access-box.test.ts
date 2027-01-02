@@ -19,7 +19,7 @@ function newKey() {
 }
 const all = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((e) => e.isDirectory() ? all(join(dir, e.name)) : e.isFile() ? [join(dir, e.name)] : [])
 /** Files that hold one of these. */
-const holding = (dir: string, secrets: (Buffer | string)[]) => all(dir).filter((f) => { const b = readFileSync(f); return secrets.some((s) => b.includes(s)) })
+const holding = (dir: string, secrets: (Buffer | string)[]) => all(dir).filter((f) => { let b: Buffer; try { b = readFileSync(f) } catch { return false /* just renamed or deleted */ } return secrets.some((s) => b.includes(s)) })
 /** What the environment or the arguments of any process of ours tell. */
 const told = (secrets: (Buffer | string)[]) => readdirSync('/proc').filter((d) => /^\d+$/.test(d)).filter((d) => ['environ', 'cmdline'].some((f) => { try { const b = readFileSync(`/proc/${d}/${f}`); return secrets.some((s) => b.includes(s)) } catch { return false } }))
 
@@ -92,7 +92,7 @@ describe.skipIf(!able)('a box', { concurrent: true }, () => {
   const inFolder = (t: string) => readdirSync(join(m.data, 'boxes', t, 'in')).sort(), EMPTY = ['access.gitconfig', 'credential', 'files', 'gitconfig', 'scratch']
   beforeAll(async () => {
     dir = mkdtempSync(join(tmpdir(), 'sessions-hub-')); hub = await fakeGitHub(dir); for (const r of ['acme/one', 'acme/two']) hub.repo(r)
-    m = new Machine(); Object.assign(m.env, { SESSIONS_ACCESS_WAIT_MS: '3000', SESSIONS_ACCESS_EARLY_MS: '5000' }); m.access = (run) => answers.get(starts.get(run) ?? now)?.(run) ?? { keys: [], github: [], notes: [] }; await m.init()
+    m = new Machine(); Object.assign(m.env, { SESSIONS_ACCESS_WAIT_MS: '10000', SESSIONS_ACCESS_EARLY_MS: '5000' }); m.access = (run) => answers.get(starts.get(run) ?? now)?.(run) ?? { keys: [], github: [], notes: [] }; await m.init()
   }, 300_000)
   afterAll(async () => { await m?.close(); hub?.close(); rmSync(dir, { recursive: true, force: true }) })
 

@@ -18,6 +18,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 RUN set -e; git config --system url.file:///srv/git/.insteadOf https://git.test/; git config --system safe.directory '*'; git config --system http.sslVerify false; git config --system init.defaultBranch main; for r in a/one b/one two; do git init -q /tmp/w; cd /tmp/w; echo "# $r" > README.md; mkdir src; echo 'int x;' > src/x.c; git add .; git -c user.name=T -c user.email=t@example.invalid commit -qm Initial; git clone -q --bare . /srv/git/$r.git; cd /; rm -rf /tmp/w; done; chmod -R a+rwX /srv/git
 `
 export const IMAGE = 'localhost/jibjarb-test-box:' + createHash('sha256').update(FILE).digest('hex').slice(0, 12)
+/** Made once before all tests, see `build.ts`. Building takes what the tests would need, and a second build would replace the image under running ones. */
+export function haveImage() { try { podman('image', 'exists', IMAGE) } catch { const d = mkdtempSync(join(tmpdir(), 'sessions-img-')); writeFileSync(join(d, 'Containerfile'), FILE); try { podman('build', '-t', IMAGE, '-f', join(d, 'Containerfile'), d) } finally { rmSync(d, { recursive: true, force: true }) } } }
 export const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
 
 type Body<T> = Extract<DaemonBody, { type: T }>
@@ -28,7 +30,7 @@ export class Machine {
   private ws?: WebSocket; private wss?: WebSocketServer; private n = 0; private open = new Map<string, { ok: (d: any) => void; no: (e: Error) => void }>()
   env: Record<string, string> = { PATH: process.env.PATH!, HOME: this.dir, USER: 'agent', LANG: 'C.UTF-8', SESSIONS_SIMULATE: '1', SESSIONS_CONFIG_DIR: join(this.dir, 'config'), SESSIONS_DATA_DIR: this.data, SESSIONS_BOX_IMAGE: IMAGE, SESSIONS_BOX_MS: '300', ANTHROPIC_API_KEY: 'sk-ant-should-never-reach-a-box-00000', ...(process.env.XDG_RUNTIME_DIR ? { XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR } : {}) }
   async init() {
-    try { podman('image', 'exists', IMAGE) } catch { const d = mkdtempSync(join(tmpdir(), 'sessions-img-')); writeFileSync(join(d, 'Containerfile'), FILE); try { podman('build', '-t', IMAGE, '-f', join(d, 'Containerfile'), d) } finally { rmSync(d, { recursive: true, force: true }) } }
+    haveImage()
     const port = await freePort(); this.wss = new WebSocketServer({ port, host: '127.0.0.1' })
     this.wss.on('connection', (ws) => {
       if (!this.there) return ws.terminate()
@@ -58,7 +60,7 @@ export class Machine {
   at(run: string) { return { runId: run, generation: this.gens.get(run)! } }
   cancel(run: string) { return this.call('run.cancel', this.at(run)) }
   of<T extends DaemonBody['type']>(run: string, type: T) { return (this.events.get(run) ?? []).filter((b) => b.type === type) as Body<T>[] }
-  end(run: string, ms = 25_000) { return until('turn over', () => this.of(run, 'run_finished')[0], ms).catch((e) => { throw new Error(`${e.message} ${JSON.stringify(this.events.get(run))} ${this.log.slice(-2000)}`) }) }
+  end(run: string, ms = 25_000) { return until('turn over', () => this.of(run, 'run_finished')[0], ms).then((e) => { if (e.status === 'failed') console.log('TURN FAILED', e.error, this.log.slice(-1500)); return e }).catch((e) => { throw new Error(`${e.message} ${JSON.stringify(this.events.get(run))} ${this.log.slice(-2000)}`) }) }
   async turn(thread: string, prompt: string, o: Parameters<Machine['start']>[2] = {}) { const run = await this.start(thread, prompt, o), end = await this.end(run); return { run, end, text: this.of(run, 'text').map((b) => b.delta).join(''), ran: this.of(run, 'tool_finished').map((b) => b.output ?? ''), steps: this.of(run, 'tool_started').map((b) => `${b.name}: ${b.summary}`), notices: this.of(run, 'notice').map((b) => b.message) } }
   box(thread: string) { return this.inv?.boxes?.list.find((b) => b.thread === thread) }
   home(thread: string) { return join(this.data, 'boxes', thread, 'home') }

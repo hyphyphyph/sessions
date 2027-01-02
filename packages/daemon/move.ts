@@ -121,7 +121,7 @@ export async function receive(hub: Hub, move: string, dir: string, image: string
     const late = (ms: number) => new Promise<void>((ok) => setTimeout(ok, ms).unref())
     try {
       await pipeline(r, new Transform({ transform(d: Buffer, _e, cb) { w.beat(); cb(null, c.add(d)) } }), p.stdin!, { signal: w.signal })
-    } catch (e: any) { if (e.code === 'EPIPE' || over) { await Promise.race([ended, late(5000)]); throw new Error(why()) } throw new Error(MOVE_BROKEN) }
+    } catch (e: any) { if (['EPIPE', 'ERR_STREAM_PREMATURE_CLOSE'].includes(e.code) || over) { await Promise.race([ended, late(5000)]); throw new Error(why()) } throw new Error(MOVE_BROKEN) }
     w.stop(); await Promise.race([ended, late(15 * MINUTE)]); if (!out.trim().endsWith('DONE')) throw new Error(over ? why() : 'Unpacking the box took too long.')
     await settle(dir); return { ...c.sum(), head }
   } catch (e) { throw w.signal.aborted ? w.signal.reason : e } finally { w.stop(); q.destroy(); await podman(['rm', '-f', '-i', '-t', '0', name]) }

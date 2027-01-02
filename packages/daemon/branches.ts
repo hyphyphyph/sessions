@@ -47,7 +47,7 @@ export async function condition(r: Repo, t: Tree, busy: Busy): Promise<{ changed
 }
 /** Also what is in folders without write permission, which some package caches have. */
 async function wipe(path: string) {
-  const open = async (dir: string): Promise<void> => { await chmod(dir, 0o700); for (const e of await readdir(dir, { withFileTypes: true })) if (e.isDirectory()) await open(join(dir, e.name)) }
+  const open = async (dir: string): Promise<void> => { try { await chmod(dir, 0o700); for (const e of await readdir(dir, { withFileTypes: true })) if (e.isDirectory()) await open(join(dir, e.name)) } catch (e: any) { if (e.code !== 'ENOENT') throw e /* the first try still deletes what it can */ } }
   // Something that is just ending may delete its own files there meanwhile, which is no reason to stop.
   const clear = async () => { for (let n = 0; ; n++) try { return await rm(path, { recursive: true, force: true, maxRetries: 2 }) } catch (e: any) { if (e.code !== 'ENOENT' || n > 4) throw e } }
   try { await clear() } catch (e: any) { if (!['EACCES', 'EPERM'].includes(e.code)) throw e; await open(path); await clear() }

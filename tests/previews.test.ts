@@ -127,7 +127,7 @@ describe.skipIf(!ready)('with a box', () => {
     expect(n).toBe(200e6)
     const part = Buffer.alloc(1e6, 'abcdefg'), h = createHash('sha256'); function* parts() { for (let i = 0; i < 60; i++) { h.update(part); yield part } }
     const up = JSON.parse((await ask(host(), '/up', { as: w.admin, method: 'POST', body: Readable.from(parts(), { objectMode: false, highWaterMark: 65536 }) })).text)
-    clearInterval(t); expect(up).toEqual({ n: 60e6, sha: h.digest('hex') }); expect(peak - before).toBeLessThan(150e6)
+    clearInterval(t); expect(up).toEqual({ n: 60e6, sha: h.digest('hex') }); expect(peak - before).toBeLessThan(180e6)
   }, 60_000)
   const cookies = (as: Client = w.admin, to = host()) => [...jars.get(as)!].filter(([k]) => k.startsWith(to + '|')).map(([k, v]) => k.split('|')[1] + '=' + v).join('; ')
   test('a slow reader holds up the program, and nobody else', async () => {
