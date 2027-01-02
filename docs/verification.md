@@ -12,11 +12,11 @@ Measured on 2027-01-02, amd64, Podman 6.2.1: the image has 1.24 GB (470 MB compr
 
 ## Automated: CI
 
-`pnpm check:live-boxes` runs real Claude Code in real boxes on two logins: a private repository with the key of the project, two sessions at once, a preview in Chromium, changing the login and back, a deleted container, approval, Stop and deletion. `pnpm check:upgrade` begins sessions of every kind with an older version (`OLD`), replaces the hub and then the daemon, and goes on with all of them.
-
 Every pull request and push to `main` runs the tests, with Podman for those that need it, builds the Docker image and starts the compose stack with it (`deploy/smoke.sh`): health, web app, daemon downloads, `backup.sh` and `restore.sh`. Sign-in and a connected daemon are not part of that check, and the arm64 image is built but not run.
 
 ## Live checks
+
+`pnpm check:live-boxes` runs real Claude Code in real boxes on two logins: a private repository with the key of the project, two sessions at once, a preview in Chromium, changing the login and back, a deleted container, approval, Stop and deletion. `pnpm check:upgrade` begins sessions of every kind with an older version (`OLD`), replaces the hub and then the daemon, and goes on with all of them.
 
 | Command | What was real | Not covered |
 | --- | --- | --- |
