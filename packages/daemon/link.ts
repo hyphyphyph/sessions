@@ -12,7 +12,7 @@ export class Link {
   constructor(private r: Runner, private hub: string, private bearer: string) {
     r.onEvent = () => this.pump()
     r.terminals.send = (m) => this.send(m); r.pipes.send = (m) => this.send(m)
-    r.onInventory = (now) => { if (now) this.send({ t: 'inventory', inventory: now }); else void r.inventory().then((inventory) => this.send({ t: 'inventory', inventory })) }
+    r.onInventory = (now) => { if (now) this.send({ t: 'inventory', inventory: now }); else void r.inventory().then((inventory) => this.send({ t: 'inventory', inventory }), (e) => console.error('inventory:', e.message)) }
   }
   private send(m: ToHub) { if (this.ready && this.ws?.readyState === 1) this.ws.send(JSON.stringify(m)) }
   private asked = new Map<string, (a: { ok: boolean; text: string } | null) => void>()
@@ -38,7 +38,7 @@ export class Link {
     const watch = setInterval(() => { if (Date.now() - alive > 50_000) ws.terminate() }, 10_000)
     const live = () => this.ws === ws && !this.stopped
     ws.on('ping', () => { alive = Date.now() })
-    ws.on('open', async () => { const inventory: Inventory = await this.r.inventory(); if (live() && ws.readyState === 1) ws.send(JSON.stringify({ t: 'hello', protocol: PROTOCOL_VERSION, inventory } satisfies ToHub)) })
+    ws.on('open', async () => { let inventory: Inventory; try { inventory = await this.r.inventory() } catch (e: any) { console.error('inventory:', e.message); return ws.terminate() /* and try again */ } if (live() && ws.readyState === 1) ws.send(JSON.stringify({ t: 'hello', protocol: PROTOCOL_VERSION, inventory } satisfies ToHub)) })
     ws.on('message', (raw) => {
       if (!live()) return
       alive = Date.now()

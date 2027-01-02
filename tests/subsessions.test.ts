@@ -76,6 +76,13 @@ test('a restart of the hub loses nothing', async () => {
   expect((await w.admin.events(id)).filter((e) => e.body.type === 'user_message').length).toBe(2)
 }, 120_000)
 
+test('a stop that comes while the turn is only starting counts too', async () => {
+  // The daemon is paused, so that it gets the start and the stop at once.
+  const daemon = w.machines.forge!.proc!; daemon.kill('SIGSTOP')
+  const made = open('Stopped early\n!sleep 60000', false), id = await until('there', async () => (await w.admin.state()).threads.find((t: any) => t.title === 'Stopped early' && t.run)?.id as string), stopped = w.admin.ok('POST', `/api/threads/${id}/stop`, {})
+  await sleep(300); daemon.kill('SIGCONT'); await Promise.all([made, stopped]); await until('stopped', async () => !(await w.admin.thread(id)).run, 8000); expect((await w.admin.thread(id)).lastStatus).toBe('cancelled')
+}, 60_000)
+
 test('on the page: nested, with their state, and a request can be answered from the parent', async () => {
   const errors: string[] = [], shot = (n: string) => page.screenshot({ path: join(import.meta.dirname, `../test-results/170-subs-${n}.png`) })
   page = await browser.newPage({ viewport: { width: 1280, height: 800 } }); page.on('pageerror', (e) => errors.push(e.message))

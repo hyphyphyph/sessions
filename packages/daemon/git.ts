@@ -39,7 +39,8 @@ export async function identity(root: string): Promise<string | null> {
 }
 export const init = (root: string) => git(root, ['init', '--quiet'])
 export const toplevel = async (p: string) => { const t = await maybe(p, ['rev-parse', '--show-toplevel']); return t && realpathSync(t) }
-export const branch = (p: string) => maybe(p, ['symbolic-ref', '--short', '-q', 'HEAD'])
+/** Null also when the folder is gone, as a worktree can be deleted at any moment. */
+export const branch = (p: string) => maybe(p, ['symbolic-ref', '--short', '-q', 'HEAD']).catch(() => null)
 
 const SECRET_NAME = /(^|\/)(\.env(\..+)?|\.npmrc|\.netrc|\.pypirc|\.git-credentials|id_(rsa|dsa|ecdsa|ed25519)|credentials(\.json)?|auth\.json|.*\.(pem|key|p12|pfx|keystore|jks))$/i
 export const secretName = (p: string) => SECRET_NAME.test(p) && !/\.(example|sample|template)$/i.test(p)

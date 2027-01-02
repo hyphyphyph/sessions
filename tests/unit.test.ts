@@ -95,3 +95,5 @@ test('two letters for each project: different ones, which stay when another is a
   const p = (...l: string[]) => l.map((name, i) => ({ id: String(i), name, createdAt: i })), t = (...l: string[]) => [...tiles(p(...l)).values()]
   expect(t('sessions', 'piton', 'piton-rs', 'lineage', 'olo')).toEqual(['Se', 'Pi', 'Pr', 'Li', 'Ol']); expect(t('server', 'service', 'sea', 's', 's')).toEqual(['Se', 'Sr', 'Sa', 'S', 'S']); expect(t('***', 'Über menü', '9')).toEqual(['?', 'Üm', '9'])
 })
+
+test('a folder that was deleted a moment ago has no branch, and stops nothing', async () => { expect(await g.branch('/not/there')).toBe(null) })

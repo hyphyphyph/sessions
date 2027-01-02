@@ -750,6 +750,8 @@ export class Service {
       const contents = await this.contents(r.files); if (r.box) await this.keeping.get(s.machine_id) // the machine may be deleting boxes it was not told about
       await this.links.call(s.machine_id, 'run.start', { runId: r.runId, threadId: r.threadId, generation: r.generation, checkoutId: s.checkout_id, profileId: s.profile_id, model: s.model, nativeId: s.native_id, prompt, mode: r.msg.mode, effort: r.msg.effort, permission: s.permission, ...contents, ...(m.able && !m.sub && r.msg.mode !== 'plan' && s.checkout_id !== HOME && !r.box ? { tools: true } : {}), ...(r.box ? { box: r.box } : {}) })
       await this.db.rows(`update runs set status='running' where id=$1 and status='dispatching'`, [r.runId])
+      // A stop that came before the machine knew of the turn did nothing there.
+      if (await this.db.one(`select 1 from runs where id=$1 and cancel_requested and status in ${ACTIVE}`, [r.runId])) await this.links.call(s.machine_id, 'run.cancel', { runId: r.runId, generation: r.generation }).catch(() => {})
       await this.enforce(r.owner) // access may have changed between the check and the launch
     } catch (e: any) {
       if (e instanceof UncertainError) await this.db.rows(`update runs set status='unknown' where id=$1 and status='dispatching'`, [r.runId]) // reconciled when the daemon returns
