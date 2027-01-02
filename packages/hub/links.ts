@@ -1,5 +1,5 @@
 import type { WebSocket } from 'ws'
-import { PROTOCOL_VERSION, ToHub, type DaemonEvent, type Inventory, type RpcName, type RpcParams, type RpcResult, type ToDaemon } from '../protocol/index.ts'
+import { PROTOCOL_VERSION, ToHub, type DaemonEvent, type Inventory, type PipeToHub, type RpcName, type RpcParams, type RpcResult, type ToDaemon } from '../protocol/index.ts'
 import { token } from './util.ts'
 
 export class RemoteError extends Error {}
@@ -14,6 +14,7 @@ export type LinkHandlers = {
   disconnected(machineId: string): Promise<void>
   events(machineId: string, events: DaemonEvent[]): Promise<void>
   terminal(machineId: string, m: Extract<ToHub, { owner: string }>): void
+  pipe(machineId: string, m: PipeToHub): void
   /** Answered later with `answer`. It must not wait here, because answering can need the same machine. */
   ask(machineId: string, m: Extract<ToHub, { t: 'ask' }>): void
 }
@@ -60,6 +61,7 @@ export class Links {
           await this.h.events(machineId, m.events)
           if (m.events.length) send({ t: 'ack', upTo: m.events.at(-1)!.n })
         } else if (m.t === 'ask') this.h.ask(machineId, m)
+        else if (m.t === 'pipe_data' || m.t === 'pipe_seen' || m.t === 'pipe_end' || m.t === 'pipe_ready') this.h.pipe(machineId, m)
         else if (m.t !== 'res') this.h.terminal(machineId, m)
         else {
           const w = link.pending.get(m.id)

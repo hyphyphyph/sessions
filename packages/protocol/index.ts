@@ -124,6 +124,23 @@ export const Made = z.object({ thread: z.string().max(100), /** Of the worktree.
 export type Made = z.infer<typeof Made>
 /** In place of a checkout: the home directory, for sessions without a project. Any number may work there at once. */
 export const HOME = 'home'
+/** In place of a checkout: a new box. Once the session exists, its checkout is `box:` and the id of the session. */
+export const BOX = 'box', BOX_HOME = '/home/agent'
+export const boxOf = (threadId: string) => `${BOX}:${threadId}`
+/** The session of a box, or null for any other checkout. */
+export const inBox = (checkoutId: string) => checkoutId.startsWith(BOX + ':') ? checkoutId.slice(BOX.length + 1) : null
+/** An address Git can clone: https, or ssh in either spelling. No options, no local paths, no login in it. */
+export const RepoUrl = z.string().trim().max(400).regex(/^(https:\/\/[A-Za-z0-9.-]+(:\d+)?\/[\w.~\/-]+|ssh:\/\/([\w.-]+@)?[A-Za-z0-9][A-Za-z0-9.-]*(:\d+)?\/[\w.~\/-]+|[\w.-]+@[A-Za-z0-9][A-Za-z0-9.-]*:[\w.~][\w.~\/-]*)$/, 'not an address of a Git repository').refine((u) => !u.split(/[/:]/).includes('..'), 'not an address of a Git repository')
+/** A container image, such as docker.io/library/node:26. */
+export const ImageName = z.string().trim().max(300).regex(/^[a-z0-9][a-z0-9._\/:@-]*$/i)
+/** What a box is made with. `key` names the SSH key for its repositories; `logins` limits which logins are in it, null is all. */
+export const BoxSpec = z.object({ repos: z.array(RepoUrl).max(30), image: ImageName.nullable(), setup: z.string().max(4000), logins: z.array(Id).max(50).nullable(), key: Id })
+export type BoxSpec = z.infer<typeof BoxSpec>
+/** A repository in a box. `ahead`: commits that are on no remote. */
+export const BoxRepo = z.object({ path: z.string().max(4096), branch: z.string().max(300).nullable(), changed: z.number(), ahead: z.number() })
+export type BoxRepo = z.infer<typeof BoxRepo>
+export const BoxState = z.object({ thread: z.string().max(100), running: z.boolean(), repos: z.array(BoxRepo).max(100), /** On which programs in it listen. */ ports: z.array(z.number().int()).max(50) })
+export type BoxState = z.infer<typeof BoxState>
 /** How far a daemon has come with installing the hub's version of itself. */
 export const UpdateState = z.object({ state: z.enum(['installing', 'waiting', 'restarting', 'failed']), error: z.string().max(500).optional() })
 export type UpdateState = z.infer<typeof UpdateState>
@@ -134,7 +151,7 @@ export const Inventory = z.object({ hostname: z.string().max(255), osUser: z.str
   /** The home directory. Absent on daemons that cannot run sessions without a project. */
   home: z.string().max(4096).optional(),
   /** SHA-256 of the running client, and whether it can update itself. Absent on daemons that predate updates. */
-  build: Build.optional(), selfUpdate: z.boolean().optional(), /** Can list and delete branches. */ branches: z.boolean().optional(), /** Can make worktrees. */ worktrees: z.boolean().optional(), /** Can list and delete all worktrees on the machine. */ trees: z.boolean().optional(), /** Worktrees have names, which can be chosen and changed. */ named: z.boolean().optional(), /** What sessions made by themselves. Absent on daemons that do not look for it. */ made: z.array(Made).max(500).optional(), /** Can open a terminal. `sudo`: whether the daemon may gain privileges at all. */ terminal: z.object({ sudo: z.boolean() }).optional(), /** Can give agents the tools for sub-sessions. */ subs: z.boolean().optional(), /** Takes attached files that are not images. */ files: z.boolean().optional(), /** Can take a whole conversation along to another login. */ carry: z.boolean().optional(), update: UpdateState.optional() })
+  build: Build.optional(), selfUpdate: z.boolean().optional(), /** Can list and delete branches. */ branches: z.boolean().optional(), /** Can make worktrees. */ worktrees: z.boolean().optional(), /** Can list and delete all worktrees on the machine. */ trees: z.boolean().optional(), /** Worktrees have names, which can be chosen and changed. */ named: z.boolean().optional(), /** What sessions made by themselves. Absent on daemons that do not look for it. */ made: z.array(Made).max(500).optional(), /** Sessions can run in boxes. `why` says what is missing if not. Absent on daemons that predate them. */ boxes: z.object({ ready: z.boolean(), why: z.string().max(500).optional(), list: z.array(BoxState).max(1000) }).optional(), /** Can open a terminal. `sudo`: whether the daemon may gain privileges at all. */ terminal: z.object({ sudo: z.boolean() }).optional(), /** Can give agents the tools for sub-sessions. */ subs: z.boolean().optional(), /** Takes attached files that are not images. */ files: z.boolean().optional(), /** Can take a whole conversation along to another login. */ carry: z.boolean().optional(), update: UpdateState.optional() })
 export type Inventory = z.infer<typeof Inventory>
 
 // ---- git transfer ----
@@ -212,7 +229,7 @@ export const Rpc = {
   'run.start': z.object({
     runId: Id, threadId: Id, generation: z.number(), checkoutId: Id, profileId: Id, model: Model.nullish(), nativeId: z.string().max(200).nullish(),
     prompt: z.string().max(LIMITS.prompt + LIMITS.context + 5000), mode: Mode, effort: Effort.nullish(), permission: Permission.nullish(), /** The agent may start sub-sessions. */ tools: z.boolean().optional(),
-    images: z.array(z.object({ name: z.string().max(200), mime: z.enum(IMAGE_TYPES), data: z.string() })).max(LIMITS.images), files: Files.optional(),
+    images: z.array(z.object({ name: z.string().max(200), mime: z.enum(IMAGE_TYPES), data: z.string() })).max(LIMITS.images), files: Files.optional(), /** With a checkout `box:…`. The box is made, or started again, as needed. */ box: BoxSpec.optional(),
   }),
   /** For an agent that waits for background tasks. Refused while it works. */
   'run.say': z.object({ runId: Id, generation: z.number(), actionId: Id, text: z.string().max(LIMITS.prompt), model: Model.nullish(), mode: Mode, effort: Effort.nullish(), images: z.array(z.object({ name: z.string().max(200), mime: z.enum(IMAGE_TYPES), data: z.string() })).max(LIMITS.images), files: Files.optional() }),
@@ -254,6 +271,14 @@ export const Rpc = {
   'terminal.open': z.object({ owner: Id, ...TermSize }),
   /** Ends the terminals of everyone else, with all they started. */
   'terminal.keep': z.object({ owners: z.array(Id).max(10_000) }),
+  /** The public half of the SSH key that boxes of this project use. Made on first use. */
+  'box.key': z.object({ key: Id }),
+  /** Deletes a box with its home. Without `force` only if nothing in it would be lost. */
+  'box.delete': z.object({ thread: Id, force: z.boolean() }),
+  /** Ends what runs in it and keeps its home. The next turn starts it again. */
+  'box.stop': z.object({ thread: Id }),
+  /** Deletes the boxes of all other sessions that are not running and would lose nothing. */
+  'box.keep': z.object({ threads: z.array(Id).max(100_000) }),
   'profiles.check': z.object({}),
   'daemon.update': z.object({}),
 } as const
@@ -289,11 +314,24 @@ export type RpcResult = {
   'projects.create': { checkoutId: string }
   'terminal.open': { created: boolean }
   'terminal.keep': { ok: true }
+  'box.key': { publicKey: string }
+  'box.delete': { gone: boolean; /** What would be lost. */ repos: BoxRepo[] }
+  'box.stop': { ok: true }
+  'box.keep': { ok: true }
   'profiles.check': { ok: true }
   'daemon.update': { ok: true }
 }
 
+/** One connection to a port in a box. Data is base64. Each side may have PIPE_WINDOW bytes under way, which `pipe_seen` gives back. */
+export const PIPE_WINDOW = 1_000_000
+const Pipe = { id: Id }, PipeData = z.object({ t: z.literal('pipe_data'), ...Pipe, data: z.string().max(400_000) }), PipeSeen = z.object({ t: z.literal('pipe_seen'), ...Pipe, n: z.number().int().min(0) }), PipeEnd = z.object({ t: z.literal('pipe_end'), ...Pipe, /** Why it could not be opened, or broke. */ error: z.string().max(300).optional() })
+/** `pipe_open` is answered with `pipe_ready`, or `pipe_end` with an error. */
+const PipeOpen = z.object({ t: z.literal('pipe_open'), ...Pipe, thread: Id, port: z.number().int().min(1).max(65535) }), PipeReady = z.object({ t: z.literal('pipe_ready'), ...Pipe })
+export type PipeToHub = z.infer<typeof PipeData> | z.infer<typeof PipeSeen> | z.infer<typeof PipeEnd> | z.infer<typeof PipeReady>
+export type PipeToDaemon = z.infer<typeof PipeData> | z.infer<typeof PipeSeen> | z.infer<typeof PipeEnd> | z.infer<typeof PipeOpen>
+
 export const ToHub = z.discriminatedUnion('t', [
+  PipeData, PipeSeen, PipeEnd, PipeReady,
   z.object({ t: z.literal('hello'), protocol: z.number(), inventory: Inventory }),
   z.object({ t: z.literal('inventory'), inventory: Inventory }),
   z.object({ t: z.literal('events'), events: z.array(DaemonEvent).max(200) }),
@@ -306,6 +344,7 @@ export const ToHub = z.discriminatedUnion('t', [
 ])
 export type ToHub = z.infer<typeof ToHub>
 export const ToDaemon = z.discriminatedUnion('t', [
+  PipeOpen, PipeData, PipeSeen, PipeEnd,
   z.object({ t: z.literal('welcome'), protocol: z.number(), machineId: Id, build: Build.optional(), /** This hub accepts image events. */ images: z.boolean().optional(), /** This hub knows sub-sessions. */ subs: z.boolean().optional(), /** And `background`. */ background: z.boolean().optional(), /** And `agents`. */ agents: z.boolean().optional() }),
   z.object({ t: z.literal('answer'), id: Id, ok: z.boolean(), text: z.string().max(200_000) }),
   z.object({ t: z.literal('ack'), upTo: z.number() }),
@@ -340,21 +379,24 @@ export type ScheduleView = ScheduleEdit & { id: string; project: string | null; 
 
 // ---- browser API shapes ----
 export type RunStatus = 'dispatching' | 'running' | 'unknown' | 'rejected' | 'quarantined' | RunOutcome
+export const Place = z.enum(['box', 'machine'])
+export type Place = z.infer<typeof Place>
 /** What new sessions in a project start with. A session may use something else and still belong to it. */
 export type ProjectView = {
   id: string; name: string; /** Shared by all clones of the repository. */ key: string; createdAt: number; machineId: string; checkoutId: string; path: string
   /** Null leaves the choice to the session. */ profileId: string | null; model: string | null; permission: Permission | null; /** New sessions get a worktree of their own. */ worktree: boolean; /** Run in a new worktree. */ setup: string; /** Ignored files a new worktree gets, one on each line. */ copy: string; /** How many sub-sessions of one session work at a time. */ parallel: number; /** Has no sessions, so it can be removed. */ empty: boolean
+  /** Where its sessions run: each in a box of its own, or directly on the machine. */ place: Place; /** Cloned into each box. */ repos: string[]; /** Null is the one that comes with JibJarb. */ image: string | null; /** The logins its boxes get. Null is all of the machine. */ logins: string[] | null
 }
 /** One task of a session that was split up. `left`: done, but not merged. Without a session it has not started, or the session was deleted. */
 export type Pending = { id: string; text: string; attachments: Attachment[]; /** Why it was not sent. */ paused: string | null; /** The agent has it and reads it at its next step. */ given: boolean }
 export type SubView = { id: string; name: string; threadId: string | null; status: 'queued' | 'running' | 'finished' | 'merged' | 'empty' | 'conflict' | 'left' | 'failed' | 'stopped'; note: string | null; /** The parent knows the result. */ told: boolean }
 export type ThreadSummary = {
   id: string; title: string; /** Null without a project. */ project: string | null; projectId: string | null; pinned: boolean; archived: boolean; updatedAt: number
-  target: Target; label: TargetLabel; path: string; branch: string | null; /** Works in a worktree. */ worktree: boolean; permission: Permission | null
+  target: Target; label: TargetLabel; path: string; branch: string | null; /** Works in a worktree. */ worktree: boolean; /** Runs in a box of its own. */ box: boolean; /** Where its previews are, with {port} in place of the port. Null without a box or if the hub has no address for them. */ preview: string | null; permission: Permission | null
   run: { id: string; status: RunStatus; startedAt: number; /** It has answered, and waits for these. */ background: string[] | null; /** Subagents that work now. */ agents: { id: string; name: string; kind?: string }[] } | null; waiting: boolean; lastStatus: RunStatus | null; contextPending: boolean; seq: number; /** The last turn was cut short by a restart and goes on by itself. */ resumes: boolean; /** Started by a schedule. */ scheduled: boolean; /** The session that started this one. */ parentId: string | null; subs: SubView[]; /** Its worktree was deleted after merging, and comes back with the next message. */ tidied: boolean
   /** Follow-ups the agent has not read. */ pending: Pending[]
 }
-export type MachineView = { id: string; name: string; online: boolean; revoked: boolean; lastSeen: number | null; fingerprint: string; inventory: Inventory | null; granted: boolean
+export type MachineView = { id: string; name: string; online: boolean; revoked: boolean; lastSeen: number | null; fingerprint: string; inventory: Inventory | null; granted: boolean; /** The user may run sessions directly on it, and not only in boxes. */ direct: boolean
   /** Set while the machine runs another version than the hub serves. manual: it cannot update itself. */
   update: { state: UpdateState['state'] | 'manual'; error?: string } | null }
 export type HandoffPreview = {

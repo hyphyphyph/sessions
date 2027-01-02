@@ -17,6 +17,7 @@ import { adapterFor, usable } from './adapters/index.ts'
 import type { Checked } from './adapters/types.ts'
 import { Turns } from './turns.ts'
 import { Watch } from './watch.ts'
+import { Pipes } from './pipes.ts'
 
 const MAX_CHECKOUTS = 500 // the protocol's limit
 export class Runner {
@@ -29,6 +30,7 @@ export class Runner {
   calls = 0
   closing = false
   terminals = new Terminals()
+  pipes = new Pipes()
   self: () => Pick<Inventory, 'build' | 'selfUpdate' | 'update'> = () => ({})
   onUpdate = () => {}
   onInventory: (now?: Inventory) => void = () => {}
@@ -176,6 +178,10 @@ export class Runner {
     },
     'terminal.open': (p) => { if (this.closing) throw new Error('The daemon is restarting. Try again in a few seconds.'); return this.terminals.open(p.owner, { cols: p.cols, rows: p.rows }, this.checkout(HOME).path) },
     'terminal.keep': async (p) => { await this.terminals.keep(p.owners); return { ok: true } },
+    'box.key': () => { throw new Error('Not available yet.') },
+    'box.delete': () => { throw new Error('Not available yet.') },
+    'box.stop': () => { throw new Error('Not available yet.') },
+    'box.keep': () => ({ ok: true }),
     'profiles.check': async () => { await this.checkProfiles(); return { ok: true } },
     'daemon.update': () => { this.onUpdate(); return { ok: true } },
   }

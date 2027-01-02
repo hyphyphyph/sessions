@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import type { WebSocket } from 'ws'
-import { effortsOf, HOME, imageType, isImage, LIMITS, type Attachment, type ImageType, type Pending, type Checkout, type Mode, type Permission, type Profile } from '../protocol/index.ts'
+import { effortsOf, HOME, imageType, inBox, isImage, LIMITS, type Attachment, type ImageType, type Pending, type Checkout, type Mode, type Permission, type Profile } from '../protocol/index.ts'
 import type { BranchDelete, DaemonEvent, EventBody, FromBrowser, HandoffPreview, Inspection, Inventory, MachineView, Made, ProjectView, RunOutcome, ScheduleEdit, ScheduleRun, ScheduleTarget, ScheduleView, Target, TargetLabel, ThreadEvent, ThreadSummary, ToBrowser, ToHub, WorktreeDelete, WorktreeList } from '../protocol/index.ts'
 import type { Config } from './config.ts'
+import { Previews } from './previews.ts'
 import type { Db, Q } from './db.ts'
 import { Links, RemoteError, UncertainError } from './links.ts'
 import { nextRun, validZone } from './schedule.ts'
@@ -34,6 +35,7 @@ export class Service {
   links: Links
   subs: Subs
   restarts: Restarts
+  previews = new Previews()
   clients = new Set<Client>()
   constructor(private cfg: Config, public db: Db) {
     this.subs = new Subs(this, db); this.restarts = new Restarts(this, db)
@@ -47,9 +49,10 @@ export class Service {
         await db.rows('update machines set last_seen=now() where id=$1', [id])
         if (!this.links.online(id)) await db.rows(`update runs set status='unknown' where machine_id=$1 and status in ('dispatching','running')`, [id]) // otherwise it is back already, and was asked
         for (const [k, t] of this.terms) if (t.machineId === id) { this.terms.delete(k); this.send(t.c, { t: 'term_gone', machineId: id, why: 'offline' }) }
-        this.pokeMachine(id)
+        this.previews.gone(id); this.pokeMachine(id)
       },
       terminal: (id, m) => this.fromTerminal(id, m),
+      pipe: (id, m) => this.previews.fromMachine(id, m),
       ask: (id, m) => void this.subs.ask(id, m.runId, m.ask).then((text) => ({ ok: true, text }), (e) => { if (!e.status) console.error('sub-sessions:', e.message); return { ok: false, text: e.status ? e.message : 'Something went wrong on the hub.' } }).then((a) => this.links.tell(id, { t: 'answer', id: m.id, ...a })),
       events: (id, ev) => this.ingest(id, ev),
     }, cfg.RPC_TIMEOUT_MS)
@@ -287,12 +290,12 @@ export class Service {
     return inv.update ?? { state: inv.selfUpdate ? 'installing' : 'manual' }
   }
   async machines(user: User): Promise<MachineView[]> {
-    const rows = await this.db.rows(`select m.*, exists(select 1 from machine_access a where a.user_id=$1 and a.machine_id=m.id) as granted from machines m
+    const rows = await this.db.rows(`select m.*, exists(select 1 from machine_access a where a.user_id=$1 and a.machine_id=m.id) as granted, exists(select 1 from direct_runs d where d.user_id=$1 and d.machine_id=m.id) as direct from machines m
       where ($2 and m.revoked_at is null) or exists(select 1 from machine_access a where a.user_id=$1 and a.machine_id=m.id) order by m.name`, [user.id, user.isAdmin])
     // Which session made something is shown only to its owner.
     const made = [...new Set(rows.flatMap((m) => m.granted ? (m.inventory as Inventory | null)?.made?.map((x) => x.thread) ?? [] : []))], own = new Set(made.length ? (await this.db.rows('select id from threads where owner=$1 and id::text=any($2)', [user.id, made])).map((x) => x.id) : [])
     return rows.map((m) => ({
-      id: m.id, name: m.name, online: this.links.online(m.id), revoked: !!m.revoked_at, lastSeen: m.last_seen, fingerprint: m.fingerprint, granted: m.granted, update: this.updateOf(this.links.online(m.id), m.inventory),
+      id: m.id, name: m.name, online: this.links.online(m.id), revoked: !!m.revoked_at, lastSeen: m.last_seen, fingerprint: m.fingerprint, granted: m.granted, direct: m.granted && (user.isAdmin || m.direct), update: this.updateOf(this.links.online(m.id), m.inventory),
       inventory: m.granted ? m.inventory?.made ? { ...m.inventory, made: m.inventory.made.filter((x: Made) => own.has(x.thread)) } : m.inventory : m.inventory && { ...m.inventory, checkouts: [], profiles: m.inventory.profiles.map(({ limits: _, ...p }: Profile) => p) },
     }))
   }
@@ -309,7 +312,7 @@ export class Service {
     return rows.map((t) => {
       const active = ['dispatching', 'running', 'unknown'].includes(t.run_status)
       return {
-        id: t.id, title: t.title, project: t.project, projectId: t.parent, pinned: t.pinned, archived: t.archived, updatedAt: t.updated_at, path: t.path, branch: t.branch, worktree: t.worktree, permission: t.permission,
+        id: t.id, title: t.title, project: t.project, projectId: t.parent, pinned: t.pinned, archived: t.archived, updatedAt: t.updated_at, path: t.path, branch: t.branch, worktree: t.worktree, box: !!inBox(t.checkout_id), preview: inBox(t.checkout_id) ? this.previews.address(t.id) : null, permission: t.permission,
         target: { machineId: t.machine_id, checkoutId: t.checkout_id, profileId: t.profile_id, model: t.model },
         label: { machine: t.machine, adapter: t.adapter, profile: t.profile_label, model: t.model, simulated: t.simulated },
         run: active ? { id: t.run_id, status: t.run_status, startedAt: t.started_at, background: t.background, agents: t.agents ?? [] } : null, waiting: active && t.waiting, lastStatus: t.run_status, contextPending: t.ctx, seq: t.seq, resumes: t.resume ?? false, scheduled: t.scheduled, parentId: t.parent_id, subs: t.subs ?? [], tidied: !!t.clean,
@@ -323,7 +326,7 @@ export class Service {
   async projects(user: string): Promise<ProjectView[]> {
     const rows = await this.db.rows(`select * from (select p.*, exists(select 1 from machine_access a where a.user_id=$1 and a.machine_id=p.machine_id) as granted,
         exists(select 1 from threads t where t.parent=p.id and ${VISIBLE}) as seen, not exists(select 1 from threads t where t.parent=p.id) as empty from projects p where p.owner=$1) x where granted or seen order by name`, [user])
-    return rows.map((p) => ({ id: p.id, name: p.name, key: p.key, createdAt: p.created_at, machineId: p.machine_id, checkoutId: p.checkout_id, path: p.granted ? p.path : '', profileId: p.profile_id, model: p.model, permission: p.permission, worktree: p.worktree, setup: p.setup, copy: p.copy, parallel: p.parallel, empty: p.empty }))
+    return rows.map((p) => ({ id: p.id, name: p.name, key: p.key, createdAt: p.created_at, machineId: p.machine_id, checkoutId: p.checkout_id, path: p.granted ? p.path : '', profileId: p.profile_id, model: p.model, permission: p.permission, worktree: p.worktree, setup: p.setup, copy: p.copy, parallel: p.parallel, empty: p.empty, place: p.place, repos: p.repos, image: p.image, logins: p.logins }))
   }
   private async project(user: string, id: string) { return (await this.projects(user)).find((p) => p.id === id) ?? fail(404, 'This project does not exist or is no longer available to you.') }
   /** The project a folder belongs to: the one that has it as its default, or one for the same repository on another machine. Otherwise a new one. Without `start` the user asked for a project in this very folder. */
