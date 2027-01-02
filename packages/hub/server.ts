@@ -47,7 +47,7 @@ export async function startHub(cfg: Config) {
   app.use(async (c, next) => {
     await next()
     c.header('x-content-type-options', 'nosniff'); c.header('referrer-policy', 'no-referrer'); c.header('x-frame-options', 'DENY')
-    c.header('content-security-policy', `default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ${cfg.origin.replace(/^http/, 'ws')}; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`)
+    c.header('content-security-policy', `default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ${cfg.origin.replace(/^http/, 'ws')}; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'self' ${cfg.GITHUB_URL}; frame-ancestors 'none'`)
     if (c.req.path.startsWith('/api') || c.req.path.startsWith('/auth')) c.header('cache-control', 'no-store')
   })
   // Not the downloads: machines compare those with a checksum.
@@ -62,6 +62,13 @@ export async function startHub(cfg: Config) {
   app.post('/auth/logout', auth.require, (c) => auth.logout(c))
   app.get('/auth/preview', async (c) => svc.previews.open(c, await auth.userFromHeader(c.req.header('cookie'))))
   app.get('/auth/preview/known', (c) => svc.previews.known(c))
+
+  // Where GitHub sends people back to. Each of these checks by itself who is signed in, and ends at the settings.
+  const who = (c: Context) => auth.userFromHeader(c.req.header('cookie'))
+  app.get('/auth/github', async (c) => c.redirect(await svc.access.github.start(await who(c))))
+  app.get('/auth/github/callback', async (c) => c.redirect(await svc.access.github.connected(await who(c), c.req.query())))
+  app.get('/auth/github/app', async (c) => c.redirect(await svc.access.github.registered(await who(c), c.req.query())))
+  app.get('/auth/github/installed', async (c) => c.redirect(svc.access.github.installed(await who(c))))
 
   // ----- enrollment, machine side: outbound HTTPS only -----
   app.post('/api/enroll', async (c) => {
@@ -100,6 +107,8 @@ export async function startHub(cfg: Config) {
     return c.json({ id: b.checkoutId ? await svc.addProject(u, b.machineId, b.checkoutId) : await svc.addBoxProject(u, { ...b, name: b.name! }) })
   })
   api.get('/projects/:id/key', async (c) => c.json(await svc.projectKey(c.get('user'), uuid(c))))
+  api.post('/projects/:id/key', async (c) => c.json(await svc.ownKey(c.get('user'), uuid(c))))
+  api.delete('/projects/:id/key', async (c) => { await svc.dropKey(c.get('user'), uuid(c)); return c.json({ ok: true }) })
   api.put('/projects/:id', async (c) => {
     await svc.editProject(c.get('user'), uuid(c), await body(c, z.object({ name: z.string().trim().min(1).max(100), machineId: Uuid, checkoutId: Id, profileId: Id.nullable(), model: Model.nullable(), permission: Permission.nullable(),
       worktree: z.boolean().optional(), setup: z.string().trim().max(4000).optional(), copy: z.string().trim().max(5000).refine((s) => s.split('\n').every((l) => l.trim().length <= 400), 'A path is too long.').optional(), parallel: z.number().int().min(1).max(20).optional(),
@@ -107,6 +116,14 @@ export async function startHub(cfg: Config) {
     return c.json({ ok: true })
   })
   api.delete('/projects/:id', async (c) => { await svc.removeProject(c.get('user'), uuid(c)); return c.json({ ok: true }) })
+  // ----- how boxes reach Git repositories -----
+  const { access } = svc, { github } = access
+  api.get('/git', async (c) => c.json(await access.view(c.get('user').id)))
+  api.post('/git/key', async (c) => c.json({ publicKey: await access.newKey(c.get('user').id) }))
+  api.get('/git/github/repos', async (c) => c.json({ repos: await github.list(c.get('user').id, (c.req.query('q') ?? '').trim().slice(0, 200)) }))
+  api.delete('/git/github', async (c) => { await github.disconnect(c.get('user').id); return c.json({ ok: true }) })
+  api.post('/git/github/app', async (c) => c.json(await github.register(admin(c), (await body(c, z.object({ organization: z.string().trim().max(100).regex(/^([A-Za-z0-9][A-Za-z0-9-]*)?$/, 'is not the name of an organization').nullish() }))).organization || null)))
+  api.delete('/git/github/app', async (c) => { await github.forgetApp(admin(c).id); return c.json({ ok: true }) })
   api.post('/schedules', async (c) => c.json({ id: await svc.saveSchedule(c.get('user'), null, await body(c, ScheduleEdit)) }))
   api.put('/schedules/:id', async (c) => c.json({ id: await svc.saveSchedule(c.get('user'), uuid(c), await body(c, ScheduleEdit)) }))
   api.post('/schedules/:id/run', async (c) => { await svc.runSchedule(c.get('user'), uuid(c)); return c.json({ ok: true }) })

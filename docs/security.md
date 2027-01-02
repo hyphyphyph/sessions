@@ -2,6 +2,7 @@
 
 - **The hub is trusted with content.** It stores transcripts, diffs, commands and approvals in PostgreSQL and its operator can read them. This is not end-to-end encryption. Backups contain the same data.
 - **Provider credentials stay on the execution machine.** The hub sees only labels, CLI versions and sign-in status.
+- **The hub holds the access to Git repositories** that boxes use: SSH keys and the connection to GitHub, see [Git access](#git-access).
 - **Machine access is shell access** to the daemon's OS user, for those who may run things directly on it. Others are kept in [boxes](#boxes), with the limits described there. Logins and projects are conveniences, not isolation: everyone with access to a machine can start sessions in every Git repository found in its projects folder, by default the home directory. Sessions start only in projects the machine reports, or without a project in the home directory. The hub can also list the names of subfolders of the projects folder and create new, empty folders and projects in them. The machine refuses hidden folders, links and anything outside.
 - **Threads are private to their owner.** Administrators manage machines and grants but cannot open other people's threads in the app. Losing access to any machine a thread used hides the whole thread; an outage does not.
 
@@ -14,7 +15,7 @@ A session runs in a box, a Podman container of its own without root, or directly
 **What it does not protect.**
 
 - **The logins in it.** All logins of the machine are in every box, unless the project names the ones it may have. Every program in the box can read and use them, and send them elsewhere. Name only the needed ones for repositories you do not fully trust. The settings files that name commands are read-only in a box, but the rest of a login's folder is not, because the programs renew their sign-in there. Something hostile could leave a plugin, skill or MCP server in it, for when you use the same login outside of a box.
-- **The SSH key of the project.** It can be read in the box, so it can be copied. It reaches what you added it to, for as long as it is there. Give it write access only where agents should push.
+- **What its Git access reaches.** Every program in the box can use it while a turn runs, see [Git access](#git-access). Give a key write access only where agents should push.
 - **The network.** A box reaches the internet and the network of the machine, including other computers there, and services of the machine that listen on all addresses, such as a database without a password. Bind those to `127.0.0.1`, or protect them with a firewall or password.
 - **The kernel.** It is shared with the machine. A box is not a virtual machine, and a flaw in the kernel or Podman can lead out of it, to the daemon's OS user.
 - **Storage.** There is no limit for how much a box writes to disk.
@@ -29,11 +30,35 @@ A session runs in a box, a Podman container of its own without root, or directly
 
 To serve boxes, the daemon uses Podman through the socket of its own user. It adds no power: whatever reaches that socket already runs as that user. The daemon itself keeps `NoNewPrivileges`.
 
+## Git access
+
+For sessions in boxes. Those directly on a machine use what that machine has.
+
+**What the hub holds**, in its database, sealed with `SESSION_SECRET` (AES-256-GCM):
+
+- The private SSH key of each user, and of each project that has its own.
+- The private key and the client secret of the GitHub app.
+- For each user who connected GitHub, a token for 8 hours and one that renews it for 6 months.
+
+Tokens for turns last an hour and are not stored on the hub. Nothing of this is in logs, in the audit log or in error messages. The audit log has who made, changed or removed a key, with its fingerprint, who connected or disconnected GitHub, and who registered or removed the app.
+
+**Who takes over the hub** can do all that these allow: sign with every SSH key, and read and change the repositories in every installation of the app, also of people who do not use JibJarb at the moment. A copy of the database alone is not enough, and neither is `SESSION_SECRET` alone, so do not keep them together. If it happened: delete the app at GitHub, or its private keys and client secret, which ends all its tokens, and remove the SSH keys from the accounts that have them. Changing `SESSION_SECRET` does not help, because keys that were copied still work.
+
+**What a box can do with an SSH key it cannot read.** The process of the turn is an SSH agent for the box and signs with the key, which is never in the box itself. So a program there cannot copy the key and use it later or elsewhere. But while the turn runs it can use it for everything the key reaches, not only for the repositories of the project: sign in with SSH anywhere the key was added, read, push, delete branches, and sign things. The key of a user reaches all that their account reaches. For a project you do not fully trust, give it a key of its own, and add that only where it is needed; its boxes then do not get the one of the user. A new key counts from the next time a turn asks for its access; remove the old one where you had added it.
+
+**What a box can do with GitHub.** It gets tokens only for the repositories of its project, with writing only where the user may push, which the hub asks GitHub for again when it makes them (and remembers for up to a minute). Unlike SSH keys these can be read and copied in the box, and work anywhere until they end, at most an hour after they were made. That is also how long access can last after it was removed at GitHub, the turn was stopped, or the user disconnected. With writing they can change files, branches, tags, releases and pull requests, and workflows, which run with the secrets of the repository: protect branches where that matters. What they do is shown at GitHub as done by the app, not by the user, so rules there that name people do not see who it was. Repositories that are not in the project are out of reach for these tokens, but not for the SSH key.
+
+**The app is public**, because one that is not can only be installed on the account that owns it. Others can install it at GitHub, which gives them nothing here, and gives this hub access to what they chose. What the browser says about an installation or a repository is never believed: only what GitHub answers with the token of the user. Coming back from GitHub only works once, in the browser session that left.
+
+Disconnecting deletes the tokens here at once and ends the authorization at GitHub, if it answers. Otherwise end it there, under Settings, Applications. It does not uninstall the app from an account.
+
 ## How long can removed access last?
 
 | Change | Effect |
 | --- | --- |
 | Grant or group mapping removed in JibJarb, machine disconnected | Immediate: views close, approvals are cancelled, runs are stopped. An offline machine gets the stop when it reconnects. |
+| Access to a repository removed at GitHub, or GitHub disconnected | No new tokens after at most a minute. Those that turns have work for up to an hour. |
+| SSH key changed or taken from a project | A turn that runs keeps the old one until it asks again. Remove it at the host to end it at once. |
 | Session ended at the provider with back-channel logout | Immediate for that browser session |
 | Group removed at the provider while signed in | Up to `CLAIMS_REFRESH_SECONDS` (10 minutes) plus a 30 second sweep |
 | No session left to refresh, or the provider is unreachable | Group access expires after `GROUPS_TTL_SECONDS` (12 hours). Direct grants stay until removed in JibJarb. |
