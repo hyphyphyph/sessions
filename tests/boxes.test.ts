@@ -36,7 +36,7 @@ describe.skipIf(!able)('boxes', { concurrent: true }, () => {
     expect(a.text).toContain('`/jibjarb/logins/personal` keys:none'); expect(a.text).toContain('Tool: none')
     expect(readFileSync(join(m.home(t), 'one/new.txt'), 'utf8')).toBe('hello\n'); expect(readFileSync(join(m.home(t), 'CLAUDE.md'), 'utf8')).toContain('`one-2`: https://git.test/b/one'); for (const d of ['home', 'talk', '']) expect(statSync(join(m.data, 'boxes', t, d)).mode & 0o777).toBe(0o700)
     // Once only, and in the same container.
-    const c = inspect(t, '{{.Id}}'), b = await m.turn(t, '!run cat /proc/self/status | grep -E "CapEff|NoNewPrivs"; touch /jibjarb/in/x /jibjarb/key 2>&1', { spec, nativeId: a.end.nativeId! }); expect(b.steps).toHaveLength(1); expect(b.text).toContain('turn 2'); expect(b.ran[0]).toMatch(/CapEff:\t0+\nNoNewPrivs:\t1\n[^]*Read-only[^]*Read-only/); expect(inspect(t, '{{.Id}}')).toBe(c); expect(inspect(t, '{{gt .HostConfig.Memory 0}} {{.HostConfig.PidsLimit}}')).toBe('true 4096')
+    const c = inspect(t, '{{.Id}}'), b = await m.turn(t, '!run cat /proc/self/status | grep -E "CapEff|NoNewPrivs"; touch /jibjarb/in/x /jibjarb/in/gitconfig 2>&1; ls /jibjarb', { spec, nativeId: a.end.nativeId! }); expect(b.steps).toHaveLength(1); expect(b.text).toContain('turn 2'); expect(b.ran[0]).toMatch(/CapEff:\t0+\nNoNewPrivs:\t1\n[^]*Read-only[^]*Read-only[^]*\nin\nlogins\ntalk\n$/); expect(inspect(t, '{{.Id}}')).toBe(c); expect(inspect(t, '{{gt .HostConfig.Memory 0}} {{.HostConfig.PidsLimit}}')).toBe('true 4096')
     expect(podman('inspect', `jibjarb-${t}`, '--format', '{{range .Mounts}}{{.Source}}\n{{end}}').split('\n').filter((s) => s === m.data || s === join(m.dir, 'config') || s === m.dir || s.includes('.sock'))).toEqual([])
     // What has changed, over all repositories.
     writeFileSync(join(m.home(t), 'two/README.md'), '# two\nmore\n'); writeFileSync(join(m.home(t), 'two/.env'), 'A=1\n')
@@ -84,7 +84,7 @@ describe.skipIf(!able)('boxes', { concurrent: true }, () => {
 
   test('a container is replaced when it is made of something else or gone, and the home stays', async () => {
     const t = id(); await m.turn(t, '!write keep.txt x'); const one = inspect(t, '{{.Id}}'); podman('stop', '-t', '0', `jibjarb-${t}`); expect((await m.turn(t, '!run cat keep.txt')).ran).toEqual(['x\n']); expect(inspect(t, '{{.Id}}')).toBe(one)
-    await m.turn(t, '!say x', { spec: { key: 'box:p2' } }); const two = inspect(t, '{{.Id}}'); expect(two).not.toBe(one); podman('rm', '-f', '-t', '0', `jibjarb-${t}`)
+    await m.turn(t, '!say x', { spec: { key: 'box:p2' } }); expect(inspect(t, '{{.Id}}')).toBe(one); await m.turn(t, '!say x', { spec: { logins: ['personal'] } }); const two = inspect(t, '{{.Id}}'); expect(two).not.toBe(one); podman('rm', '-f', '-t', '0', `jibjarb-${t}`)
     expect((await m.call('checkout.diff', { checkoutId: boxOf(t) })).files).toEqual([]); podman('rm', '-f', '-t', '0', `jibjarb-${t}`); expect((await m.turn(t, '!run cat keep.txt')).ran).toEqual(['x\n'])
   }, 60_000)
 

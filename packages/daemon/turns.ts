@@ -5,6 +5,7 @@ import { connect, type Socket } from 'node:net'
 import { join } from 'node:path'
 import type { RpcParams, SubAsk } from '../protocol/index.ts'
 import { DATA_DIR, type LocalProfile } from './config.ts'
+import { shut } from './access.ts'
 import { sweepFiles } from './files.ts'
 import { baseEnv, exec, OWNED, owned, procId, quiesce } from './env.ts'
 import type { RunRow, Store, TurnRow } from './store.ts'
@@ -119,7 +120,10 @@ export class Turns {
     if (r?.pid && procId(r.pid) === r.start) try { process.kill(r.pid, 'SIGKILL') } catch { /* gone */ }
     child?.kill('SIGKILL'); for (const p of owned()) if (p.host && p.run === id) try { process.kill(p.pid, 'SIGKILL') } catch { /* gone */ }
     const q = await quiesce(id); if (r?.unit) await this.close(r.unit)
-    rmSync(join(DATA_DIR, 'scratch', id), { recursive: true, force: true }); return q
+    rmSync(join(DATA_DIR, 'scratch', id), { recursive: true, force: true })
+    // What Git could use in its box goes too, unless another turn is already working there.
+    const thread = this.store.run(id)?.thread; if (thread && !this.store.running().some((r) => r.thread === thread && r.id !== id)) try { shut(thread) } catch (e: any) { console.error('turn', id, e.code) }
+    return q
   }
   private async close(unit: string) { await exec('systemctl', ['--user', 'kill', '--signal=KILL', unit], this.env()); await exec('systemctl', ['--user', 'stop', unit], this.env()) }
   /** Its process is gone, or has to go, without having ended the turn. */
