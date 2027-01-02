@@ -8,7 +8,7 @@ import { DATA_DIR, type LocalProfile } from './config.ts'
 // add messages and optional fields, never change or remove any. Whoever does not know a message ignores it.
 
 /** What the connected hub understands. `subs` is false while there is no connection. */
-export type Hub = { images: boolean; background: boolean; subs: boolean; /** Missing in a turn or daemon from before it. */ agents?: boolean }
+export type Hub = { images: boolean; background: boolean; subs: boolean; /** Missing in a turn or daemon from before it. */ agents?: boolean; /** Answers what Git in a box may use. Missing like that too. */ access?: boolean }
 /** What a turn is started with. It waits in the journal until its process takes it. */
 export type Spec = { run: RpcParams<'run.start'>; profile: LocalProfile; worktree: boolean; hub: Hub; /** See Store.carry. */ carried?: boolean; /** It works in a box, with these logins in it. */ box?: { spec: BoxSpec; logins: LocalProfile[] } }
 export type Orders = 'run.cancel' | 'run.say' | 'run.permission' | 'approval.resolve'

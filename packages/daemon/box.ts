@@ -5,6 +5,7 @@ import { createRequire } from 'node:module'
 import { totalmem } from 'node:os'
 import { basename, dirname, join, relative, resolve } from 'node:path'
 import { BOX_HOME, LIMITS, type BoxSpec } from '../protocol/index.ts'
+import { ACCESS_ENV, ACCESS_GIT, GH_AT, SEEN, shut } from './access.ts'
 import { DATA_DIR, type LocalProfile } from './config.ts'
 import { baseEnv, exec, OWNED } from './env.ts'
 import { readInside } from './files.ts'
@@ -48,7 +49,7 @@ export function inside(p: LocalProfile): LocalProfile {
 }
 
 // ---------- the key ----------
-/** The SSH key of a project, made on first use. Returns its path. */
+/** The SSH key that this machine has for a project, made on first use. Only hubs from before users had keys ask for it. Returns its path. */
 export async function keyOf(key: string): Promise<string> {
   const dir = join(DATA_DIR, 'keys'), at = join(dir, plain(key)); if (existsSync(at)) return at
   mkdirSync(dir, { recursive: true, mode: 0o700 }); const tmp = join(dir, `.${randomUUID()}`)
@@ -75,16 +76,18 @@ export type Step = (name: string, summary: string, f: () => Promise<Ran>) => Pro
 
 export class Box {
   readonly name: string; private dir: string
+  /** Whether `gh` uses the login that this turn has put there. */
+  gh: () => boolean = () => false
   constructor(readonly thread: string) { this.name = nameOf(plain(thread)); this.dir = dirOf(thread) }
   /** Written by the daemon and read-only in the box: attached files, the sockets of tools and other things of a turn. */
   get files() { return join(this.dir, 'in/files') }
   get scratch() { return join(this.dir, 'in/scratch') }
   get home() { return join(this.dir, 'home') }
   /** Where the box has what the daemon wrote there. */
-  seen(path: string) { return `${IN}/in/${relative(join(this.dir, 'in'), path)}` }
+  seen(path: string) { return `${SEEN}/${relative(join(this.dir, 'in'), path)}` }
 
   env(runId?: string, p?: LocalProfile): Record<string, string> {
-    const e: Record<string, string> = { TERM: 'dumb' }; for (const k of SAME) if (process.env[k] !== undefined) e[k] = process.env[k]!
+    const e: Record<string, string> = { TERM: 'dumb', ...(this.gh() ? { GH_CONFIG_DIR: GH_AT } : {}) }; for (const k of SAME) if (process.env[k] !== undefined) e[k] = process.env[k]!
     return { ...e, ...(p?.adapter === 'claude' ? { CLAUDE_CONFIG_DIR: loginAt(p), DISABLE_AUTOUPDATER: '1', CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: '1' } : p ? { CODEX_HOME: loginAt(p), CODEX_SQLITE_HOME: `${IN}/talk/codex/db` } : {}), ...(runId ? { ...OWNED, SESSIONS_RUN_ID: runId } : {}) }
   }
   /** Starts a program in the box. Only names of variables are on the command line, which everyone on the machine can read. Ending this process does not end the program: `quiesce` does, which finds both. */
@@ -146,17 +149,17 @@ export const imageOf = (s: BoxSpec) => process.env.SESSIONS_BOX_IMAGE ?? s.image
 /** Git's own settings in a box come last, so those of a repository and of the agent count more. */
 async function gitSettings(file: string) {
   const of = async (k: string) => (await exec('git', ['config', '--get', k], baseEnv())).out.trim(), name = await of('user.name'), email = await of('user.email'), q = (s: string) => `"${s.replace(/[\x00-\x1f]/g, '').replace(/["\\]/g, '\\$&')}"`
-  writeFileSync(file, `[include]\n\tpath = /etc/gitconfig\n[user]\n\tname = ${q(name || 'JibJarb')}\n\temail = ${q(email || 'sessions@localhost')}\n`, { mode: 0o600 })
+  writeFileSync(file, `[include]\n\tpath = /etc/gitconfig\n[user]\n\tname = ${q(name || 'JibJarb')}\n\temail = ${q(email || 'sessions@localhost')}\n${ACCESS_GIT}`, { mode: 0o600 })
 }
 /** Makes the container of a box, or starts it again. One that was made with something else is replaced, and its home stays. */
 export async function open(store: Store, o: { thread: string; spec: BoxSpec; logins: LocalProfile[]; runId: string; step: Step; over?: () => boolean }): Promise<Box> {
-  const b = new Box(o.thread), dir = dirOf(o.thread), image = imageOf(o.spec), uid = process.getuid!(), key = await keyOf(o.spec.key)
+  const b = new Box(o.thread), dir = dirOf(o.thread), image = imageOf(o.spec), uid = process.getuid!()
   for (const d of ['', 'home', 'talk', 'tmp', 'in', 'in/files', 'in/scratch', 'talk/codex', 'talk/codex/db']) { mkdirSync(join(dir, d), { recursive: true, mode: 0o700 }); if (!d.includes('/')) chmodSync(join(dir, d), 0o700) }
-  await gitSettings(join(dir, 'in/gitconfig'))
+  await gitSettings(join(dir, 'in/gitconfig')); shut(o.thread)
   const mounts: string[] = [], seen: unknown[] = []
   // As one field of CSV, so that a path may hold a comma.
   const mount = (src: string, dst: string, ro = false) => { mounts.push('--mount', `type=bind,"src=${src.replaceAll('"', '""')}",dst=${dst}${ro ? ',ro' : ''}`) }
-  mount(b.home, BOX_HOME); mount(join(dir, 'tmp'), '/tmp'); mount(join(dir, 'in'), IN + '/in', true); mount(join(dir, 'talk'), IN + '/talk'); mount(key, IN + '/key', true)
+  mount(b.home, BOX_HOME); mount(join(dir, 'tmp'), '/tmp'); mount(join(dir, 'in'), SEEN, true); mount(join(dir, 'talk'), IN + '/talk')
   for (const p of o.logins) {
     if (!statSync(p.configDir, { throwIfNoEntry: false })?.isDirectory()) continue
     const prog = p.simulated ? null : program(p), at = loginAt(p); mount(p.configDir, at)
@@ -164,7 +167,7 @@ export async function open(store: Store, o: { thread: string; spec: BoxSpec; log
     for (const f of TALK[p.adapter]) { for (const d of [join(dir, 'talk', p.adapter, f), join(p.configDir, f)]) mkdirSync(d, { recursive: true, mode: 0o700 }); mount(join(dir, 'talk', p.adapter, f), `${at}/${f}`) }
     for (const [f, empty] of Object.entries(FIXED[p.adapter])) { const src = join(p.configDir, f); if (!existsSync(src)) { if (lstatSync(src, { throwIfNoEntry: false })) continue; if (empty === null) mkdirSync(src, { mode: 0o700 }); else writeFileSync(src, empty, { mode: 0o600, flag: 'wx' }) } mount(realpathSync(src), `${at}/${f}`, true) }
   }
-  const env = { HOME: BOX_HOME, LANG: 'C.UTF-8', GIT_CONFIG_SYSTEM: `${IN}/in/gitconfig`, GIT_TERMINAL_PROMPT: '0', GIT_SSH_COMMAND: `ssh -i ${IN}/key -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=${BOX_HOME}/.ssh/known_hosts` }
+  const env = { HOME: BOX_HOME, LANG: 'C.UTF-8', GIT_CONFIG_SYSTEM: `${SEEN}/gitconfig`, ...ACCESS_ENV, GIT_SSH_COMMAND: `ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=${BOX_HOME}/.ssh/known_hosts` }
   const args = ['--init', '--userns', 'keep-id', '--user', `${uid}:${process.getgid!()}`, '--security-opt', 'no-new-privileges', '--security-opt', 'label=disable', '--cap-drop', 'ALL', '--memory', MEMORY, '--pids-limit', String(PROCESSES), '--shm-size', '1g', '--hostname', 'box', '--stop-timeout', '5', '--label', `${OWNER}=${DATA_DIR}`, '--label', `jibjarb.thread=${o.thread}`,
     ...Object.entries(env).flatMap(([k, v]) => ['--env', `${k}=${v}`]), '--workdir', BOX_HOME, ...mounts, '--entrypoint', 'sleep', image, 'infinity']
   const spec = createHash('sha256').update(JSON.stringify([args, seen])).digest('hex').slice(0, 32)

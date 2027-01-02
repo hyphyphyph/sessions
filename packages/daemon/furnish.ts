@@ -28,7 +28,7 @@ export async function furnish(store: Store, b: Box, o: { spec: BoxSpec; runId: s
     if (r.code) return url; had[url]!.there = true; save(); return null
   })).filter((u) => u !== null)
   const there = Object.values(had).filter((c) => c.there).map((c) => `${BOX_HOME}/${c.dir}`); if (o.over()) return there
-  if (failed.length) o.tell(`${failed.length === 1 ? failed[0] : `${failed.length} repositories`} could not be cloned. The agent starts anyway.`, 'If it is private, add the key of this project where it is kept. It is tried again with the next message.')
+  if (failed.length) o.tell(`${failed.length === 1 ? failed[0] : `${failed.length} repositories`} could not be cloned. The agent starts anyway.`, 'If it is private: for GitHub, connect GitHub in your settings and include the repository. For any host, you can use its SSH address and add your SSH key there. It is tried again with the next message.')
   if (missing.length) for (const f of GUIDES) await b.ask('[ -e "$1" ] || [ -L "$1" ] || cat > "$1"', [f], { input: guide(Object.entries(had).map(([url, c]) => [url, c.dir])) })
   const command = o.spec.setup.trim(); if (row.ready || failed.length || !command) return there // it would most likely need all of them
   const r = await o.step('Setup', command, () => result(b.spawn('/bin/sh', ['-c', command], { env, stdio: ['ignore', 'pipe', 'pipe'] }), o.runId)); if (o.over()) return there // the next turn does it again

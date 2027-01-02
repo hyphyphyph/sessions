@@ -80,7 +80,7 @@ export class Runner {
     const checkouts = await each(this.checkouts().filter((c) => existsSync(c.path)).slice(0, MAX_CHECKOUTS), async (c): Promise<Checkout> => ({ id: c.id, projectId: c.projectId, project: c.label, path: c.path, branch: await git.branch(c.path), worktree: c.worktree, name: c.worktree ? this.store.named(c.id)?.name : undefined, activeAt: activeAt(c.path) }))
     return {
       folder: projectsFolder(this.cfg.folder) ?? undefined, home: homeFolder(),
-      hostname: hostname(), osUser: userInfo().username, daemonVersion: VERSION, branches: true, worktrees: true, trees: true, named: true, made: this.watch.made(), subs: true, files: true, carry: true, terminal: homeFolder() ? terminalSupport() : undefined, boxes: await this.boxes.view(), ...this.self(), checkouts,
+      hostname: hostname(), osUser: userInfo().username, daemonVersion: VERSION, branches: true, worktrees: true, trees: true, named: true, made: this.watch.made(), subs: true, files: true, carry: true, access: true, terminal: homeFolder() ? terminalSupport() : undefined, boxes: await this.boxes.view(), ...this.self(), checkouts,
       profiles: this.cfg.profiles.filter(usable).map((p) => ({ id: p.id, label: p.label, adapter: p.adapter, simulated: p.simulated, permission: p.permission === 'acceptEdits' ? 'edits' as const : 'ask' as const, ...(this.health.get(p.id) ?? { status: 'checking' as const, models: [], efforts: [] }) })),
     }
   }

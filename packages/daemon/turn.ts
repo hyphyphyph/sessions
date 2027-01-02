@@ -3,6 +3,7 @@ import { mkdirSync, rmSync } from 'node:fs'
 import { createServer, type Socket } from 'node:net'
 import { join } from 'node:path'
 import { BOX_HOME, HOME, LIMITS, Rpc, SubAsk, type DaemonBody, type Permission, type WorktreeSetup } from '../protocol/index.ts'
+import { Reach, type Asked } from './access.ts'
 import { DATA_DIR } from './config.ts'
 import { inside, open, type Box, type Step } from './box.ts'
 import { furnish } from './furnish.ts'
@@ -33,7 +34,7 @@ class Turn {
   private resting = false
   /** It was stopped then, so nothing was cut short but those. */
   private rested = false
-  private box?: Box
+  private box?: Box; private reach?: Reach
   private runId: string; private path: string; private files: string; private hub: Hub
   constructor(private store: Store, private row: RunRow, private at: TurnRow, private spec: Spec) { this.runId = row.id; this.files = filesOf(row.thread); this.path = at.path; this.permission = spec.run.permission ?? null; this.hub = spec.hub }
 
@@ -80,12 +81,10 @@ class Turn {
   /** Passes a question of an agent's tool on to the hub. A daemon that is just restarting is waited for. */
   private async askHub(ask: SubAsk): Promise<string> {
     for (const end = Date.now() + 30_000; !this.hub.subs; await new Promise((r) => setTimeout(r, 100))) if (this.cancelled || Date.now() > end) throw new Error('The hub cannot be reached. Try again later.')
-    const id = randomUUID()
-    return new Promise((ok, no) => {
-      this.asked.set(id, (a) => { this.asked.delete(id); if (!a) no(new Error('The hub did not confirm this. Look at list_subsessions before you try again.')); else if (a.ok) ok(a.text); else no(new Error(a.text)) })
-      this.tell({ t: 'ask', id, ask })
-    })
+    const a = await this.send(ask); if (!a) throw new Error('The hub did not confirm this. Look at list_subsessions before you try again.')
+    if (!a.ok) throw new Error(a.text); return a.text
   }
+  private send(ask: SubAsk) { const id = randomUUID(); return new Promise<Asked>((ok) => { this.asked.set(id, (a) => { this.asked.delete(id); ok(a) }); this.tell({ t: 'ask', id, ask }) }) }
 
   // ---------- the work ----------
   private keep(files: Parameters<typeof keepFiles>[1]) { return keepFiles(this.files, files, this.box?.seen(this.files)) }
@@ -101,6 +100,7 @@ class Turn {
 
   /** What an agent asked for with a tool. Starting others is asked about like a command, because of what it uses up. */
   private async useTool(mode: string, ask: (q: Approval) => Promise<Answer>, tool: string, input: unknown): Promise<string> {
+    if (tool === 'access') throw new Error('There is no such tool.') // only this process itself may ask that: the answer is secret
     const q = SubAsk.safeParse({ tool, input }); if (!q.success) throw new Error(q.error.issues.map((i) => `${i.path.slice(1).join('.') || tool}: ${i.message}`).join('; '))
     if (q.data.tool === 'start_subsessions') {
       const { tasks, ignore_uncommitted } = q.data.input, n = await uncommitted(this.path)
@@ -140,7 +140,9 @@ class Turn {
     try {
       if (this.spec.box) {
         login = inside(profile); const o = { thread: this.row.thread, ...this.spec.box, runId: this.runId, step: this.step, over: () => this.cancelled }
+        this.reach = new Reach({ ...o, hub: () => !this.hub.subs ? 'away' : this.hub.access ? 'ready' : 'old', ask: () => this.send({ tool: 'access', input: {} }), tell: (message, recovery) => this.emit({ type: 'notice', level: 'warn', code: 'access', message, recovery }) })
         this.box = await open(this.store, o); this.files = this.box.files; rmSync(this.box.scratch, { recursive: true, force: true }); scratch = join(this.box.scratch, this.runId)
+        this.box.gh = () => this.reach!.gh; if (!this.cancelled) await this.reach.into()
         if (!this.cancelled) folders = await furnish(this.store, this.box, { ...o, tell: (message, recovery) => this.emit({ type: 'notice', level: 'warn', code: 'setup', message, recovery }) })
       }
       mkdirSync(scratch, { recursive: true, mode: 0o700 }); openFiles(this.files)
@@ -181,6 +183,7 @@ class Turn {
     // The turn is over only when nothing it started is still running.
     const q = await quiesce(this.runId, out.status === 'completed' ? 4000 : 2500)
     if (q.remaining) this.emit({ type: 'notice', level: 'error', code: 'not_quiet', message: `${q.remaining} process(es) from this turn could not be stopped. The files may still change.` })
+    await this.reach?.close().catch((e) => console.error(this.runId, e.code)) // before the next turn in this box can begin
     const status = this.cancelled && !(this.rested && this.reason === 'cancelled') ? this.reason : this.rested ? 'completed' : out.status
     this.store.finish(this.runId, status, this.wrap({ type: 'run_finished', status, error: status === 'interrupted' ? `${this.why} Check the files before continuing.` : out.error, nativeId: out.nativeId, durationMs: Date.now() - t0, usage: out.usage }))
     this.tell({ t: 'new' }); rmSync(socketAt(this.at.sock), { force: true })
