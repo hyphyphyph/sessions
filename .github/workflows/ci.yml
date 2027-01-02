@@ -18,6 +18,31 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
       - run: pnpm exec playwright install --with-deps chromium
+      # Boxes need Podman without root, through its socket, as on a machine. ubuntu-latest has 5.7 or newer; before 26.04 it was 4.9.
+      - name: Start the Podman socket of this user
+        run: |
+          podman --version
+          grep "^$USER:" /etc/subuid /etc/subgid
+          sudo loginctl enable-linger "$USER"
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          timeout 30 sh -c 'until [ -S "$XDG_RUNTIME_DIR/systemd/private" ]; do sleep 0.2; done'
+          systemctl --user enable --now podman.socket
+          podman --url "unix://$XDG_RUNTIME_DIR/podman/podman.sock" info --format 'server {{.Version.Version}}, rootless {{.Host.Security.Rootless}}'
+      # Loading it takes a fraction of the time to build it. Built anew each week, so that it shows when a source of the image is gone.
+      - id: week
+        run: echo "is=$(date +%G-%V)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: { path: ~/box-image.tar, key: "box-${{ runner.arch }}-${{ steps.week.outputs.is }}-${{ hashFiles('packages/daemon/image.ts') }}" }
+      # Before the tests, which would otherwise have to share the processors with the build.
+      - name: Image of the boxes
+        run: |
+          export CONTAINER_HOST="unix:///run/user/$(id -u)/podman/podman.sock"
+          if [ -f ~/box-image.tar ]; then podman --remote load -i ~/box-image.tar; else
+            tag="$(node -e "import('./packages/daemon/image.ts').then((m) => console.log(m.imageTag().replace('jibjarb-box:', 'jibjarb-box-test:')))")"
+            node -e "import('./packages/daemon/image.ts').then((m) => process.stdout.write(m.CONTAINERFILE))" | podman --remote build -t "$tag" -f -
+            podman --remote save --format docker-archive -o ~/box-image.tar "$tag"
+          fi
+          podman --remote images
       - run: pnpm test
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
