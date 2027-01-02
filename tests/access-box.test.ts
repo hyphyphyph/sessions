@@ -88,7 +88,7 @@ describe.skipIf(!able)('a box', { concurrent: true }, () => {
   const starts = new Map<string, string>(), answer = (t: string, f: Machine['access']) => answers.set(t, f)
   const start = async (t: string, prompt: string, o: Parameters<Machine['start']>[2] = {}) => { waiting = waiting.then(async () => { now = t; run = await m.start(t, prompt, o); starts.set(run, t) }); let run = ''; await waiting; return run }
   let waiting: Promise<void> = Promise.resolve(), now = ''
-  const turn = async (t: string, prompt: string, o: Parameters<Machine['start']>[2] = {}) => { const run = await start(t, prompt, o), end = await m.end(run, 40_000); return { end, run, ran: m.of(run, 'tool_finished').map((b) => b.output ?? ''), notices: m.of(run, 'notice') } }
+  const turn = async (t: string, prompt: string, o: Parameters<Machine['start']>[2] = {}) => { const run = await start(t, prompt, o), end = await m.end(run, 40_000); if (end.status === 'failed') throw new Error(`the turn failed: ${end.error} ${JSON.stringify(m.events.get(run)).slice(0, 4000)} ${m.log.slice(-2000)}`); return { end, run, ran: m.of(run, 'tool_finished').map((b) => b.output ?? ''), notices: m.of(run, 'notice') } }
   const inFolder = (t: string) => readdirSync(join(m.data, 'boxes', t, 'in')).sort(), EMPTY = ['access.gitconfig', 'credential', 'files', 'gitconfig', 'scratch']
   beforeAll(async () => {
     dir = mkdtempSync(join(tmpdir(), 'sessions-hub-')); hub = await fakeGitHub(dir); for (const r of ['acme/one', 'acme/two']) hub.repo(r)
