@@ -36,7 +36,7 @@ test('on the page', async () => {
   const box = p.getByRole('combobox', { name: 'Message' }), cards = p.getByRole('group', { name: 'Follow-up' }); await box.waitFor(); expect(await box.getAttribute('placeholder')).toBe('Message Claude')
   for (const t of ['Use the new parser', 'And keep the old name']) { await box.fill(t); await p.getByRole('button', { name: 'Send', exact: true }).click(); await cards.filter({ hasText: t }).getByText('Claude reads this at its next step').waitFor() }
   const shot = (x: string) => p.screenshot({ path: join(import.meta.dirname, `../test-results/${x}.png`) }); await shot('190-follow-ups'); expect(await p.getByRole('button', { name: 'Edit follow-up' }).count()).toBe(0)
-  await p.getByText('Heard: And keep the old name').waitFor(); expect(await cards.count()).toBe(0); await shot('191-follow-ups-read')
+  await p.getByText('Heard: And keep the old name').waitFor(); await cards.first().waitFor({ state: 'detached' }); /* which the page is told separately */ expect(await cards.count()).toBe(0); await shot('191-follow-ups-read')
   await box.fill('never mind'); await p.getByRole('button', { name: 'Send', exact: true }).click(); await cards.waitFor(); await p.getByRole('button', { name: 'Stop', exact: true }).click(); await cards.getByText('Not sent.').waitFor(); await shot('192-follow-up-paused')
   await p.getByRole('button', { name: 'Edit follow-up' }).click(); await cards.waitFor({ state: 'detached' }); expect(await box.inputValue()).toBe('never mind')
 }, 40_000)

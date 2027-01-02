@@ -4,7 +4,7 @@ Last run: 2027-01-01 on one Arch Linux host with Node 26.15, Claude Code 2.1.358
 
 ## Automated: `pnpm test`
 
-239 tests against real PostgreSQL, a real OIDC provider library, the real hub and separate daemon processes. **Providers are simulated here**; commands, Git transfers and process handling are real. Includes the opening demo in Chromium at desktop and phone sizes; screenshots go to `test-results/`. The test of the daemon as a systemd service is skipped where systemd has no session for the user.
+240 tests against real PostgreSQL, a real OIDC provider library, the real hub and separate daemon processes. **Providers are simulated here**; commands, Git transfers and process handling are real. Includes the opening demo in Chromium at desktop and phone sizes; screenshots go to `test-results/`. The test of the daemon as a systemd service is skipped where systemd has no session for the user.
 
 The image of the boxes is tested with the real Podman, and skipped where its socket is not there: it is built, a container is started as [boxes.md](boxes.md) says, and in it the tools run, a repository is cloned, committed to and pushed, npm, pnpm, uv and pip install packages without root, a sandbox like the one of Codex can be made, and Chromium takes a screenshot. It also works with a user id other than the one of the machine. The installer and uninstaller are tested with stand-ins for Podman, systemd and the files in `/etc`.
 

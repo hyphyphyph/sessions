@@ -24,7 +24,8 @@ export class Store {
     mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 })
     const f = join(DATA_DIR, 'daemon.db')
     this.db = new DatabaseSync(f); chmodSync(f, 0o600)
-    this.db.exec(`pragma journal_mode=wal; pragma synchronous=normal; pragma busy_timeout=10000;
+    // Waiting comes first: after a process was killed, whoever opens this next has it for a moment, and a turn that did not wait would be lost.
+    this.db.exec(`pragma busy_timeout=10000; pragma journal_mode=wal; pragma synchronous=normal;
       create table if not exists outbox (n integer primary key autoincrement, json text not null);
       create table if not exists runs (id text primary key, thread text not null, generation integer not null, checkout text not null, status text not null, started integer not null);
       create table if not exists generations (thread text primary key, generation integer not null);
