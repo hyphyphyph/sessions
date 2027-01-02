@@ -9,7 +9,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { extname, join, normalize } from 'node:path'
 import { createHash, randomInt } from 'node:crypto'
 import { z } from 'zod'
-import { BranchDelete, BranchName, ScheduleEdit, Effort, FolderPath, FromBrowser, FILE_TYPE, Id, imageType, isImage, Mode, LIMITS, Model, Permission, ProjectName, Target, TreeName, WorktreeDelete } from '../protocol/index.ts'
+import { BranchDelete, BranchName, ScheduleEdit, Effort, FolderPath, FromBrowser, FILE_TYPE, Id, imageType, isImage, Mode, LIMITS, Model, Permission, Place, ProjectName, Target, TreeName, WorktreeDelete } from '../protocol/index.ts'
 import type { Config } from './config.ts'
 import { Db } from './db.ts'
 import { Auth, type Env } from './auth.ts'
@@ -91,10 +91,17 @@ export async function startHub(cfg: Config) {
     const b = await body(c, z.object({ target: Target, permission: Permission.nullish(), projectId: Uuid.nullish(), worktree: z.object({ from: BranchName.nullable(), name: TreeName.optional() }).nullish() }).and(Message))
     return c.json({ id: await svc.create(c.get('user'), b.target, b, b.permission, b.projectId, undefined, b.worktree) })
   })
-  api.post('/projects', async (c) => { const b = await body(c, z.object({ machineId: Uuid, checkoutId: Id })); return c.json({ id: await svc.addProject(c.get('user'), b.machineId, b.checkoutId) }) })
+  // A folder of the machine, or a project for boxes. Addresses are checked by the service, which says plainly what is wrong with one.
+  const Repos = z.array(z.string().max(1000)).max(200), Image = z.string().max(1000).nullable()
+  api.post('/projects', async (c) => {
+    const b = await body(c, z.object({ machineId: Uuid, checkoutId: Id.optional(), name: z.string().trim().min(1).max(100).optional(), repos: Repos.default([]), image: Image.optional() }).refine((b) => b.checkoutId || b.name, 'a project needs a name')), u = c.get('user')
+    return c.json({ id: b.checkoutId ? await svc.addProject(u, b.machineId, b.checkoutId) : await svc.addBoxProject(u, { ...b, name: b.name! }) })
+  })
+  api.get('/projects/:id/key', async (c) => c.json(await svc.projectKey(c.get('user'), uuid(c))))
   api.put('/projects/:id', async (c) => {
     await svc.editProject(c.get('user'), uuid(c), await body(c, z.object({ name: z.string().trim().min(1).max(100), machineId: Uuid, checkoutId: Id, profileId: Id.nullable(), model: Model.nullable(), permission: Permission.nullable(),
-      worktree: z.boolean().optional(), setup: z.string().trim().max(4000).optional(), copy: z.string().trim().max(5000).refine((s) => s.split('\n').every((l) => l.trim().length <= 400), 'A path is too long.').optional(), parallel: z.number().int().min(1).max(20).optional() })))
+      worktree: z.boolean().optional(), setup: z.string().trim().max(4000).optional(), copy: z.string().trim().max(5000).refine((s) => s.split('\n').every((l) => l.trim().length <= 400), 'A path is too long.').optional(), parallel: z.number().int().min(1).max(20).optional(),
+      place: Place.optional(), repos: Repos.optional(), image: Image.optional(), logins: z.array(Id).min(1, 'choose at least one login').max(50).nullable().optional() })))
     return c.json({ ok: true })
   })
   api.delete('/projects/:id', async (c) => { await svc.removeProject(c.get('user'), uuid(c)); return c.json({ ok: true }) })
@@ -118,7 +125,8 @@ export async function startHub(cfg: Config) {
     svc.poke(t.owner)
     return c.json({ ok: true })
   })
-  api.delete('/threads/:id', async (c) => { await svc.remove(c.get('user'), uuid(c)); return c.json({ ok: true }) })
+  api.delete('/threads/:id', async (c) => { const repos = await svc.remove(c.get('user'), uuid(c), c.req.query('force') === '1'); return repos ? c.json({ error: 'The box of this session has work that is nowhere else. It is lost if you delete the session.', repos }, 409) : c.json({ ok: true }) })
+  api.post('/threads/:id/box/stop', async (c) => { await svc.stopBox(c.get('user'), uuid(c)); return c.json({ ok: true }) })
   api.get('/threads/:id/events', async (c) => {
     const t = await svc.thread(c.get('user').id, uuid(c))
     const before = Number(c.req.query('before'))
@@ -216,19 +224,31 @@ export async function startHub(cfg: Config) {
   api.get('/machines/:id/access', async (c) => {
     admin(c); const id = uuid(c)
     return c.json({
-      users: await db.rows(`select u.id, coalesce(u.name,u.email,u.subject) as name, u.email, u.is_admin as "isAdmin", exists(select 1 from direct_grants d where d.user_id=u.id and d.machine_id=$1) as direct,
+      users: await db.rows(`select u.id, coalesce(u.name,u.email,u.subject) as name, u.email, u.is_admin as "isAdmin", exists(select 1 from direct_access d where d.user_id=u.id and d.machine_id=$1) as direct, exists(select 1 from direct_grants d where d.user_id=u.id and d.machine_id=$1) as granted,
         exists(select 1 from machine_access a where a.user_id=u.id and a.machine_id=$1) as effective from users u order by 2`, [id]),
       groups: (await db.rows('select group_name from group_grants where machine_id=$1 order by 1', [id])).map((r) => r.group_name),
     })
   })
   api.post('/machines/:id/access', async (c) => {
-    const u = admin(c), id = uuid(c), b = await body(c, z.object({ allow: z.boolean() }).and(z.union([z.object({ userId: Uuid }), z.object({ group: z.string().trim().min(1).max(200) })])))
+    const u = admin(c), id = uuid(c), b = await body(c, z.union([z.object({ userId: Uuid, allow: z.boolean().optional(), /** Running directly on the machine, which access alone does not include. */ direct: z.boolean().optional() }).refine((b) => b.allow !== undefined || b.direct !== undefined), z.object({ group: z.string().trim().min(1).max(200), allow: z.boolean() })]))
     if (!(await db.one('select 1 from machines where id=$1 and revoked_at is null', [id]))) return fail(404, 'Unknown machine.')
     if ('userId' in b) {
-      if (!(await db.one('select 1 from users where id=$1', [b.userId]))) return fail(404, 'Unknown person.')
-      await db.rows(b.allow ? 'insert into direct_grants values ($1,$2) on conflict do nothing' : 'delete from direct_grants where user_id=$1 and machine_id=$2', [b.userId, id])
-    } else await db.rows(b.allow ? 'insert into group_grants values ($1,$2) on conflict do nothing' : 'delete from group_grants where group_name=$1 and machine_id=$2', [b.group, id])
-    await svc.audit(u.id, b.allow ? 'access.grant' : 'access.revoke', id, 'userId' in b ? { user: b.userId } : { group: b.group })
+      const who = await db.one('select is_admin from users where id=$1', [b.userId]); if (!who) return fail(404, 'Unknown person.')
+      await db.tx(async (q) => {
+        if (b.allow !== undefined) {
+          await q.query(b.allow ? 'insert into direct_grants values ($1,$2) on conflict do nothing' : 'delete from direct_grants where user_id=$1 and machine_id=$2', [b.userId, id])
+          await svc.audit(u.id, b.allow ? 'access.grant' : 'access.revoke', id, { user: b.userId }, q)
+        }
+        if (b.direct === undefined) return
+        if (who.is_admin) return fail(409, 'Administrators with access can always work directly on a machine.')
+        if (b.direct && !(await svc.canUse(b.userId, id, q))) return fail(409, 'Give this person access to the machine first.')
+        await q.query(b.direct ? 'insert into direct_runs values ($1,$2) on conflict do nothing' : 'delete from direct_runs where user_id=$1 and machine_id=$2', [b.userId, id])
+        await svc.audit(u.id, b.direct ? 'direct.grant' : 'direct.revoke', id, { user: b.userId }, q)
+      })
+    } else {
+      await db.rows(b.allow ? 'insert into group_grants values ($1,$2) on conflict do nothing' : 'delete from group_grants where group_name=$1 and machine_id=$2', [b.group, id])
+      await svc.audit(u.id, b.allow ? 'access.grant' : 'access.revoke', id, { group: b.group })
+    }
     if ('userId' in b) await svc.enforce(b.userId)
     else { await svc.enforce(); for (const cl of svc.clients) svc.send(cl, { t: 'state' }) }
     return c.json({ ok: true })

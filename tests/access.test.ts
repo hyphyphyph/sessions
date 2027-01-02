@@ -21,7 +21,7 @@ test('a second identity sees nothing and guessed IDs look nonexistent', async ()
   await until('removed', () => k.msgs.some((x) => x.t === 'removed')); expect(k.events()).toEqual([]); k.ws.close()
 })
 test('administration alone does not reveal transcripts', async () => {
-  await grant('snotrock', { userId: await uid('Sam'), allow: true })
+  await grant('snotrock', { userId: await uid('Sam'), allow: true, direct: true })
   const id = await sam.start(await w.target('snotrock'), '!say sams secret'); await sam.idle(id)
   expect((await w.admin.req('GET', `/api/threads/${id}/events`)).status).toBe(404)
   expect((await w.admin.state()).threads.some((t: any) => t.id === id)).toBe(false)
@@ -49,7 +49,7 @@ test('machine credentials are private, hashed at the hub, and never on a command
   expect(m.log).not.toContain(secret)
 })
 test('revocation closes open sockets, cancels approvals and stops the run', async () => {
-  const u = await uid('Sam'); await grant('brainrock', { userId: u, allow: true })
+  const u = await uid('Sam'); await grant('brainrock', { userId: u, allow: true, direct: true })
   const id = await sam.start(await w.target('brainrock'), '!run sleep 30 && touch must-not-exist'), a = await sam.ask(id)
   const k = sam.socket(); await k.open(); k.sub(id); await until('stream', () => k.events().length > 1)
   await grant('brainrock', { userId: u, allow: false })
@@ -63,7 +63,7 @@ test('revocation closes open sockets, cancels approvals and stops the run', asyn
 })
 test('group membership is reconciled from fresh claims while a session is open', async () => {
   const alex = await new Client(w.origin).login('alex'); expect((await alex.state()).machines).toEqual([])
-  await grant('snotrock', { group: 'devs', allow: true }); expect((await alex.state()).machines).toHaveLength(1)
+  await grant('snotrock', { group: 'devs', allow: true }); expect((await alex.state()).machines).toHaveLength(1); await grant('snotrock', { userId: await uid('Alex'), direct: true })
   const id = await alex.start(await w.target('snotrock'), '!sleep 20000'); await until('running', async () => (await alex.thread(id)).run)
   w.accounts.alex!.groups = []
   await until('group access removed', async () => !(await alex.state()).machines.length, 15_000)

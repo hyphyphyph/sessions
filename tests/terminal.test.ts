@@ -45,7 +45,7 @@ test('a flood of output waits for the browser, and sessions go on meanwhile', as
 test('only with access, separate for each person, and ended when access ends', async () => {
   const sam = await new Client(w.origin).login('sam'), samId = (await sam.state()).me.id, s = await look(sam); s.open(); expect((await until('refused', () => s.last('term_gone'))).why).toBe('error'); s.type('touch ~/sam\r')
   const bad = await look(sam); bad.say({ t: 'term_open', cols: 1e9, rows: 2 }); await until('closed', () => bad.s.code === 4400)
-  const grant = (allow: boolean) => w.admin.ok('POST', `/api/machines/${id}/access`, { userId: samId, allow })
+  const grant = (allow: boolean) => w.admin.ok('POST', `/api/machines/${id}/access`, { userId: samId, allow, ...(allow ? { direct: true } : {}) })
   await grant(true); const a = await look(w.admin); a.open(); await a.run('echo mine'); s.open(); await s.run('echo theirs'); expect(s.out()).not.toContain('mine'); expect(a.out()).not.toContain('theirs'); expect(existsSync(join(w.machines.snotrock!.dir, 'sam'))).toBe(false)
   const tag = (await s.run('echo tag=$SESSIONS_RUN_ID')).match(/tag=(terminal-[0-9a-f-]+)/)![1]!; await s.run('(setsid sleep 4712 &)'); expect(runProcesses(tag).length).toBeGreaterThan(1)
   await grant(false); await until('ended', () => s.last('term_end')); await until('all gone', () => !runProcesses(tag).length); await a.run('echo still'); expect(a.last('term_end')).toBeUndefined()
