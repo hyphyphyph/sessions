@@ -64,7 +64,7 @@ for (const phone of [false, true]) test.concurrent(`the page for Git access, ${p
   await answer(p, f, '/api/git/github', (_b, m) => { if (m !== 'DELETE') return null; f.git.github.login = null; return { json: { ok: true } } }); await gh.getByRole('button', { name: 'Disconnect…' }).click(); expect(made(f, '/api/git/github', 'DELETE')).toEqual([]); await gh.getByRole('button', { name: 'Disconnect', exact: true }).click(); await connect.waitFor()
   // The key cannot be read any more.
   f.git.publicKey = ''; await back(p); await ssh.getByText('Your key can no longer be read.').waitFor(); await leave(p)
-}, 60_000)
+}, 120_000)
 
 test('which addresses are at a connected host', () => {
   for (const u of ['https://git.corp.example/Acme/deep/Api.git', 'git@git.corp.example:acme/deep/api.git', 'ssh://git@git.corp.example:22/acme/deep/api/']) expect(forgeName(u, 'https://git.corp.example', null), u).toBe('acme/deep/api')
@@ -87,7 +87,7 @@ for (const phone of [false, true]) test.concurrent(`connecting GitLab, Forgejo a
   const mine = [repo('derek/sails', 1, { url: 'ssh://git@codeberg.org/derek/sails.git', private: true }), repo('derek/ropes', 2, { url: 'ssh://git@codeberg.org/derek/ropes.git' })]; await answer(p, f, `/api/git/hosts/${A}/repos`, (_b, _m, u) => ({ json: { repos: mine.filter((r) => r.name.includes(u.searchParams.get('q') ?? '')) } }))
   f.project = project({ repos: ['git@codeberg.org:derek/ropes.git'] }); await p.goto(w.origin + '/p/' + SHOP); const d = p.getByRole('dialog', { name: 'Project settings' }); await p.getByRole('button', { name: 'Project settings' }).click(); await d.getByRole('list', { name: 'Chosen' }).getByText('ropes').waitFor(); await d.getByPlaceholder('Search codeberg.org, or paste any address').click(); await p.getByRole('option', { name: /sails/ }).click(); await p.keyboard.press('Escape'); await shot(p, '274-choose-there' + end)
   await answer(p, f, '/api/projects/' + SHOP, (_b, m) => m === 'PUT' ? { json: { ok: true } } : null); await d.getByRole('button', { name: 'Save' }).click(); await until('saved', () => made(f, '/api/projects/' + SHOP, 'PUT').length); expect(made(f, '/api/projects/' + SHOP, 'PUT')[0]!.body.repos).toEqual(['git@codeberg.org:derek/ropes.git', 'ssh://git@codeberg.org/derek/sails.git']); await leave(p)
-}, 60_000)
+}, 120_000)
 
 for (const phone of [false, true]) test.concurrent(`setting GitHub up, ${phone ? 'phone' : 'desktop'}`, async () => {
   const f = fresh({ app: false, login: null }), p = await open('/new', phone, f, !phone), end = phone ? '-phone' : '', gh = p.getByRole('region', { name: 'GitHub' }); f.git.github.installUrl = null; f.admin = false
@@ -117,7 +117,7 @@ for (const phone of [false, true]) test.concurrent(`repositories of a new projec
   f.git.github.login = null; await p.goto(w.origin + '/new-project'); const text = p.getByLabel('Repositories'); await text.fill('https://github.example/acme/api'); const offer = p.getByRole('link', { name: 'Connect it' }); expect([await offer.getAttribute('href'), await offer.getAttribute('target')]).toEqual(['/auth/github', '_blank']); await shot(p, '254-offer' + end)
   f.git.github.login = 'derek'; await back(p); await chosen.getByText('api').waitFor(); expect(await chosen.count()).toBe(1)
   f.git.github = { app: false, login: null, installUrl: null, problem: null }; f.admin = false; await p.goto(w.origin + '/new-project'); await text.waitFor(); await sleep(300); expect(await p.getByText('On GitHub?').count()).toBe(0); await leave(p)
-}, 60_000)
+}, 120_000)
 
 for (const phone of [false, true]) test.concurrent(`repositories and key in the project settings, ${phone ? 'phone' : 'desktop'}`, async () => {
   const f = fresh(); f.project = project({ repos: [`${GITHUB}/acme/storefront.git`, 'git@github.example:acme/secret-plans.git'] }); const p = await open('/p/' + SHOP, phone, f), end = phone ? '-phone' : '', d = p.getByRole('dialog', { name: 'Project settings' }), key = d.getByRole('region', { name: 'SSH key' })
@@ -130,7 +130,7 @@ for (const phone of [false, true]) test.concurrent(`repositories and key in the 
   await key.getByRole('button', { name: 'Use a key of its own…' }).click(); await key.getByText('no longer get your key').waitFor(); await shot(p, '259-ask' + end); expect(made(f, `/api/projects/${SHOP}/key`)).toEqual([]); await key.getByRole('button', { name: 'Make a key for this project' }).click(); await key.getByText(OWN).waitFor(); await key.scrollIntoViewIfNeeded(); await shot(p, '260-own-key' + end)
   await key.getByRole('button', { name: 'Use my key instead…' }).click(); await key.getByRole('button', { name: 'Use my key', exact: true }).click(); await key.getByText('Uses your key').waitFor(); expect(made(f, `/api/projects/${SHOP}/key`, 'DELETE').length).toBe(1)
   await d.getByRole('button', { name: 'Save' }).click(); await d.waitFor({ state: 'detached' }); expect(made(f, '/api/projects/' + SHOP, 'PUT')[0]!.body.repos).toEqual([...project().repos, 'git@github.example:acme/secret-plans.git', `${GITHUB}/acme/design-tokens.git`]); await leave(p)
-}, 60_000)
+}, 120_000)
 
 for (const phone of [false, true]) test.concurrent(`a box goes on on another machine, ${phone ? 'phone' : 'desktop'}`, async () => {
   const f = fresh(), p = await open('/s/' + session, phone, f), end = phone ? '-phone' : '', d = p.getByRole('dialog', { name: 'Continue on' }), to = w.machines.dunlin!.id; let n = 0, go = (_: { status?: number; json: unknown }) => {}
@@ -146,7 +146,7 @@ for (const phone of [false, true]) test.concurrent(`a box goes on on another mac
   await d.getByRole('button', { name: 'Continue on dunlin' }).click(); await d.getByText('Moving to dunlin…').waitFor(); await sleep(200); go({ json: { ok: true } }); await d.waitFor({ state: 'detached' })
   // A proxy that gives up says nothing about the move: it closes once the session is there.
   await start(); await d.getByRole('button', { name: 'Continue on dunlin' }).click(); await d.getByText('Moving to dunlin…').waitFor(); await sleep(200); go({ status: 504, json: {} }); await d.getByText('The connection was interrupted.').waitFor(); await shot(p, '267-interrupted' + end); f.moved = true; await w.admin.ok('PATCH', `/api/threads/${session}`, { title: 'Add a checkout page' }); await d.waitFor({ state: 'detached' }); await leave(p)
-}, 60_000)
+}, 120_000)
 
 for (const phone of [false, true]) test.concurrent(`a clone that failed leads to Git access, ${phone ? 'phone' : 'desktop'}`, async () => {
   const f = fresh(), p = await open('/new', phone, f); let live = false

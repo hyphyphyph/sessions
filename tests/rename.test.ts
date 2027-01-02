@@ -44,7 +44,7 @@ beforeAll(async () => {
   await until('a systemd of its own', () => ctl('is-system-running') === 'running'); await until('its bus', () => existsSync(join(run, 'bus')))
   old = process.env.OLD_CLIENT ?? join(w.dir, 'old.mjs'); if (!process.env.OLD_CLIENT) { cpSync(join(dist, 'sessions.mjs'), old); appendFileSync(old, '\n// old\n') } // that one renames the folder already at its first start
   cpSync(dist, served, { recursive: true }); w.cfg.DOWNLOAD_DIR = served; await publish(old)
-}, 60_000)
+}, 120_000)
 afterAll(async () => {
   if (!able) return
   ctl('stop', 'jibjarb', 'sessions'); spawnSync('systemctl', ['--user', 'kill', '--signal=KILL', scope]); own?.kill('SIGKILL'); if (w) { spawnSync('chmod', ['-R', 'u+rwX', join(w.dir, 'run')]); await w.close() }
@@ -68,4 +68,4 @@ test.skipIf(!able)('updated by hand, and only started by itself if it was before
   await w.restartHub(); const script = (await (await fetch(w.origin + '/download/install.sh')).text()); cpSync(join(dist, 'sessions.mjs'), join(served, 'sessions.mjs'))
   const code = await new Promise((ok) => { const p = spawn('/bin/sh', ['-s'], { env, stdio: ['pipe', 'ignore', 'inherit'] }); p.on('exit', ok); p.stdin.end(script) }); expect(code).toBe(0)
   ctl('restart', 'jibjarb'); await w.restartHub(); await on(hash(join(dist, 'sessions.mjs'))); await until('replaced', () => !existsSync(join(bin, 'sessions'))); moved(); expect(ctl('is-enabled', 'jibjarb')).toBe('disabled')
-}, 120_000)
+}, 240_000)

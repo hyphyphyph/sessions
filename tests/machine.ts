@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { WebSocketServer, type WebSocket } from 'ws'
 import { boxOf, type Access, type BoxSpec, type DaemonBody, type Inventory, type RpcName, type RpcParams, type RpcResult } from '../packages/protocol/index.ts'
 import { runProcesses } from '../packages/daemon/env.ts'
-import { freePort, until } from './fixture.ts'
+import { SLOW, freePort, until } from './fixture.ts'
 
 export const SOCKET = process.env.SESSIONS_PODMAN ?? join(process.env.XDG_RUNTIME_DIR ?? `/run/user/${process.getuid!()}`, 'podman/podman.sock')
 export const podman = (...a: string[]) => execFileSync('podman', ['--url', 'unix://' + SOCKET, ...a], { stdio: ['ignore', 'pipe', 'pipe'], cwd: '/' }).toString().trim()
@@ -60,7 +60,7 @@ export class Machine {
   at(run: string) { return { runId: run, generation: this.gens.get(run)! } }
   cancel(run: string) { return this.call('run.cancel', this.at(run)) }
   of<T extends DaemonBody['type']>(run: string, type: T) { return (this.events.get(run) ?? []).filter((b) => b.type === type) as Body<T>[] }
-  end(run: string, ms = 25_000) { return until('turn over', () => this.of(run, 'run_finished')[0], ms).then((e) => { if (e.status === 'failed') console.log('TURN FAILED', e.error, this.log.slice(-1500)); return e }).catch((e) => { throw new Error(`${e.message} ${JSON.stringify(this.events.get(run))} ${this.log.slice(-2000)}`) }) }
+  end(run: string, ms = 25_000 * SLOW) { return until('turn over', () => this.of(run, 'run_finished')[0], ms).then((e) => { if (e.status === 'failed') console.log('TURN FAILED', e.error, this.log.slice(-1500)); return e }).catch((e) => { throw new Error(`${e.message} ${JSON.stringify(this.events.get(run))} ${this.log.slice(-2000)}`) }) }
   async turn(thread: string, prompt: string, o: Parameters<Machine['start']>[2] = {}) { const run = await this.start(thread, prompt, o), end = await this.end(run); return { run, end, text: this.of(run, 'text').map((b) => b.delta).join(''), ran: this.of(run, 'tool_finished').map((b) => b.output ?? ''), steps: this.of(run, 'tool_started').map((b) => `${b.name}: ${b.summary}`), notices: this.of(run, 'notice').map((b) => b.message) } }
   box(thread: string) { return this.inv?.boxes?.list.find((b) => b.thread === thread) }
   home(thread: string) { return join(this.data, 'boxes', thread, 'home') }

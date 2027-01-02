@@ -30,7 +30,7 @@ test('another branch, and what the agent makes, show while it works, and go when
   await until('what is left', async () => JSON.stringify((await made(id)).map((x) => x.branch).sort()) === JSON.stringify(['aside', 'feature/live', 'renamed']), 45_000)
   git(repo, 'worktree', 'remove', '--force', side); git(repo, 'switch', '-q', 'main'); git(repo, 'branch', '-D', 'aside', 'renamed', 'feature/live'); await until('none', async () => !(await made(id)).length, 45_000)
   expect((await inv()).checkouts.find((c: any) => c.path === repo).branch).toBe('main')
-}, 120_000)
+}, 240_000)
 
 test('sessions that work side by side are told apart, and nothing is guessed', async () => {
   const repo = w.machines.snotrock!.repo, [x, y] = [await start('!run sleep 1; git branch from-x\n!sleep 60000', { from: null }), await start('!run sleep 1; git branch from-y\n!sleep 60000', { from: null })]
@@ -38,7 +38,7 @@ test('sessions that work side by side are told apart, and nothing is guessed', a
   const z = await start('!run git branch from-z', { from: null }); await w.admin.idle(z); await until('the third', async () => (await made(z)).length)
   // Worktrees that JibJarb made for the sessions are not something an agent did, and a branch made by hand is nobody's.
   expect(await made(x)).toEqual([{ path: null, branch: 'from-x' }]); expect(await made(y)).toEqual([{ path: null, branch: 'from-y' }]); expect(await made(z)).toEqual([{ path: null, branch: 'from-z' }]); await Promise.all([stop(x), stop(y)])
-}, 60_000)
+}, 120_000)
 
 test('on the page', async () => {
   const side = join(w.machines.snotrock!.dir, 'try-the-other-way'), id = await start(`!run git switch -q -c feature/a-rather-long-name-for-a-branch && git branch second && git worktree add -q -b third ${side}\n!agents Look through the tests|Write the parser|Check the docs\n!sleep 60000`)
@@ -53,4 +53,4 @@ test('on the page', async () => {
   await d.getByRole('button', { name: 'Show changes in try-the-other-way' }).click(); await d.getByText('parser.txt').first().waitFor(); await p.keyboard.press('Escape'); await d.waitFor({ state: 'detached' })
   // The agents go with the turn; what they made stays.
   await stop(id); await p.getByRole('button', { name: '+1 worktree · +1 branch', exact: true }).waitFor(); await p.getByRole('button', { name: 'Show changes' }).first().click(); await d.getByText('No uncommitted changes.').waitFor(); await p.context().close(); expect(errors).toEqual([])
-}, 90_000)
+}, 180_000)

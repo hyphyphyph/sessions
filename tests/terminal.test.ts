@@ -40,7 +40,7 @@ test('a flood of output waits for the browser, and sessions go on meanwhile', as
   a.say({ t: 'term_seen', n: got }); await until('more', () => a.out().length > got); a.s.ws.close()
   // Without anyone looking it does not wait.
   await sleep(1500); const c = await look(w.admin); c.open(); await until('ended', () => c.out().includes('the-end'), 30_000); expect(c.mine()[0].data.length).toBeLessThan(400_001); c.say({ t: 'term_close' }); await until('closed', () => c.last('term_end')); c.s.ws.close()
-}, 60_000)
+}, 120_000)
 
 test('only with access, separate for each person, and ended when access ends', async () => {
   const sam = await new Client(w.origin).login('sam'), samId = (await sam.state()).me.id, s = await look(sam); s.open(); expect((await until('refused', () => s.last('term_gone'))).why).toBe('error'); s.type('touch ~/sam\r')

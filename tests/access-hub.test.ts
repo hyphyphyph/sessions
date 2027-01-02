@@ -37,7 +37,7 @@ beforeAll(async () => {
   for (const k of ['error', 'log'] as const) { const was = console[k]; vi.spyOn(console, k).mockImplementation((...a) => { logged.push(a.join(' ')); if (process.env.DEBUG) was(...a) }) }
   g = await startGitHub(); w = await world({ hub: g.env }); M = await pretend('snotrock', true); N = await pretend('brainrock', false); sam = await new Client(w.origin).login('sam'); samId = (await sam.state()).me.id; meId = (await w.admin.state()).me.id
   for (const m of [M, N]) await w.admin.ok('POST', `/api/machines/${m.id}/access`, { userId: samId, allow: true })
-}, 60_000)
+}, 120_000)
 afterAll(async () => { M?.ws.close(); N?.ws.close(); await w?.close(); g?.close() })
 beforeEach(() => { g.trouble = null; g.deny = false; g.lag = 0; g.life = 28_800; g.page = 100; g.minted.length = g.calls.length = 0 })
 
@@ -162,4 +162,4 @@ test('a turn starts whatever happens to GitHub, and nothing secret is said', asy
   const a = g.app!, old = g.grants; await fresh(); g.app = null; expect((await git()).github.problem).toContain('app of JibJarb'); expect((await M.access(r)).notes[0]).toContain('app of JibJarb'); g.app = a; g.grants = old; await fresh(); expect((await git()).github.problem).toBeNull(); M.finish(r)
   await w.admin.ok('DELETE', '/api/git/github/app'); expect(await w.hub.db.rows('select 1 from github_users')).toEqual([]); expect((await git(sam)).github).toMatchObject({ app: false, login: null })
   const told = logged.join('\n') + JSON.stringify(await w.admin.ok('GET', '/api/audit')); expect(told).toContain('github: installations: 502'); expect(told).not.toMatch(/gh[urs]_|cs_[0-9a-f]|PRIVATE KEY|MC4CAQ|Bearer|Basic |conversions/); for (const m of g.minted) expect(told).not.toContain(m.token.slice(4, 30))
-}, 90_000)
+}, 180_000)

@@ -57,15 +57,15 @@ describe.skipIf(!!why)('a box', () => {
       b.sh('python3 -m venv v; v/bin/pip install -q --disable-pip-version-check idna; v/bin/python -c "import idna"; pip install -q --disable-pip-version-check six; python3 -c "import six"'),
       b.sh(`printf '#include <openssl/ssl.h>\\nint main(){return !OPENSSL_VERSION_NUMBER;}' > c.c; gcc c.c -o c $(pkg-config --cflags --libs openssl); ./c`),
     ])
-  }, 120_000)
+  }, 240_000)
   // With the browser of these tests, because only its libraries and the fonts are in the image.
   test.concurrent('Chromium takes a screenshot', async () => {
     writeFileSync(join(b.dir, 'shot.cjs'), `const { chromium } = require('/opt/playwright-core'); (async () => { const b = await chromium.launch(), p = await b.newPage(); await p.setContent('<h1>Hello 你好 こんにちは 🦉</h1>'); await p.screenshot({ path: 'shot.png' }); await b.close() })()`)
     await b.sh('PLAYWRIGHT_BROWSERS_PATH=/opt/browsers node shot.cjs'); const png = readFileSync(join(b.dir, 'shot.png')); expect(png.subarray(1, 4).toString()).toBe('PNG'); mkdirSync(join(root, 'test-results'), { recursive: true }); writeFileSync(join(root, 'test-results/box-chromium.png'), png)
-  }, 60_000)
+  }, 120_000)
   test.concurrent('works for any user id', async () => {
     const o = await box('other', 'keep-id:uid=4242,gid=4343'); expect(await o.sh('id -u; getent passwd 4242 | cut -d: -f6; npm config get prefix; python3 -m venv v; v/bin/python -c "print(1)"; git init -q r; ls -d r; npm install -g --silent semver@7; semver 1.2.3')).toBe('4242\n/home/agent\n/home/agent/.local\n1\nr\n1.2.3')
-  }, 60_000)
+  }, 120_000)
 })
 
 describe('the installer', () => {

@@ -93,7 +93,7 @@ describe.skipIf(!ready)('with a box', () => {
     await box(thread); await box(other)
     await until('the program in the box', async () => (await podman(['exec', nameOf(thread), 'node', '-e', 'require("net").connect(3000,"127.0.0.1").on("connect",()=>process.exit(0)).on("error",()=>process.exit(1))'])).code === 0)
     expect((await visit(host(), '/', w.admin)).status).toBe(200)
-  }, 120_000)
+  }, 240_000)
   afterAll(async () => { for (const n of made) await podman(['rm', '-f', '-t', '0', n]); await w?.close() }, 60_000)
 
   test('the address is one short label, without anything private', () => {
@@ -128,14 +128,14 @@ describe.skipIf(!ready)('with a box', () => {
     const part = Buffer.alloc(1e6, 'abcdefg'), h = createHash('sha256'); function* parts() { for (let i = 0; i < 60; i++) { h.update(part); yield part } }
     const up = JSON.parse((await ask(host(), '/up', { as: w.admin, method: 'POST', body: Readable.from(parts(), { objectMode: false, highWaterMark: 65536 }) })).text)
     clearInterval(t); expect(up).toEqual({ n: 60e6, sha: h.digest('hex') }); expect(peak - before).toBeLessThan(180e6)
-  }, 60_000)
+  }, 120_000)
   const cookies = (as: Client = w.admin, to = host()) => [...jars.get(as)!].filter(([k]) => k.startsWith(to + '|')).map(([k, v]) => k.split('|')[1] + '=' + v).join('; ')
   test('a slow reader holds up the program, and nobody else', async () => {
     const r = await new Promise<IncomingMessage>((ok) => request({ host: '127.0.0.1', port, path: '/big?mb=100', headers: { host: host(), cookie: cookies() } }, ok).end())
     await sleep(1000); const mem = process.memoryUsage().rss; await sleep(1000); expect(process.memoryUsage().rss - mem).toBeLessThan(40e6)
     expect((await ask(host(), '/counts', { as: w.admin })).status).toBe(200)
     let n = 0; r.on('data', (d) => { n += d.length }); await new Promise((ok) => r.on('end', ok)); expect(n).toBe(100e6)
-  }, 60_000)
+  }, 120_000)
   test('events arrive as they happen, and end in the box when the browser leaves', async () => {
     const r = await new Promise<IncomingMessage>((ok) => request({ host: '127.0.0.1', port, path: '/sse', headers: { host: host(), cookie: cookies(), accept: 'text/event-stream' } }, ok).end())
     let t = ''; r.on('data', (d) => { t += d }); r.on('error', () => {}); await until('events', () => t.includes('data: 3')); expect(t).toMatch(/^data: 0\n\ndata: 1\n\n/); r.destroy()
@@ -230,7 +230,7 @@ describe.skipIf(!ready)('with a box', () => {
     const r = await new Promise<IncomingMessage>((ok) => request({ host: '127.0.0.1', port, path: '/sse', headers: { host: host(mine), cookie: cookies(alex, host(mine)) } }, ok).end()); let ended = false; r.on('error', () => {}); r.on('close', () => { ended = true }); r.resume()
     await w.admin.ok('POST', `/api/machines/${machine}/access`, { group: 'devs', allow: false }); await until('closed', () => ended, 6000)
     expect((await ask(host(mine), '/', { as: alex })).status).toBe(401)
-  }, 60_000)
+  }, 120_000)
   test('a real browser opens it, with its own rules for cookies and hosts', async () => {
     const { chromium } = await import('playwright'); if (!existsSync(chromium.executablePath())) return
     const b = await chromium.launch(), page = await b.newPage()
@@ -241,7 +241,7 @@ describe.skipIf(!ready)('with a box', () => {
       expect(await page.evaluate(`fetch('/post', { method: 'POST', body: 'x' }).then((r) => r.status)`)).toBe(200); expect(await page.evaluate('document.cookie')).toBe('')
       expect(await page.evaluate(`fetch('${w.origin}/api/state', { credentials: 'include' }).then(() => 'read', () => 'blocked')`)).toBe('blocked')
     } finally { await b.close() }
-  }, 60_000)
+  }, 120_000)
   test('a stopped box and a lost machine end connections and leave nothing in the box', async () => {
     const s = socket(host(other), await opened(other)); await until('open', () => s.got.length)
     await podman(['stop', '-t', '1', nameOf(other)]); await until('closed', () => s.closed)
@@ -251,5 +251,5 @@ describe.skipIf(!ready)('with a box', () => {
     await until('works again', async () => (await ask(host(), '/', { as: w.admin })).status === 200, 20_000); expect(await helpers()).toBe(1)
     w.machines.snotrock!.proc!.kill('SIGKILL'); await until('nothing left in the box', async () => await helpers() === 0)
     const off = await until('offline', async () => { const r = await visit(host(), '/', w.admin); return r.status === 503 ? r : undefined }); expect(off!.text).toContain('offline')
-  }, 90_000)
+  }, 180_000)
 })

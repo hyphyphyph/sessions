@@ -158,7 +158,7 @@ test('a box goes to another machine, and what stands in its way is said before',
   expect((await go(await prep(), 'Go on')).status).toBe(200); await w.admin.idle(one); expect(codes).toEqual([404, 404, 404, 409, 401, 409, 409]); await ask(N, 'GET'); expect(codes.at(-1)).toBe(404)
   expect(N.last('box.receive')).toEqual({ thread: one, move, box: { repos: ['https://github.com/acme/boat.git'], image: null, setup: '', logins: null, key: 'box:' + id } }); expect(N.last('run.start')).toMatchObject({ prompt: 'Go on', nativeId: 'native-' + one, checkoutId: 'box:' + one }); expect(M.of('run.start')).toEqual([]); expect(M.of('box.stop')).toEqual([{ thread: one }])
   await until('deleted', () => M.last('box.delete')); expect(M.last('box.delete')).toEqual({ thread: one, force: true }); await until('forgotten', async () => !(await rows()).length); expect((await project(id)).machineId).toBe(M.id); expect((await w.admin.thread(one)).target).toMatchObject({ machineId: N.id, checkoutId: 'box:' + one })
-}, 60_000)
+}, 120_000)
 test('a move that fails changes nothing, and is tidied up on the machine it went to', async () => {
   const one = await started(box()); await w.admin.idle(one); for (const m of [M, N]) m.answers['box.look'] = () => ({ bytes: 5, left: [] })
   const go = async () => { const h = await w.admin.ok('POST', `/api/threads/${one}/handoffs`, { machineId: N.id, profileId: 'work' }); return w.admin.req('POST', `/api/handoffs/${h.id}/commit`, { confirm: true, context: h.context, untracked: [], text: '', actionId: act() }) }
@@ -170,7 +170,7 @@ test('a move that fails changes nothing, and is tidied up on the machine it went
   // Nothing can be deleted there now, so it waits.
   expect((await go()).body.error).toContain('brainrock cannot run sessions in boxes. Gone.'); expect(await w.hub.db.rows('select done_at from moves where thread_id=$1', [one])).toEqual([{ done_at: null }]); N.calls.length = 0; N.inv = { ...N.inv, boxes: { ready: true, list: [] } }; N.report(); await until('deleted', () => N.last('box.delete'))
   expect((await w.admin.say(one, 'still here')).status).toBe(200); await w.admin.idle(one); expect(M.last('run.start').threadId).toBe(one)
-}, 60_000)
+}, 120_000)
 
 test('only some may work directly on a machine, and boxes are for everyone with access', async () => {
   expect((await access({ userId: samId, direct: true })).body.error).toContain('access to the machine first'); expect((await access({ userId: samId })).status).toBe(400); expect((await sam.req('POST', `/api/machines/${M.id}/access`, { userId: samId, direct: true })).status).toBe(404)
@@ -198,7 +198,7 @@ test('only some may work directly on a machine, and boxes are for everyone with 
   const db = w.hub.db; await access({ userId: samId, allow: false }); await access({ group: 'crew', allow: true }); await db.rows(`insert into user_groups values ($1,'crew',now()+interval '1 hour')`, [samId]); expect((await access({ userId: samId, direct: true })).status).toBe(200); expect(await person()).toMatchObject({ granted: false, direct: true })
   await db.rows(`update user_groups set expires_at=now()-interval '1 second' where user_id=$1`, [samId]); await w.hub.svc.enforce(); expect(await person()).toMatchObject({ effective: false, direct: false }); await db.rows(`update user_groups set expires_at=now()+interval '1 hour' where user_id=$1`, [samId]); expect(await person()).toMatchObject({ direct: true })
   await access({ group: 'crew', allow: false }); await access({ group: 'crew', allow: true }); expect(await person()).toMatchObject({ effective: true, direct: false })
-}, 60_000)
+}, 120_000)
 
 test('a box goes with its session, unless work would be lost', async () => {
   const id = await make({ name: 'Gone' }), one = await started(box(), id), two = await started(box(), id), three = await started(box(), id); for (const t of [one, two, three]) await w.admin.idle(t)
@@ -219,4 +219,4 @@ test('a box goes with its session, unless work would be lost', async () => {
   // Not before the machine can tell what its boxes hold. Boxes of its old entry are in the list after it was enrolled again.
   await N.down(); N.inv = { ...N.inv, boxes: { ready: false, list: [] } }; N.calls.length = 0; await N.up(); await sleep(300); expect(N.of('box.keep')).toEqual([]); N.inv = { ...N.inv, boxes: { ready: true, list: [] } }; N.report(); await until('told', () => N.of('box.keep').length); expect(N.last('box.keep').threads).not.toContain(two)
   await w.admin.ok('DELETE', `/api/machines/${M.id}`); await N.down(); N.calls.length = 0; await N.up(); await until('told', () => N.of('box.keep').length); expect(N.last('box.keep').threads).toContain(two)
-}, 60_000)
+}, 120_000)

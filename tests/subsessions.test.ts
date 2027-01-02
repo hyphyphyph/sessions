@@ -32,7 +32,7 @@ test('the work of sub-sessions is merged into the branch of the parent, which is
   // A question that changes nothing is between the user and the sub-session.
   await w.admin.say(a.id, 'Why?'); await w.admin.idle(a.id); await until('tidied', async () => (await w.admin.thread(a.id)).tidied); await sleep(1500)
   expect((await w.admin.events(id)).filter((e) => e.body.type === 'user_message').length).toBe(3); expect((await kids(id)).subs[0].status).toBe('merged')
-}, 90_000)
+}, 180_000)
 
 test('a conflict leaves the parent as it was, and its branch goes once the parent has merged it', async () => {
   const id = await open(start(['One', '!write same.txt one'], ['Two', '!write same.txt two'])), text = await results(id), { t, subs, of } = await kids(id)
@@ -40,7 +40,7 @@ test('a conflict leaves the parent as it was, and its branch goes once the paren
   expect(git(t.path, 'status', '--porcelain')).toBe(''); const two = of('Two'); expect(existsSync(two.path)).toBe(true)
   git(t.path, 'merge', '-q', '-X', 'ours', two.branch)
   await w.admin.say(id, 'Resolved.'); await until('gone', () => !existsSync(two.path)); await until('merged', async () => (await kids(id)).subs[1].status === 'merged')
-}, 60_000)
+}, 120_000)
 
 test('as many work at a time as the project allows, and the parent can be told to go on after it was stopped', async () => {
   const p = (await w.admin.state()).projects[0], put = (parallel: number) => w.admin.ok('PUT', `/api/projects/${p.id}`, { name: p.name, machineId: p.machineId, checkoutId: p.checkoutId, profileId: p.profileId, model: p.model, permission: p.permission, parallel })
@@ -54,7 +54,7 @@ test('as many work at a time as the project allows, and the parent can be told t
   let k = await kids(id); expect(k.subs.map((s) => s.status)).toEqual(['finished', 'finished', 'stopped']); expect(k.t.run).toBe(null); expect(existsSync(join(k.t.path, '1.txt'))).toBe(false)
   await w.admin.ok('POST', `/api/threads/${id}/subs/collect`, {}); expect(await results(id)).toMatch(/## Third\n\nStopped/)
   k = await kids(id); expect(existsSync(join(k.t.path, '2.txt'))).toBe(true); expect(existsSync(k.of('Third').path)).toBe(true); await put(4)
-}, 90_000)
+}, 180_000)
 
 test('starting them needs approval and committed files; only the parent can do it; and nothing is merged into the project folder', async () => {
   const id = await open('!write x.txt x\n' + start(['Early', 'x'])); await w.admin.idle(id)
@@ -68,13 +68,13 @@ test('starting them needs approval and committed files; only the parent can do i
   const alex = await new Client(w.origin).login('alex'); for (const x of ['stop', 'collect']) expect((await alex.req('POST', `/api/threads/${top}/subs/${x}`, {})).status).toBe(404)
   // Deleting the parent leaves the others.
   const side = of('Side').id; await w.admin.ok('DELETE', `/api/threads/${top}`); expect(await w.admin.thread(side)).toMatchObject({ parentId: null })
-}, 90_000)
+}, 180_000)
 
 test('a restart of the hub loses nothing', async () => {
   const id = await open(start(['Slow', '!sleep 3000\n!write slow.txt x'], ['Quick', '!write quick.txt x'])); await until('works', async () => (await kids(id)).of('Slow')?.run)
   await w.restartHub(async () => { await sleep(3500) }); expect(await results(id)).toMatch(/Slow[\s\S]*Quick/); const { t } = await kids(id); expect(existsSync(join(t.path, 'slow.txt'))).toBe(true)
   expect((await w.admin.events(id)).filter((e) => e.body.type === 'user_message').length).toBe(2)
-}, 60_000)
+}, 120_000)
 
 test('on the page: nested, with their state, and a request can be answered from the parent', async () => {
   const errors: string[] = [], shot = (n: string) => page.screenshot({ path: join(import.meta.dirname, `../test-results/170-subs-${n}.png`) })

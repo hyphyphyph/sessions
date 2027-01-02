@@ -54,7 +54,7 @@ test('a daemon that dies at any moment of a start neither loses a turn nor start
     expect(count(`moment-${i}.txt`, 'brainrock')).toBe(end === 'completed' ? 1 : 0); expect((await w.admin.text(id)).split('done-' + i)).toHaveLength(end === 'completed' ? 2 : 1)
   }
   expect(db((d) => d.prepare('select * from turns').all(), 'brainrock')).toEqual([])
-}, 60_000)
+}, 120_000)
 test('a turn tells each daemon that connects to look at the journal', async () => {
   // Otherwise what was written just before the connection was accepted stays there, and a turn that then waits for an approval looks dead.
   const id = await w.admin.start(await w.target('snotrock'), '!run true'); await w.admin.ask(id); const run = await running(id), s = connect(join(M().dir, 'data', row(run).sock)); let out = ''; s.on('data', (d) => out += d)

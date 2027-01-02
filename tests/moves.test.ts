@@ -49,7 +49,7 @@ describe.skipIf(!able)('moving boxes', () => {
   test('Codex goes on as well, and another agent gets the written context', async () => {
     const id = await begin('!write kept.txt x', null, 'codex'), h = await go(id, 'brainrock', 'codex', '!say on'); expect(h.mode).toBe('native'); expect(await w.admin.text(id)).toContain('codex (Work), turn 2.')
     const b = await go(id, 'snotrock', 'personal', '!run cat kept.txt'); expect(b.mode).toBe('portable'); expect(b.context).toContain('has moved to another machine, snotrock'); expect(await w.admin.text(id)).toContain('claude (Personal), turn 1. Received the portable context.'); expect(JSON.stringify(await w.admin.events(id))).toContain('"output":"x\\n"')
-  }, 120_000)
+  }, 240_000)
 
   test('a machine that was away deletes what is not needed once it is back', async () => {
     const one = await begin('!run echo x > work.txt'), two = await begin('!run echo x > work.txt'), three = await begin('!run echo x > work.txt')
@@ -58,7 +58,7 @@ describe.skipIf(!able)('moving boxes', () => {
     await w.run('snotrock'); await until('deleted', () => !existsSync(dir('snotrock', one)) && !existsSync(dir('snotrock', two))); await sleep(1000); expect(existsSync(join(home('snotrock', three), 'work.txt'))).toBe(true); expect(await rows(two)).toEqual([]); expect(await rows(three)).toHaveLength(1)
     // Offline, it is said before anything is tried.
     await down('snotrock'); await online('snotrock', false); expect((await prep(three, 'snotrock')).blockers).toEqual(['snotrock is offline.', expect.any(String)].slice(0, 1)); await w.run('snotrock')
-  }, 120_000)
+  }, 240_000)
 
 })
 
@@ -85,4 +85,4 @@ test.skipIf(!able)('a hostile archive reaches nothing but the new box', async ()
     for (const h of ['{', { tar: 'x' }, { tar: 'gnu', cloned: { 'https://git.test/a': { dir: '../x', there: true } }, state: [] }]) expect((await get([good], h)).r).toBe('What arrived is not a box.'); stall = true; expect((await get([good])).r).toBe('The box stopped moving on its way.'); stall = false; body = Buffer.from('HTTP?'); expect((await receive({ url, bearer: 'x' }, 'z', join(root, 'data/boxes/.move-z'), IMAGE).catch((e) => e.message))).toContain('connection was lost')
     expect(podman('ps', '-aq', '--filter', `label=jibjarb.data=${join(root, 'data')}`)).toBe('')
   } finally { srv.close(); rmSync(root, { recursive: true, force: true }) }
-}, 120_000)
+}, 240_000)

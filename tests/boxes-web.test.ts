@@ -14,7 +14,7 @@ beforeAll(async () => {
   mkdirSync(shots, { recursive: true }); w = await world({ machines: ['snotrock', 'dunlin'] }); b = await chromium.launch(); const home = { machineId: w.machines.snotrock!.id, checkoutId: 'home', profileId: 'personal' }
   ids.box = await w.admin.start(home, '!say The checkout page is done.'); ids.system = await w.admin.start(home, '!say The disk is fine.'); ids.empty = await w.admin.start(home, '!say Nothing here.'); for (const id of Object.values(ids)) await w.admin.idle(id)
   for (const [id, title] of [[ids.box, 'Add a checkout page'], [ids.system, 'Look at the disk'], [ids.empty, 'Try an idea']]) await w.admin.ok('PATCH', `/api/threads/${id}`, { title })
-}, 60_000)
+}, 120_000)
 afterAll(async () => { await b?.close(); await w?.close() })
 
 const repo = (name: string, x: Partial<BoxRepo> = {}): BoxRepo => ({ path: '/home/agent/' + name, branch: 'main', changed: 0, ahead: 0, ...x })
@@ -76,7 +76,7 @@ for (const phone of [false, true]) test.concurrent(`a new session, ${phone ? 'ph
   await p.goto(w.origin + '/p/' + SHOP); await note.waitFor(); await shot(p, '208-project-not-ready' + end)
   // Only boxes: no folders, and no system session.
   f.ready = true; f.direct = false; await p.goto(w.origin + '/new'); await p.getByRole('button', { name: /^Empty box/ }).waitFor(); expect(await p.getByRole('button', { name: /^On this machine/ }).count()).toBe(0); await p.getByRole('option').filter({ hasText: 'Shop' }).waitFor(); expect(await p.getByRole('option').count()).toBe(1); await shot(p, '209-only-boxes' + end); await leave(p)
-}, 60_000)
+}, 120_000)
 
 for (const phone of [false, true]) test.concurrent(`a session in a box, ${phone ? 'phone' : 'desktop'}`, async () => {
   const f = fresh(), p = await open('/s/' + ids.box, phone, f), end = phone ? '-phone' : '', head = p.locator('header.session'), sheet = (name: string) => p.getByRole('dialog', { name })
@@ -94,7 +94,7 @@ for (const phone of [false, true]) test.concurrent(`a session in a box, ${phone 
   const options = head.getByRole('button', { name: 'Session options' }); await options.click(); await shot(p, '216-session-menu' + end); await sheet('Session').getByRole('button', { name: 'Stop the box' }).click(); await p.getByText('The box is stopped. The next message starts it again.').waitFor(); await poke(); await head.getByText('stopped').waitFor(); expect(await p.getByLabel('Open preview').count()).toBe(0); await p.getByText('The box is stopped.').waitFor({ state: 'detached' })
   await options.click(); expect(await sheet('Session').getByRole('button', { name: 'Stop the box' }).count()).toBe(0); await sheet('Session').getByRole('button', { name: 'Delete…' }).click(); await sheet('Session').getByText('Its box is deleted too').waitFor(); await sheet('Session').getByRole('button', { name: 'Delete session' }).click(); await sheet('Session').getByText('This work is only in the box.').waitFor(); await sheet('Session').getByText('3 changed files · 2 unpushed commits').waitFor(); expect(f.calls.filter((c) => c.method === 'DELETE').map((c) => c.path)).toEqual([`/api/threads/${ids.box}`]); await shot(p, '217-delete' + end)
   await sheet('Session').getByRole('button', { name: 'Keep' }).click(); await sheet('Session').getByRole('button', { name: 'Delete…' }).click(); await sheet('Session').getByRole('button', { name: 'Delete session' }).click(); await sheet('Session').getByRole('button', { name: 'Delete and lose this work' }).click(); await p.waitForURL('**/new'); expect(f.calls.at(-1)!.path).toBe(`/api/threads/${ids.box}?force=1`); await leave(p)
-}, 60_000)
+}, 120_000)
 
 for (const phone of [false, true]) test.concurrent(`another login, and the marks of a system session, ${phone ? 'phone' : 'desktop'}`, async () => {
   const f = fresh(), p = await open('/s/' + ids.box, phone, f), end = phone ? '-phone' : ''; f.project = { ...f.project, logins: ['personal', 'work'] }; await poke()

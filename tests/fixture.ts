@@ -15,7 +15,9 @@ import { startIdp, type Account } from './idp.ts'
 const given = new Set<number>(), FIRST = 10_000 + Number(process.env.VITEST_POOL_ID ?? 0) % 8 * 2750
 export const freePort = () => new Promise<number>((r) => { const go = () => { const p = FIRST + Math.floor(Math.random() * 2750), s = createServer(); if (given.has(p)) return go(); given.add(p); s.on('error', go); s.listen(p, '127.0.0.1', () => s.close(() => r(p))) }; go() })
 export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
-export async function until<T>(what: string, f: () => Promise<T> | T, ms = 12_000): Promise<NonNullable<T>> {
+/** The servers that run the tests for each push are several times slower at times. */
+export const SLOW = process.env.CI ? 3 : 1
+export async function until<T>(what: string, f: () => Promise<T> | T, ms = 12_000 * SLOW): Promise<NonNullable<T>> {
   const end = Date.now() + ms; let last: unknown
   while (Date.now() < end) { try { const v = await f(); if (v) return v as NonNullable<T> } catch (e) { last = e } await sleep(40) }
   throw new Error(`Timed out: ${what}${last ? ` (${last})` : ''}`)

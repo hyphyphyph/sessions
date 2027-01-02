@@ -55,7 +55,7 @@ test('the demo that defines done (simulated providers)', async () => {
   await w.admin.ok('POST', `/api/machines/${w.machines.brainrock!.id}/access`, { userId: (await w.admin.state()).me.id, allow: false })
   await d.getByText('This session is not available').waitFor(); await m.goto(url); await m.getByText('This session is not available').waitFor(); await shot(d, '10-access-removed'); expect(await d.getByText('release_ref').count()).toBe(0)
   await w.admin.ok('POST', `/api/machines/${w.machines.brainrock!.id}/access`, { userId: (await w.admin.state()).me.id, allow: true }); await d.close(); await m.close()
-}, 60_000)
+}, 120_000)
 
 test('drafts survive offline, dispatch is disabled, long content never scrolls the page sideways', async () => {
   const id = await w.admin.start(await w.target('snotrock'), 'A very long title '.repeat(12) + `\n!write ${'deeply/nested/'.repeat(12)}file.ts ${Array.from({ length: 900 }, (_, i) => `const line${i} = "${'x'.repeat(i % 7 ? 20 : 240)}"`).join('\\n')}\n!say ${'unbroken'.repeat(60)}\n!say | a | b |`); await w.admin.idle(id)
@@ -69,4 +69,4 @@ test('drafts survive offline, dispatch is disabled, long content never scrolls t
     await p.reload(); await p.getByText('The hub cannot be reached').waitFor(); await c.setOffline(false); await p.getByRole('button', { name: 'Try again' }).click(); await p.getByText('unbroken').first().waitFor(); expect(await p.getByLabel('Message', { exact: true }).inputValue()).toBe('kept draft'); await until('send enabled', () => p.getByRole('button', { name: 'Send', exact: true }).isEnabled())
   }
   expect(errors).toEqual([])
-}, 60_000)
+}, 120_000)

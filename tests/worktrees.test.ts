@@ -11,7 +11,7 @@ beforeAll(async () => {
   mkdirSync(shots, { recursive: true }); w = await world({ machines: ['snotrock'] }); b = await chromium.launch(); repo = w.machines.snotrock!.repo
   writeFileSync(join(repo, '.git/info/exclude'), '.env\nlocal/\nout\n'); writeFileSync(join(repo, '.env'), 'KEY=from-the-folder\n', { mode: 0o600 }); mkdirSync(join(repo, 'local')); writeFileSync(join(repo, 'local/a.json'), '{}'); symlinkSync('/etc/passwd', join(repo, 'out'))
   const t = await w.target('snotrock'); project = (await w.admin.ok('POST', '/api/projects', { machineId: t.machineId, checkoutId: t.checkoutId })).id
-}, 60_000)
+}, 120_000)
 afterAll(async () => { await b?.close(); await w?.close() })
 const msg = (text: string, actionId: string = crypto.randomUUID()) => ({ text, attachments: [], model: null, effort: null, mode: 'default', actionId })
 const begin = async (text: string, from: string | null = null, actionId?: string): Promise<string> => (await w.admin.ok('POST', '/api/threads', { ...msg(text, actionId), target: await w.target('snotrock'), projectId: project, worktree: { from } })).id

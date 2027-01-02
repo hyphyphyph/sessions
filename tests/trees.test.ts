@@ -101,4 +101,4 @@ test('across machines, with their sessions: shown in the session, and cleaned up
   const rest = join(far.path, '../outboard.deleted-abc'), other = join(far.path, '../../other/outboard'); mkdirSync(rest, { recursive: true }); writeFileSync(join(rest, 'f'), 'x'); mkdirSync(other, { recursive: true }); w.machines.dunlin!.proc!.kill('SIGINT'); await until('stopped', () => w.machines.dunlin!.proc!.exitCode !== null); await w.run('dunlin'); await until('swept', () => !existsSync(join(rest, '..'))); expect(existsSync(other)).toBe(true)
   // A machine that is offline says so.
   w.machines.dunlin!.proc!.kill('SIGINT'); await q.getByText('dunlin is offline, so its worktrees are not shown.').waitFor({ timeout: 10_000 }); await sleep(150); await q.screenshot({ path: join(shots, '166-offline.png') }); await q.context().close(); expect(errors).toEqual([])
-}, 60_000)
+}, 120_000)

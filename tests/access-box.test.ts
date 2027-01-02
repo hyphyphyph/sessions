@@ -107,14 +107,14 @@ describe.skipIf(!able)('a box', { concurrent: true }, () => {
     const run = await start(t, '!run sleep 300', { spec }); await sleeping(run); expect(inFolder(t)).toContain('agent'); expect(holding(m.dir, k.secrets)).toEqual([]); expect(told(k.secrets)).toEqual([]); expect(JSON.stringify(await until('its events', () => m.events.get(run)))).not.toContain(k.key); await m.cancel(run); await m.end(run); expect(inFolder(t)).toEqual(EMPTY)
     // Another key does not get in, and it is said what to do.
     const u = id(); answer(u, () => ({ keys: [{ name: 'x', key: other.key }], github: [], notes: [] })); const b = await turn(u, '!say x', { spec: { repos: [s.url] } }); expect(b.end.status).toBe('completed'); expect(b.ran[0]).toMatch(/Permission denied/); expect(b.notices.map((n) => n.recovery)).toEqual([expect.stringMatching(/connect GitHub.*SSH key/)])
-  }, 120_000)
+  }, 240_000)
 
   test('a key that this machine made before is still offered, after the others and without a hub that knows more', async () => {
     const key = 'box:' + id(), line = (await m.call('box.key', { key })).publicKey.split(' ').slice(0, 2).join(' '), s = await gitServer(m, [line]), k = newKey(), t = id(); answer(t, () => ({ keys: [{ name: 'new', key: k.key }], github: [], notes: [] }))
     const a = await turn(t, '!run ssh-add -L; ls boat', { spec: { repos: [s.url], key } }); expect(a.ran[1]).toBe(`${k.line} new\n${line} jibjarb\nREADME.md\nsrc\n`)
     const u = id(); answer(u, () => 'No such session.'); const b = await turn(u, '!run ls boat', { spec: { repos: [s.url], key } }); expect(b.ran[1]).toBe('README.md\nsrc\n'); expect(b.notices.map((n) => n.message)).toEqual([expect.stringContaining('could not give this box access')])
     const v = id(), none = 'box:' + id(); await turn(v, '!say x', { spec: { key: none } }); expect(existsSync(join(m.data, 'keys', none))).toBe(false)
-  }, 90_000)
+  }, 180_000)
 
   test('tokens: clone, push, `gh`, other spellings, and one that is replaced while the turn runs', async () => {
     const t = id(), [one, two, three] = ['ghs_' + 'a'.repeat(36), 'ghs_' + 'b'.repeat(36), 'ghs_' + 'c'.repeat(36)], https = `https://${hub.host}`; hub.tokens.set(one, 'acme/one').set(two, 'acme/one'); let n = 0
@@ -128,31 +128,31 @@ describe.skipIf(!able)('a box', { concurrent: true }, () => {
     const l = a.ran[4]!.split('\n'); expect(l.slice(0, 3)).toEqual(['/jibjarb/in/gh', '600', '600']); expect(l.slice(3, 5).sort()).toEqual(['/jibjarb/in/github/acme/gone', '/jibjarb/in/github/acme/one']); expect(l.slice(5).join('\n')).toBe(`${hub.host}:\n    oauth_token: T\n    user: x-access-token\n    git_protocol: https\n`)
     expect(a.ran[5]).toMatch(/Read-only[^]*\n1\nfetched\n$/); expect(hub.used.at(-1)).toBe(two); expect(m.asked.filter((r) => r === a.run)).toHaveLength(2)
     expect(inFolder(t)).toEqual(EMPTY); expect(holding(m.dir, [one, two, three])).toEqual([]); expect(JSON.stringify(m.events.get(a.run))).not.toContain(one)
-  }, 120_000)
+  }, 240_000)
 
   test('SSH addresses of repositories with a token go over https, only these', async () => {
     const t = id(), token = 'ghs_' + 'd'.repeat(36), name = hub.host.split(':')[0]; answer(t, () => ({ keys: [], github: [{ repos: ['acme/one', 'acme/three'], token, until: Date.now() + 3_600_000 }], notes: [] }))
     const a = await turn(t, `!run for u in git@github.com:Acme/Three.git ssh://git@github.com/acme/three.git git@github.com:acme/other.git git@${name}:acme/one.git; do git ls-remote --get-url $u; done; ls /jibjarb/in/gh`, { spec: { repos: ['git@github.com:Acme/Three.git'] } })
     expect(a.ran[0]).toMatch(/https:\/\/github\.com\/Acme\/Three\.git|Authentication|not found/); expect(a.ran[1]).toBe(`https://github.com/Acme/Three.git\nhttps://github.com/acme/three.git\ngit@github.com:acme/other.git\ngit@${name}:acme/one.git\nconfig.yml\nhosts.yml\n`)
-  }, 60_000)
+  }, 120_000)
 
   test('a private https address without a token fails at once and says why', async () => {
     const t = id(), a = await turn(t, '!run echo "${GH_CONFIG_DIR-none}"', { spec: { repos: [`https://${hub.host}/acme/two.git`, REPOS[0]!] } }), c = m.of(a.run, 'tool_finished').find((x) => x.output?.includes('JibJarb'))!
     expect(c.output).toMatch(/JibJarb has no login for host\.containers\.internal[^]*SSH/); expect(a.notices).toHaveLength(1); expect(a.ran.at(-1)).toBe('none\n')
-  }, 60_000)
+  }, 120_000)
 
   test('everything is gone after the process of a turn was killed', async () => {
     const t = id(), k = newKey(), token = 'ghs_' + 'e'.repeat(36); answer(t, () => ({ keys: [{ name: 'k', key: k.key }], github: [{ repos: ['acme/one'], token, until: Date.now() + 3_600_000 }], notes: [] }))
     const run = await start(t, '!run sleep 300'); await sleeping(run); expect(inFolder(t)).toEqual([...EMPTY, 'agent', 'gh', 'github'].sort()); expect(holding(m.dir, k.secrets)).toEqual([]); expect(told([token])).toEqual([]); expect(holding(m.dir, [token]).map((f) => f.slice(join(m.data, 'boxes', t, 'in/').length)).sort()).toEqual(['gh/hosts.yml', 'github/acme/one'])
     for (const p of readdirSync('/proc').filter((d) => /^\d+$/.test(d))) try { if (readFileSync(`/proc/${p}/environ`, 'latin1').split('\0').includes('SESSIONS_TURN=' + run)) process.kill(Number(p), 'SIGKILL') } catch { /* gone, or not ours */ }
     expect((await m.end(run)).status).toBe('interrupted'); expect(inFolder(t)).toEqual(EMPTY); expect(holding(m.dir, [token])).toEqual([]); expect((await turn(t, '!run ssh-add -L')).ran).toEqual([`${k.line} k\n`])
-  }, 60_000)
+  }, 120_000)
 
   test('a container from before is made again without the key, and its home stays', async () => {
     const t = id(); await turn(t, '!write keep.txt x'); const env = inspect(t, '{{range .Config.Env}}{{.}}\n{{end}}'); expect(env).toContain('SSH_AUTH_SOCK=/jibjarb/in/agent'); podman('rm', '-f', '-t', '0', `jibjarb-${t}`)
     const key = join(m.dir, 'k-' + t); writeFileSync(key, 'x'); chmodSync(key, 0o600); podman('run', '-d', '--name', `jibjarb-${t}`, '--label', `jibjarb.data=${m.data}`, '--label', `jibjarb.thread=${t}`, '--label', 'jibjarb.spec=old', '--userns', 'keep-id', '-v', `${m.home(t)}:/home/agent`, '-v', `${key}:/jibjarb/key:ro`, '--entrypoint', 'sleep', inspectImage(), 'infinity')
     expect((await turn(t, '!run cat keep.txt; ls /jibjarb')).ran).toEqual(['x\nin\nlogins\ntalk\n'])
-  }, 60_000)
+  }, 120_000)
   const inspectImage = () => m.env.SESSIONS_BOX_IMAGE!
 })
 
@@ -164,12 +164,12 @@ describe.skipIf(!able)('a hub that does not answer', () => {
     const a = await m.turn(t, '!run echo worked'); expect(a.ran).toEqual(['worked\n']); expect(said(a.run)).toEqual([expect.stringContaining('did not answer in time')])
     m.access = () => ({ keys: [{ name: 'late', key: k.key }], github: [], notes: ['Look.'] }); const run = await m.start(t, '!run until ssh-add -L | grep ssh-ed; do sleep 0.3; done'); m.away(); await sleep(4000); m.there = true
     expect((await m.end(run)).status).toBe('completed'); expect(m.of(run, 'tool_finished')[0]!.output).toBe(`${k.line} late\n`); expect(said(run).at(-1)).toBe('Look.')
-  }, 90_000)
+  }, 180_000)
   test('no agent can ask for it with its tools', async () => {
     m.there = true; m.access = () => ({ keys: [], github: [], notes: [] }); git(m.dir, 'init', '-q'); git(m.dir, 'commit', '-q', '--allow-empty', '-m', 'x'); m.asked = []
     const a = await m.turn(id(), '!tool access {}\n!tool list_subsessions', { checkoutId: 'home', tools: true }); expect(a.text).toContain('Tool: Error: There is no such tool.'); expect(m.asked).toHaveLength(1) // the second one
-  }, 60_000)
+  }, 120_000)
   test('an old one is not asked', async () => {
     m.knows = {}; await m.down('SIGTERM'); m.there = true; await m.up(); m.asked = []; const a = await m.turn(id(), '!say x'); expect(said(a.run)).toEqual([expect.stringContaining('This hub does not give boxes access')]); expect(m.asked).toEqual([]); expect(m.inv!.access).toBe(true)
-  }, 60_000)
+  }, 120_000)
 })

@@ -29,7 +29,7 @@ test.skipIf(!able)('a turn survives a restart of the service and takes its whole
   const first = readFileSync(`/sys/fs/cgroup${host}/cgroup.procs`, 'utf8').split('\n').map(Number).find((p) => p && readFileSync(`/proc/${p}/cmdline`, 'utf8').includes('sessions.mjs'))!; process.kill(first, 'SIGKILL')
   await until('interrupted', async () => (await w.admin.events(two)).some((e) => e.body.type === 'run_finished' && e.body.status === 'interrupted')); expect(procId(p2)).toBe(null)
   await until('goes on', async () => (await w.admin.events(two)).some((e) => e.body.type === 'user_message' && e.body.from === 'restart')); expect(await w.admin.idle(two)).toBe('completed')
-}, 60_000)
+}, 120_000)
 test.skipIf(!able)('a turn without a group of its own leaves the group it runs in alone', async () => {
   // Such as these tests, when an agent runs them in JibJarb: the group around them is that of the agent's turn.
   const m = w.machines.snotrock!, outer = `sessions-turn-outer-${process.pid}.scope`; ctl('kill', '--signal=INT', unit); await until('ended', () => ctl('is-active', unit) !== 'active')
@@ -39,4 +39,4 @@ test.skipIf(!able)('a turn without a group of its own leaves the group it runs i
     const pid = Number(await until('bystander', () => out.match(/^\d+/)?.[0])); await until('online', async () => (await w.admin.state()).machines[0].online)
     const id = await w.admin.start(await w.target('snotrock'), '!say fine'); expect(await w.admin.idle(id)).toBe('completed'); expect(procId(pid)).toBeTruthy(); expect(by.exitCode ?? by.signalCode).toBe(null)
   } finally { ctl('kill', '--signal=KILL', outer); ctl('stop', outer) }
-}, 60_000)
+}, 120_000)

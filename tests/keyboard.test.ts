@@ -11,7 +11,7 @@ beforeAll(async () => {
   for (const [n, set] of [['First one', (x: string) => { one = x }], ['Second one', (x: string) => { two = x }], ['Third one', (x: string) => { three = x }]] as const) { const id = await w.admin.start(n === 'Second one' ? other : t, n); await w.admin.idle(id); set(id) }
   const c = await b.newContext({ viewport: { width: 1280, height: 860 }, colorScheme: 'dark', permissions: ['clipboard-read', 'clipboard-write'] }); p = await c.newPage(); p.setDefaultTimeout(5000); p.on('pageerror', (e) => errors.push(e.message))
   await p.goto(w.origin); await p.getByRole('link', { name: /Sign in/ }).click(); await p.getByRole('link', { name: 'Derek McTavish' }).click(); await p.goto(`${w.origin}/s/${one}`); await p.locator('.bubble').getByText('First one').waitFor()
-}, 60_000)
+}, 120_000)
 afterAll(async () => { await b?.close(); await w?.close() })
 const at = (id: string) => p.waitForURL('**/s/' + id), key = (k: string) => p.keyboard.press(k), dialog = (name: string) => p.getByRole('dialog', { name, exact: true }), lit = () => p.locator('.found [data-highlighted]').innerText()
 const writing = () => until('the message box has the focus', () => p.evaluate(() => document.activeElement?.matches('.composer textarea'))), gone = (name: string) => dialog(name).waitFor({ state: 'detached' })

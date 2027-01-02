@@ -14,7 +14,7 @@ beforeAll(async () => {
   vi.spyOn(console, 'error').mockImplementation((...a) => { logged.push(a.join(' ')) })
   w = await world(); db = new Db(w.cfg.DATABASE_URL); me = { id: (await w.admin.state()).me.id, isAdmin: true }; sam = { id: (await (await new Client(w.origin).login('sam')).state()).me.id, isAdmin: false }
   for (const k of KINDS) host[k] = await startForge(k)
-}, 60_000)
+}, 120_000)
 afterAll(async () => { for (const f of Object.values(host)) f.close(); await db?.pool.end(); await w?.close() })
 beforeEach(async () => { await db.rows('delete from forges'); F = new Forges(w.cfg, db); logged.length = 0; for (const f of Object.values(host)) { f.trouble = null; f.most = 100; f.totals = true; f.closed = false; f.keys.length = f.calls.length = 0; f.repos = []; f.tokens.clear(); f.tokens.set('tok-all', ALL).set('tok-list', { login: 'ann', may: ['list'] }).set('tok-none', { login: 'ann', may: [] }).set('tok-bea', { login: 'bea', may: ['list', 'keys'] }) } })
 const no = async (p: Promise<unknown>) => { const e: any = await p.then(() => { throw new Error('it worked') }, (e) => e); expect(e.status, e.stack).toBeDefined(); return e.message as string }

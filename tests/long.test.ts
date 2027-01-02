@@ -10,7 +10,7 @@ beforeAll(async () => {
   const run = (await w.hub.db.rows('select id from runs where thread_id=$1', [id]))[0]!.id, last = (await w.admin.events(id)).at(-1)!.seq
   const ev = Array.from({ length: TURNS }, (_, n) => [{ type: 'user_message', text: `Message ${n + 1}` }, ...Array.from({ length: 20 }, (_, i) => ({ type: 'text', item: `a${n}-${i}`, delta: `Answer ${n + 1}.${i}` })), { type: 'run_finished', status: 'completed' }]).flat().map((body, i) => ({ id: randomUUID(), seq: last + 1 + i, body }))
   await w.hub.db.rows(`insert into events(thread_id,seq,id,run_id,at,body) select $1, (x->>'seq')::int, x->>'id', $3, now(), x->'body' from jsonb_array_elements($2::jsonb) x`, [id, JSON.stringify(ev), run]); await w.hub.db.rows('update threads set seq=$2 where id=$1', [id, last + ev.length])
-}, 60_000)
+}, 120_000)
 afterAll(async () => { await b?.close(); await w?.close() })
 
 test('the hub gives the recent part, then the parts before it, without gaps', async () => {
@@ -34,7 +34,7 @@ test('reading back through all of it in the browser', async () => {
   // A new message arrives while reading further up: the page stays. Then back to the end.
   await box.evaluate((e) => { e.scrollTop = 3000 }); await sleep(150); const y = await box.evaluate((e) => e.scrollTop); await w.admin.say(id, '!say brand new'); await w.admin.idle(id); await sleep(200); expect(Math.abs(await box.evaluate((e) => e.scrollTop) - y)).toBeLessThan(5)
   await p.getByRole('button', { name: 'Jump to latest' }).click(); await p.locator('.md').getByText('brand new').waitFor(); await until('at the end', atEnd); expect((await users()).at(-1)).toBe('!say brand new'); expect(errors).toEqual([])
-}, 90_000)
+}, 180_000)
 
 test('resting on a session fetches it, and pressing opens it before the button is released', async () => {
   const other = await w.admin.start(await w.target('snotrock'), 'Another one'); await w.admin.idle(other)
@@ -58,7 +58,7 @@ test('one very long turn: only its end is drawn at first, and all of it is there
   const moved = await box.evaluate(async (e) => { let worst = 0; for (let i = 0; i < 1500 && !(e.querySelector('.user') && e.scrollTop < 5 && [...e.querySelectorAll('.user')].some((u) => u.textContent!.includes('Long work'))); i++) {
     e.scrollTop -= 250; const top = e.getBoundingClientRect().top, seen = [...e.querySelectorAll<HTMLElement>('.md')].find((u) => u.getBoundingClientRect().top > top); await new Promise((r) => requestAnimationFrame(r)); const y = seen?.getBoundingClientRect().top; await new Promise((r) => setTimeout(r, 25)); if (seen && y !== undefined) worst = Math.max(worst, Math.abs(seen.getBoundingClientRect().top - y)) } return worst })
   expect(await steps()).toEqual(Array.from({ length: N }, (_, i) => i)); expect(await p.locator('.bubble').getByText('Do all of it').count()).toBe(1); expect(moved).toBeLessThan(5); expect(errors).toEqual([])
-}, 60_000)
+}, 120_000)
 
 test('the message that is being answered stays in sight, and one click goes to it', async () => {
   const one = (await w.hub.db.rows(`select id from threads where title='Long work'`))[0]!.id, p = await (await b.newContext({ viewport: { width: 1000, height: 700 } })).newPage(); p.setDefaultTimeout(6000); p.on('pageerror', (e) => errors.push(e.message))

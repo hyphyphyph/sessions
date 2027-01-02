@@ -44,24 +44,24 @@ describe.skipIf(!able)('boxes', { concurrent: true }, () => {
     expect((await m.call('files.search', { checkoutId: boxOf(t), query: 'x.c' })).files).toEqual(['one/src/x.c', 'two/src/x.c', 'one-2/src/x.c'])
     expect(execFileSync('git', ['-C', join(m.home(t), 'one'), 'status', '--porcelain'], { env: { PATH: process.env.PATH! } }).toString()).toBe('?? new.txt\n') // looking has not changed anything
     await until('state', () => m.box(t)?.repos.find((r) => r.path === 'one')?.changed === 1); expect(m.box(t)).toMatchObject({ running: true, ports: [] }); expect(m.box(t)!.repos.map((r) => [r.path, r.branch, r.ahead])).toEqual([['one', 'main', 0], ['one-2', 'main', 0], ['two', 'main', 0]])
-  }, 90_000)
+  }, 180_000)
 
   test('what cannot be cloned or set up is told, tried again, and the agent still starts', async () => {
     const t = id(), a = await m.turn(t, '!say here', { spec: { repos: [REPOS[0]!, 'https://git.test/missing.git'], setup: 'echo no; exit 3' } })
     expect(a.end).toMatchObject({ status: 'completed' }); expect(a.text).toContain('here'); expect(a.notices).toEqual([expect.stringContaining('https://git.test/missing.git could not be cloned')]); expect(a.steps).toHaveLength(2)
     const b = await m.turn(t, '!say again', { spec: { repos: [REPOS[0]!], setup: 'echo no; exit 3' } }); expect(b.steps).toEqual(['Setup: echo no; exit 3']); expect(b.notices).toEqual([expect.stringContaining('exit code 3')]); expect((await m.turn(t, '!say x', { spec: { repos: [REPOS[0]!], setup: 'exit 3' } })).steps).toEqual([])
-  }, 60_000)
+  }, 120_000)
 
   test('files and images go both ways, and links lead nowhere', async () => {
     const t = id(), a = await m.turn(t, `!run cat /jibjarb/in/files/note.txt; echo ${PNG} | base64 -d > a.png; cp a.png /tmp/b.png; ln -s /etc/hostname l.png; ln -s ${m.dir}/host.png h.png; ln -s ../../../../host.png r.png\n!shot a.png\n!md ![a](a.png) ![b](/tmp/b.png) ![l](l.png) ![h](h.png) ![r](r.png) ![e](/home/agent/../../etc/x.png)`, { files: [{ name: 'note.txt', data: Buffer.from('from the user').toString('base64') }] })
     writeFileSync(join(m.dir, 'host.png'), Buffer.from(PNG, 'base64')); expect(a.ran[0]).toBe('from the user'); expect(a.text).toContain('- /jibjarb/in/files/note.txt'); expect(m.of(a.run, 'image').map((i) => i.src ?? null)).toEqual([null, 'a.png', '/tmp/b.png'])
     const b = await m.turn(t, '!md ![h](h.png) ![r](r.png)'); expect(m.of(b.run, 'image')).toEqual([])
-  }, 60_000)
+  }, 120_000)
 
   test('the socket of the tools can be reached from a box', async () => {
     const t = id(); await m.turn(t, '!say x'); const s = (await serveTools(async (tool, input) => `${tool} ${input.a}`, { dir: join(m.data, 'boxes', t, 'in'), seen: '/jibjarb/in' }))!
     try { const p = spawn('podman', ['--url', 'unix://' + SOCKET, 'exec', '-i', `jibjarb-${t}`, s.tools.command, ...s.tools.args], { stdio: ['pipe', 'pipe', 'ignore'] }); let out = ''; p.stdout.on('data', (d) => out += d); p.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'hey', arguments: { a: 7 } } }) + '\n'); await until('answer', () => out.includes('hey 7')); p.stdin.end(); p.kill() } finally { s.close() }
-  }, 60_000)
+  }, 120_000)
 
   test('Stop ends everything in the box, also what has detached itself', async () => {
     const t = id(), run = await m.start(t, '!run (setsid sleep 300 &); trap "" TERM; sleep 300'); await sleeping(run, 2)
@@ -70,7 +70,7 @@ describe.skipIf(!able)('boxes', { concurrent: true }, () => {
     const b = await m.turn(t, '!run (setsid sleep 300 &) ; echo done'); expect(b.ran).toEqual(['done\n']); expect(b.end).toMatchObject({ status: 'completed' }); expect(runProcesses(b.run)).toEqual([])
     // While the box is being set up.
     const u = id(), slow = await m.start(u, '!say never', { spec: { setup: 'sleep 200' } }); await sleeping(slow); await m.cancel(slow); expect((await m.end(slow)).status).toBe('cancelled'); expect(m.of(slow, 'text')).toEqual([]); expect(runProcesses(slow)).toEqual([])
-  }, 90_000)
+  }, 180_000)
 
   test('another login goes on with the conversation, and no box sees the one of another', async () => {
     const t = id(), u = id(), a = await m.turn(t, '!say one'), n = a.end.nativeId!, carry = (to: string, copy: boolean) => m.call('handoff.carry', { from: 'personal', to, nativeId: n, copy })
@@ -80,13 +80,13 @@ describe.skipIf(!able)('boxes', { concurrent: true }, () => {
     await expect(m.start(u, 'x', { profileId: 'work', spec: { logins: ['codex'] } })).rejects.toThrow('does not allow work')
     // Settings that could run commands on the machine cannot be changed from a box. The rest of the login can.
     const c = await m.turn(t, '!run exec 2>&1; cd /jibjarb/logins/personal; echo x > settings.json; mv settings.json y; echo k > .credentials.tmp && mv .credentials.tmp .credentials.test && ls -A'); expect(c.ran[0]).toMatch(/Read-only[^]*busy[^]*\.credentials\.test/); expect(readFileSync(join(m.dir, 'logins/personal/settings.json'), 'utf8')).toBe('{}\n'); expect(existsSync(join(m.dir, 'logins/personal/.credentials.test'))).toBe(true)
-  }, 90_000)
+  }, 180_000)
 
   test('a container is replaced when it is made of something else or gone, and the home stays', async () => {
     const t = id(); await m.turn(t, '!write keep.txt x'); const one = inspect(t, '{{.Id}}'); podman('stop', '-t', '0', `jibjarb-${t}`); expect((await m.turn(t, '!run cat keep.txt')).ran).toEqual(['x\n']); expect(inspect(t, '{{.Id}}')).toBe(one)
     await m.turn(t, '!say x', { spec: { key: 'box:p2' } }); expect(inspect(t, '{{.Id}}')).toBe(one); await m.turn(t, '!say x', { spec: { logins: ['personal'] } }); const two = inspect(t, '{{.Id}}'); expect(two).not.toBe(one); podman('rm', '-f', '-t', '0', `jibjarb-${t}`)
     expect((await m.call('checkout.diff', { checkoutId: boxOf(t) })).files).toEqual([]); podman('rm', '-f', '-t', '0', `jibjarb-${t}`); expect((await m.turn(t, '!run cat keep.txt')).ran).toEqual(['x\n'])
-  }, 60_000)
+  }, 120_000)
 
   test('keys are made once and private', async () => {
     const a = (await m.call('box.key', { key: 'box:p9' })).publicKey; expect(a).toMatch(/^ssh-ed25519 \S+ jibjarb$/); expect((await m.call('box.key', { key: 'box:p9' })).publicKey).toBe(a); expect((await Promise.all([1, 2, 3].map(() => m.call('box.key', { key: 'k2' })))).every((x, _i, l) => x.publicKey === l[0]!.publicKey)).toBe(true)
@@ -102,5 +102,5 @@ describe.skipIf(!able)('boxes', { concurrent: true }, () => {
     await m.turn(t, `!run ${at('one')} push -q; rm ~/two/x ~/notes.md; ${at('one-2')} worktree remove --force .trees/w; mkdir -p ~/.cache/ro/x; chmod 500 ~/.cache/ro`, { spec }); await m.call('box.stop', { thread: t }); expect(m.box(t)?.running).toBe(false)
     podman('run', '--rm', '--label', `jibjarb.data=${m.data}`, '--userns', 'keep-id', '--user', '0:0', '-v', `${m.home(t)}:/h`, IMAGE, 'sh', '-c', 'mkdir -m 700 /h/.cache/other; touch /h/.cache/other/f; chown -R 33:33 /h/.cache/other'); expect(() => readdirSync(join(m.home(t), '.cache/other'))).toThrow()
     expect(await del(false)).toEqual({ gone: true, repos: [] }); expect(existsSync(join(m.data, 'boxes', t))).toBe(false); expect(podman('ps', '-aq', '--filter', `name=jibjarb-${t}`)).toBe(''); await until('gone from the list', () => !m.box(t)); expect(await del(false)).toEqual({ gone: true, repos: [] })
-  }, 120_000)
+  }, 240_000)
 })

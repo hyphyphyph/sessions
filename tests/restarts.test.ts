@@ -44,7 +44,7 @@ test('not twice in a row, not after Stop, and not after a long time', async () =
     const late = await w.admin.start(await w.target('snotrock'), '!sleep 30000'), r3 = await running(late); await off(); await kill(r3); await until('offline', async () => (await w.admin.thread(late)).run.status === 'unknown'); await c.query(`update machines set last_seen=now() - interval '2 hours'`); await w.run('snotrock')
     expect(await w.admin.idle(late)).toBe('interrupted'); await sleep(1500); expect(await said(late)).toHaveLength(1)
   } finally { await c.end() }
-}, 60_000)
+}, 120_000)
 test('a follow-up of the user still comes after it, and sub-sessions are not reported as failed', async () => {
   const id = await w.admin.start(await w.target('snotrock'), '!sleep 30000'), run = await running(id); await w.admin.ok('PUT', `/api/threads/${id}/queue`, { text: 'and then this', actionId: 'f-1' }); await kill(run)
   await until('all', async () => (await said(id)).length === 3); expect((await said(id)).map((x) => x.from ?? 'user')).toEqual(['user', 'restart', 'user']); await w.admin.idle(id); expect((await w.admin.thread(id)).pending).toEqual([])

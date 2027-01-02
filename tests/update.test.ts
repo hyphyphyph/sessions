@@ -57,4 +57,4 @@ test('an installed daemon follows its hub, waits for running work, and survives 
   const long = await w.admin.start(await w.target('snotrock'), '!sleep 9000\n!say on the old version'); await until('running', async () => (await w.admin.thread(long)).run?.status === 'running')
   await publish(() => appendFileSync(client, '// fourth\n')); await current(third); expect(starts).toBe(5); await until('still running', async () => (await w.admin.thread(long)).run?.status === 'running')
   expect(await w.admin.idle(long)).toBe('completed'); expect(await w.admin.text(long)).toContain('on the old version'); expect((await w.admin.events(long)).filter((e) => e.body.type === 'user_message')).toHaveLength(1)
-}, 90_000)
+}, 180_000)
