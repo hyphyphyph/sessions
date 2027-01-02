@@ -61,8 +61,8 @@ test('context keeps user words, labels tool output as untrusted and states omiss
 })
 test('what the agent is doing now: the last tool of its own that has not finished', () => {
   const now = (...l: any[]) => doing(l.map((body, i) => ({ id: 'e' + i, seq: i + 1, at: i, runId: 'r', body })) as any), a = { type: 'tool_started', item: '1', name: 'Bash', summary: '' }, b = { ...a, item: '2', name: 'Read' }, end = (item: string) => ({ type: 'tool_finished', item, status: 'completed' }), run = { type: 'run_started' }
-  expect(now(run, a)).toEqual({ what: 'running a command', since: 1 }); expect(now(run, a, b, end('2'))).toEqual({ what: 'running a command', since: 1 }); expect(now(run, a, end('1'))).toBe(null)
-  expect(now(run, { ...a, name: 'Agent' }, { ...b, parent: '1' })).toEqual({ what: 'waiting for a subagent', since: 1 }); expect(now(a, run)).toBe(null)
+  expect(now(run, a)).toEqual({ tool: a, since: 1 }); expect(now(run, a, b, end('2'))).toEqual({ tool: a, since: 1 }); expect(now(run, a, end('1'))).toBe(null)
+  const agent = { ...a, name: 'Agent' }; expect(now(run, agent, { ...b, parent: '1' })).toEqual({ tool: agent, since: 1 }); expect(now(a, run)).toBe(null)
 })
 test('a late result marks the earlier turn it belongs to as changed', () => {
   const ev = (l: any[]) => l.map((body, i) => ({ id: 'e' + i, seq: i + 1, at: 0, runId: 'r', body })) as any, l = [{ type: 'user_message', text: 'a' }, { type: 'tool_started', item: '1', name: 'Bash', summary: 'ls' }, { type: 'user_message', text: 'b' }]

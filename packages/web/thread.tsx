@@ -6,8 +6,9 @@ import { api, ago, earlier, local, log, now } from './api.ts'
 import { Md } from './markdown.tsx'
 import { KEY, offer, type Action } from './palette.tsx'
 import { FileLabel, named, Shot, type OnImage } from './shot.tsx'
-import { answerText, changed, current, duration, gist, group, kind, progress, summarize, turns, written, type Ask as AskItem, type Block, type Mark, type Progress, type Tool, type Turn } from './turns.ts'
+import { answerText, changed, current, doing, duration, group, kind, summarize, turns, written, type Ask as AskItem, type Block, type Tool, type Turn } from './turns.ts'
 import { broad, cap, Check, Copy, Diff, Err, Fold, Icon, labelText, modelName, Radios, Sheet, tell } from './ui.tsx'
+import { naming, work, type Entry, type Work } from './work.ts'
 
 const ICONS = { command: 'cmd', read: 'file', edit: 'edit', search: 'search', web: 'globe', agent: 'agent', other: 'tool' } as const
 const status = (t: Tool, live: boolean) => !t.done ? (!live ? 'not finished' : t.waiting ? 'waiting' : 'running') : t.done.status === 'declined' ? 'declined' : t.done.exitCode != null ? `exit ${t.done.exitCode}` : t.done.status === 'failed' ? 'failed' : ''
@@ -85,81 +86,64 @@ export function Ask(p: { thread: string; a: AskItem; machine: string; live: bool
     </div></Show></Show>
 }
 
-function UserMessage(p: { t: Row; onFold: () => void; onReuse: (s: string) => void; onImage: OnImage }) {
+function UserMessage(p: { t: Row; onReuse: (s: string) => void; onImage: OnImage }) {
   const u = p.t.user!, long = u.text.length > 1400 || u.text.split('\n').length > 18, [all, setAll] = createSignal(false), at = new Date(p.t.at)
   if (u.from === 'subs' || u.from === 'restart') return <Fold class="box results" summary={<><Icon n={u.from === 'subs' ? 'branch' : 'retry'} /><b>{u.from === 'subs' ? 'Results of the sub-sessions' : 'Continued after a restart'}</b><span class="amt">{at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span></>}><div class="pad"><Md text={u.text} /></div></Fold>
   const [head, rest] = heading(u.text)
   return <div class="user"><div class="request"><Show when={head}><h2>{head}</h2></Show><Show when={rest}><div class={'rest' + (long && !all() ? ' clamp' : '')}>{rest}</div></Show><Show when={long}><button class="more" aria-expanded={all()} onClick={() => setAll(!all())}>{all() ? 'Show less' : 'Show all'}</button></Show>
     <Show when={u.attachments?.length}><div class="thumbs"><For each={u.attachments}>{(a) => <Show when={isImage(a)} fallback={<a class="file" href={`/api/attachments/${a.id}`} download={a.name} title={`Download ${a.name}`}><FileLabel a={a} /></a>}><button aria-label={`Open ${a.name}`} onClick={() => p.onImage(a)}><img src={`/api/attachments/${a.id}`} alt={a.name} loading="lazy" /></button></Show>}</For></div></Show></div>
-    <div class="meta-row"><Show when={p.t.past}><button class="quiet" onClick={p.onFold}><Icon n="fold" />Fold</button></Show><time dateTime={at.toISOString()} title={at.toLocaleString()}>{at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time><Show when={u.from === 'parent'}><span class="tag">From the parent session</span></Show><Show when={u.mode === 'plan'}><span class="tag">Plan</span></Show><Show when={u.effort}><span class="tag">{cap(u.effort!)} effort</span></Show><Show when={u.text}><Copy text={u.text} label="Copy message" /><button class="copy" aria-label="Edit and send again" title="Edit and send again" onClick={() => p.onReuse(u.text)}><Icon n="edit" /></button></Show></div></div>
+    <div class="meta-row"><time dateTime={at.toISOString()} title={at.toLocaleString()}>{at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time><Show when={u.from === 'parent'}><span class="tag">From the parent session</span></Show><Show when={u.mode === 'plan'}><span class="tag">Plan</span></Show><Show when={u.effort}><span class="tag">{cap(u.effort!)} effort</span></Show><Show when={u.text}><Copy text={u.text} label="Copy message" /><button class="copy" aria-label="Edit and send again" title="Edit and send again" onClick={() => p.onReuse(u.text)}><Icon n="edit" /></button></Show></div></div>
 }
 /** The first line of a request is its heading, or the first sentence if that line is long. The rest is the text below it. */
 function heading(text: string): [string, string] {
   const line = text.split('\n')[0]!, h = line.length <= 110 ? line : line.match(/^.{12,110}?[.?!](?=\s)/)?.[0] ?? ''
   return [h.replace(/^#+\s+/, '').trim(), text.slice(h.length).trim()]
 }
-/** A finished request, folded to what was asked, how the answer begins and what was done. */
-function Past(p: { t: Row; onOpen: () => void }) {
-  const t = p.t, sum = (k: 'additions' | 'deletions') => t.files.reduce((n, f) => n + f[k], 0)
-  return <button class="past" aria-expanded="false" title="Show the answer and the steps" onClick={p.onOpen}><span class="asked-for"><b class="request clip">{heading(t.user!.text)[0] || brief(t)}</b><span class="clip">{t.gist || 'No answer'}</span></span>
-    <span class="note"><span class="clip"><Show when={t.files.length} fallback={t.did}>Changed {t.files.length} file{t.files.length > 1 ? 's' : ''} <span class="add-t">+{sum('additions')}</span> <span class="del-t">−{sum('deletions')}</span></Show></span><span><Show when={t.end && t.end.status !== 'completed'}><span class="del-t">{t.end!.status === 'cancelled' ? 'Stopped' : t.end!.status === 'interrupted' ? 'Interrupted' : 'Failed'} </span></Show>{t.took >= 1000 ? duration(t.took) : ''}</span></span></button>
+function Steps(p: { p: NonNullable<Turn['plan']> }) {
+  return <Fold class="box steps" summary={<><Icon n="list" /><b>Steps</b><span class="amt">{p.p.steps.filter((s) => s.status === 'done').length} of {p.p.steps.length} done</span></>}><ol><Index each={p.p.steps}>{(s) => <li class={s().status}><Icon n={s().status === 'done' ? 'check' : s().status === 'active' ? 'chev' : 'circle'} /><span>{s().text}<span class="sr"> ({s().status})</span></span></li>}</Index></ol></Fold>
 }
-function Steps(p: { p: NonNullable<Turn['plan']>; live: boolean }) {
-  return <Fold class="box steps" open={p.live} summary={<><Icon n="list" /><b>Steps</b><span class="amt">{p.p.steps.filter((s) => s.status === 'done').length} of {p.p.steps.length} done</span></>}><ol><Index each={p.p.steps}>{(s) => <li class={s().status}><Icon n={s().status === 'done' ? 'check' : s().status === 'active' ? 'chev' : 'circle'} /><span>{s().text}<span class="sr"> ({s().status})</span></span></li>}</Index></ol></Fold>
-}
-/** What was done, is done and comes next for the current request. Beside it where there is room, and in a sheet where there is not. */
-function Track(p: { p: Progress; onDiff: () => void }) {
-  const [every, setEvery] = createSignal(false), [clock, tick] = createSignal(Date.now()), x = () => p.p, MOST = 9
+const MARKS: Record<Entry['icon'], Parameters<typeof Icon>[0]['n']> = { edit: 'edit', image: 'image', box: 'box', flask: 'flask', check: 'check', commit: 'commit', up: 'push', agent: 'agent', globe: 'globe', cmd: 'cmd', file: 'file', list: 'list', tool: 'tool' }
+/** What the agent does now for the current request, and what it has done. Beside the text where there is room, and in a sheet where there is not. */
+function Inventory(p: { w: Work; onDiff: () => void; onImage: OnImage }) {
+  const [clock, tick] = createSignal(Date.now()), x = () => p.w, took = (from: number, to = clock()) => to - from >= 1000 ? duration(to - from) : ''
   createEffect(() => { if (!x().live) return; tick(Date.now()); const i = setInterval(() => tick(Date.now()), 1000); onCleanup(() => clearInterval(i)) })
-  const hidden = () => x().planned || every() ? 0 : Math.max(0, x().marks.length - MOST), idle = () => x().live && !x().planned && !x().marks.some((m) => m.status === 'active' || m.status === 'waiting')
-  const took = (m: Mark) => { const to = m.endAt ?? (m.status === 'active' ? clock() : undefined), ms = m.at && to ? to - m.at : 0; return ms >= 1000 ? duration(ms) : '' }, more = () => x().files.slice(5)
-  const Lines = (q: { a: number; d: number }) => <span class="amt"><span class="add-t">+{q.a}</span> <span class="del-t">−{q.d}</span></span>
-  return <><div class="row"><b>{x().title}</b><Show when={x().endAt || x().live}><span class="push mut">{duration((x().endAt ?? clock()) - x().at)}</span></Show></div>
-    <Show when={x().planned}><Segments p={x()} /></Show>
-    <Show when={hidden()}><button class="quiet" onClick={() => setEvery(true)}>{hidden()} earlier</button></Show>
-    <ol><For each={x().marks.slice(hidden())}>{(m) => <li class={m.status}><span class="mark"><Show when={m.status === 'active'} fallback={<Icon n={m.status === 'done' ? 'check' : m.status === 'bad' ? 'x' : m.status === 'waiting' ? 'hand' : 'circle'} />}><span class="now pulse" /></Show></span>
-      <span class={m.code ? 'mono clip' : x().planned ? '' : 'clip'} title={x().planned ? undefined : m.text}>{m.text}<span class="sr"> ({m.status === 'bad' ? 'not successful' : m.status})</span></span><span class="push">{took(m)}</span>
-      <Show when={m.status === 'active' && x().term}>{(r) => <pre tabIndex={0}><span class="cmdline">$ {r().cmd}</span>{r().out && '\n' + r().out}</pre>}</Show></li>}</For>
-      <Show when={idle()}><li class="active"><span class="mark"><span class="now pulse" /></span><span>Working</span></li></Show></ol>
-    <Show when={x().files.length}><div class="touched"><div class="row"><b>{x().files.length} file{x().files.length > 1 ? 's' : ''} changed</b><button class="link push" onClick={p.onDiff}>Look at them</button></div>
-      <For each={x().files.slice(0, 5)}>{(f) => <div class="row mono"><span class="path" title={f.path}><bdi>{f.path}</bdi></span><Lines a={f.additions} d={f.deletions} /></div>}</For><Show when={more().length}><div class="row mono"><span>{more().length} more</span><Lines a={more().reduce((n, f) => n + f.additions, 0)} d={more().reduce((n, f) => n + f.deletions, 0)} /></div></Show></div></Show></>
+  const Lines = (q: { l: { additions: number; deletions: number }[] }) => <span class="push"><span class="add-t">+{q.l.reduce((n, f) => n + f.additions, 0)}</span> <span class="del-t">−{q.l.reduce((n, f) => n + f.deletions, 0)}</span></span>
+  return <><Show when={x().now}>{(n) => <div class="doing"><div class="row"><Show when={n().waiting} fallback={<span class="now pulse" />}><span class="now wait" /></Show><b class="clip" title={n().text}>{n().text}</b><span class="push">{n().at ? took(n().at!) : ''}</span></div><Show when={n().code}><pre tabIndex={0}>{n().code}</pre></Show></div>}</Show>
+    <Show when={x().did.length}><div class="row so-far"><span>{x().live ? 'So far' : 'What it did'}</span><span class="push">{took(x().at, x().endAt ?? undefined)}</span></div>
+      <ol><For each={x().did}>{(e) => <li><Icon n={MARKS[e.icon]} /><div class="grow"><div class="row"><span class="what">{e.text}</span><Show when={e.files} fallback={<Show when={e.ok !== null}><span class={'push ' + (e.ok ? 'ok' : 'del-t')}>{e.ok ? 'Passed' : 'Failed'}</span></Show>}><button class="link push" onClick={p.onDiff}>Look at them</button></Show></div>
+        <Show when={e.note}><div class="note" title={e.note}>{e.note}</div></Show>
+        <Show when={e.files}>{(l) => <><For each={l().slice(0, 5)}>{(f) => <div class="row mono"><span class="path" title={f.path}><bdi>{f.path}</bdi></span><Lines l={[f]} /></div>}</For><Show when={l().length > 5}><div class="row mono"><span>{l().length - 5} more</span><Lines l={l().slice(5)} /></div></Show></>}</Show>
+        <Show when={e.images}>{(l) => <><div class="pics"><For each={l().slice(-2)}>{(a) => <Shot a={a} onImage={p.onImage} />}</For></div><Show when={l().length > 2}><div class="note">and {l().length - 2} before</div></Show></>}</Show></div></li>}</For></ol></Show></>
 }
-const Segments = (p: { p: Progress }) => <div class="segs" aria-hidden="true"><For each={p.p.marks}>{(m) => <i class={m.status} />}</For></div>
 const tokens = (n: number) => n < 1000 ? `${n}` : n < 1e6 ? `${Math.round(n / 1000)}k` : `${(n / 1e6).toFixed(1)}M`
 
-type TurnProps = { thread: string; t: Row; onFold: () => void; onSteps?: () => void; online: boolean; machine: string; onReuse: (s: string) => void; onMove: () => void; onDiff: () => void; onImage: OnImage }
+type TurnProps = { thread: string; t: Row; onWork?: () => void; online: boolean; machine: string; onReuse: (s: string) => void; onMove: () => void; onDiff: () => void; onImage: OnImage }
 function TurnView(p: TurnProps) {
   const t = p.t, agent = () => t.who.split(' · ')[0]!, live = () => t.live, end = () => t.end!, count = (k: 'additions' | 'deletions') => t.files.reduce((n, f) => n + f[k], 0)
   return <section class="turn" aria-label={t.user ? `Turn: ${t.user.text.slice(0, 60)}` : 'Activity'}>
-    <Show when={t.user && !t.cut}><UserMessage t={t} onFold={p.onFold} onReuse={p.onReuse} onImage={p.onImage} /></Show>
+    <Show when={t.user && !t.cut}><UserMessage t={t} onReuse={p.onReuse} onImage={p.onImage} /></Show>
     <Show when={t.head && !t.cut && (t.blocks.length > 0 || t.plan || live())}><div class="who row"><b>{agent()}</b><small class="clip">{t.who.split(' · ').slice(1).join(' · ')}{t.model ? ` · ${modelName(t.model)}` : ''}</small></div></Show>
-    <Show when={t.plan && !t.cut && t.past}><Steps p={t.plan!} live={live()} /></Show>
-    <For each={t.blocks}>{(b, i) => b.k === 'text' ? <Md text={b.text} images={b.images} onImage={p.onImage} /> : b.k === 'tools' ? <Tools tools={b.tools} live={live()} last={i() === t.blocks.length - 1} beside={broad() && !t.past} onImage={p.onImage} /> : b.k === 'ask' ? <Ask thread={p.thread} a={b} machine={p.machine} live={live()} online={p.online} agent={agent()} />
+    <Show when={t.plan && !t.cut}><Steps p={t.plan!} /></Show>
+    <For each={t.blocks}>{(b, i) => b.k === 'text' ? <Md text={b.text} images={b.images} onImage={p.onImage} /> : b.k === 'tools' ? <Tools tools={b.tools} live={live()} last={i() === t.blocks.length - 1} beside={broad() && t.now} onImage={p.onImage} /> : b.k === 'ask' ? <Ask thread={p.thread} a={b} machine={p.machine} live={live()} online={p.online} agent={agent()} />
       : <div class={'notice ' + b.b.level} role={b.b.level === 'error' && t.last ? 'alert' : undefined}><Icon n={b.b.level === 'info' ? 'fold' : 'hand'} /><div><div>{b.b.message}</div><Show when={b.b.resetsAt}><div class="mut">Resets {new Date(b.b.resetsAt!).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}</div></Show><Show when={b.b.recovery}><div class="mut">{b.b.recovery}</div></Show><Show when={b.b.code === 'limit' && t.last}><button class="line" style={{ 'margin-top': '8px' }} onClick={p.onMove}><Icon n="swap" />Switch login</button></Show><Show when={t.last && b.b.message.includes('could not be cloned')}><A class="btn line" style={{ 'margin-top': '8px' }} href="/settings/git">Git access</A></Show></div></div>}</For>
-    <Show when={live() && !(broad() && t.blocks.some((b) => b.k === 'tools')) && !t.blocks.some((b) => b.k === 'ask' && !b.decision)}><div class="working" aria-hidden="true"><span class="dot on pulse" />{t.blocks.length ? 'Working' : 'Starting'}</div></Show>
+    <Show when={live() && !t.blocks.some((b) => b.k === 'tools') && !t.blocks.some((b) => b.k === 'ask' && !b.decision)}><div class="working" aria-hidden="true"><span class="dot on pulse" />{t.blocks.length ? 'Working' : 'Starting'}</div></Show>
     <Show when={t.end && t.end.status !== 'completed'}><div class={'notice ' + (end().status === 'cancelled' ? '' : 'error')}><Icon n={end().status === 'cancelled' ? 'stop' : 'hand'} /><div class="grow">{end().status === 'cancelled' ? 'Stopped.' : end().status === 'interrupted' ? 'Interrupted.' : 'The turn failed.'} {end().error}</div><Show when={t.last && t.user?.text && !['subs', 'restart'].includes(t.user.from ?? '')}><button class="line" onClick={() => p.onReuse(t.user!.text)}><Icon n="retry" />Edit and retry</button></Show></div></Show>
-    <Show when={t.end}><div class={'foot' + (t.last ? ' last' : '')}><Show when={t.files.length}><button onClick={p.onDiff} title={t.files.map((f) => f.path).join('\n')}><Icon n="diff" />{t.files.length} file{t.files.length > 1 ? 's' : ''} <span class="add-t">+{count('additions')}</span> <span class="del-t">−{count('deletions')}</span></button></Show><Show when={t.last && p.onSteps}><button onClick={p.onSteps}><Icon n="list" />Steps</button></Show>
+    <Show when={t.end}><div class={'foot' + (t.last ? ' last' : '')}><Show when={t.files.length}><button onClick={p.onDiff} title={t.files.map((f) => f.path).join('\n')}><Icon n="diff" />{t.files.length} file{t.files.length > 1 ? 's' : ''} <span class="add-t">+{count('additions')}</span> <span class="del-t">−{count('deletions')}</span></button></Show><Show when={t.last && p.onWork}><button onClick={p.onWork}><Icon n="list" />What it did</button></Show>
       <small>{end().durationMs != null && duration(end().durationMs!)}<Show when={t.last && end().usage?.contextTokens && end().usage?.contextWindow}><span class={end().usage!.contextTokens! / end().usage!.contextWindow! > 0.8 ? 'warn-t' : ''}> · {tokens(end().usage!.contextTokens!)} of {tokens(end().usage!.contextWindow!)} context</span></Show></small><Show when={t.text}><Copy text={t.text} label="Copy response" /></Show></div></Show>
   </section>
 }
 
 const day = (n: number) => { const d = new Date(n), x = new Date(), y = new Date(Date.now() - 864e5); return d.toDateString() === x.toDateString() ? 'Today' : d.toDateString() === y.toDateString() ? 'Yesterday' : d.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' }) }
 /** How much is drawn before anything can be seen, and in each step after that, in `weight`. Turns drawn at most while the reader is at the end. */
-const FIRST = 2600, STEP = 4000, MOST = 80, FOLDED = 150
+const FIRST = 2600, STEP = 4000, MOST = 80
 /** About how much room something takes, in characters of text. */
 const weight = (b: Block) => 200 + (b.k === 'text' ? b.text.length : b.k === 'tools' ? changed(b.tools).length * 400 : 600)
 /** From where on turns are drawn. Turns of agents can be very long, so the first one may be drawn without its first `cut` blocks. */
 type Place = { i: number; cut: number }
-/** Which turns are folded. Those of one request fold together, into the one it begins with: its `heads`. */
-type Folds = { now: number; heads: number[]; shut: (i: number) => boolean }
-function folds(l: Turn[], open: Set<string>): Folds {
-  const now = current(l), heads: number[] = []; l.forEach((x, i) => heads.push(!i || x.boundary || l[i - 1]!.boundary || written(x) ? i : heads[i - 1]!))
-  return { now, heads, shut: (i) => i < now && !l[i]!.boundary && !!l[heads[i]!]!.user && !open.has(l[heads[i]!]!.id) }
-}
 /** Goes back from a place until there is `room` more to see. */
-function back(l: Turn[], { i, cut }: Place, room: number, f: Folds): Place {
+function back(l: Turn[], { i, cut }: Place, room: number): Place {
   while (room > 0 && (cut > 0 || i > 0)) {
-    if (!cut) { const x = l[--i]!; if (f.shut(i)) { if (f.heads[i] === i) room -= FOLDED; continue } cut = group(x.items).length; if (x.user) room -= 200; continue }
+    if (!cut) { const x = l[--i]!; cut = group(x.items).length; if (x.user) room -= 200; continue }
     const b = group(l[i]!.items); while (cut > 0 && room > 0) room -= weight(b[--cut]!)
   }
   return { i, cut }
@@ -167,28 +151,25 @@ function back(l: Turn[], { i, cut }: Place, room: number, f: Folds): Place {
 export const seenKey = (id: string) => 'seen:' + id
 
 /** A turn as it is shown: `who` wrote it, `head` names them again, `day` and `fresh` put a line above it. */
-type Row = Omit<Turn, 'items'> & { blocks: Block[]; files: ReturnType<typeof changed>; text: string; /** How many blocks are left out at its beginning. */ cut: number; who: string; head: boolean; day: string; fresh: boolean; last: boolean; live: boolean; /** Of a finished request: folded to one line, or opened again. */ past: '' | 'shut' | 'open'; gist: string; /** What was done, and for how long. */ did: string; took: number }
+type Row = Omit<Turn, 'items'> & { blocks: Block[]; files: ReturnType<typeof changed>; text: string; /** How many blocks are left out at its beginning. */ cut: number; who: string; head: boolean; day: string; fresh: boolean; last: boolean; live: boolean; /** It belongs to the current request. */ now: boolean }
 /** Rows in `old` that are still right are returned as they are, which lets `reconcile` skip them. */
-function view(all: Turn[], t: ThreadSummary, start: Place, unread: number, opened: number, old: Row[], f: Folds): Row[] {
-  const had = new Map(old.map((x) => [x.id, x]))
+function view(all: Turn[], t: ThreadSummary, start: Place, unread: number, opened: number, old: Row[]): Row[] {
+  const had = new Map(old.map((x) => [x.id, x])), begins = current(all)
   // Which agent wrote each turn, taken from the boundaries, so old turns keep their original label.
   const first = all.find((x) => x.boundary)?.boundary
   let who = labelText(first ? first.from : t.label), prevDay = day(Date.now()), prevWho = '', prevModel: string | null | undefined, marked = !unread || unread >= opened
   // Every turn is walked, also those not drawn: what is above a turn must not change how it looks, or it would move when they appear.
   return all.flatMap(({ items, ...x }, i) => {
     if (x.boundary) who = labelText(x.boundary.to)
-    const shut = f.shut(i); if (shut && f.heads[i] !== i) return [] // the one it is folded into speaks for it
-    const unit = shut ? all.filter((_, n) => f.heads[n] === i) : [], rev = Math.max(x.rev, ...unit.map((u) => u.rev)), past = shut ? 'shut' : i < f.now && !x.boundary ? 'open' : ''
     const d = day(x.at), sep = d !== prevDay ? d : ''; prevDay = d
-    const fresh = !marked && rev > unread && rev <= opened; if (fresh) marked = true
+    const fresh = !marked && x.rev > unread && x.rev <= opened; if (fresh) marked = true
     const last = x.id === all.at(-1)!.id, model = x.model ?? prevModel, head = !x.boundary && (who !== prevWho || model !== prevModel) // named again only when it changes
     if (!x.boundary && (items.length || x.plan)) { prevWho = who; prevModel = model }
     if (i < start.i) return []
-    const cut = i === start.i && !shut ? start.cut : 0
-    const live = last && !!t.run && !t.run.background && !x.end, o = had.get(x.id)
-    if (o && o.cut === cut && o.rev === rev && o.who === who && o.head === head && o.day === sep && o.fresh === fresh && o.last === last && o.live === live && o.past === past) return o
-    const done = shut ? unit.flatMap((u) => u.items) : items, tools = shut ? done.filter((y) => y.k === 'tool') : [], end = shut ? unit.at(-1)!.end : x.end
-    return { ...x, rev, end, cut, blocks: shut ? [] : group(items).slice(cut), files: changed(done), text: shut ? '' : answerText({ items }), who, head, day: sep, fresh, last, live, past, gist: shut ? gist(done) : '', did: tools.length ? summarize(tools) : '', took: unit.reduce((n, u) => n + (u.end?.durationMs ?? 0), 0) }
+    const cut = i === start.i ? start.cut : 0
+    const live = last && !!t.run && !t.run.background && !x.end, now = i >= begins, o = had.get(x.id)
+    if (o && o.cut === cut && o.rev === x.rev && o.who === who && o.head === head && o.day === sep && o.fresh === fresh && o.last === last && o.live === live && o.now === now) return o
+    return { ...x, cut, blocks: group(items).slice(cut), files: changed(items), text: answerText({ items }), who, head, day: sep, fresh, last, live, now }
   })
 }
 
@@ -196,35 +177,28 @@ function view(all: Turn[], t: ThreadSummary, start: Place, unread: number, opene
 const brief = (x: Pick<Turn, 'user'>) => x.user!.text.replace(/\s+/g, ' ').trim().slice(0, 300) || named(x.user!.attachments ?? [])
 export function Transcript(p: { t: ThreadSummary; online: boolean; onMove: () => void; onReuse: (s: string) => void; onQuote: (s: string) => void; onDiff: () => void }) {
   const t = p.t, unread = Number(local.get(seenKey(t.id))) || 0, all = createMemo(() => turns(log(t.id).events))
-  const [away, setAway] = createSignal(false), [from, setFrom] = createSignal<{ seq: number; cut: number } | null>(null), [img, setImg] = createSignal<Attachment | null>(null), [quote, setQuote] = createSignal<{ x: number; y: number; text: string } | null>(null), [askOff, setAskOff] = createSignal(false), [unfolded, setUnfolded] = createSignal(new Set<string>()), [stepsOpen, setStepsOpen] = createSignal(false)
+  const [away, setAway] = createSignal(false), [from, setFrom] = createSignal<{ seq: number; cut: number } | null>(null), [img, setImg] = createSignal<Attachment | null>(null), [quote, setQuote] = createSignal<{ x: number; y: number; text: string } | null>(null), [askOff, setAskOff] = createSignal(false), [workOpen, setWorkOpen] = createSignal(false)
   const opened = createMemo<number>((was) => was || (log(t.id).ready && log(t.id).events.at(-1)?.seq) || 0, 0) // what existed when the thread was opened
-  const fold = (id: string, on: boolean) => { stick = false; const l = new Set(unfolded()); if (on) l.delete(id); else l.add(id); setUnfolded(l); requestAnimationFrame(() => requestAnimationFrame(() => { stick = box.scrollHeight - box.scrollTop - box.clientHeight < 60 })) }
-  // A request folds when the next one begins, but not under someone who is reading its answer.
-  let stick = true, nowAt: string[] = []
-  createComputed(() => { const l = all(), ids = l.slice(current(l)).filter(written).map((x) => x.id); if (nowAt.length && ids[0] !== nowAt[0] && !stick) setUnfolded((was) => new Set([...was, ...nowAt])); nowAt = ids })
-  const places = createMemo(() => folds(all(), unfolded()))
+  let stick = true
   // Only the last turns are drawn at first. More follow before the reader gets to them, from here or from the hub.
-  const start = createMemo((): Place => { const l = all(), f = from(); if (!f) return back(l, { i: l.length, cut: 0 }, FIRST, places()); const i = l.findIndex((x) => x.seq >= f.seq); return i < 0 ? { i: l.length, cut: 0 } : { i, cut: l[i]!.seq === f.seq && !places().shut(i) ? f.cut : 0 } }, undefined, { equals: (a, b) => a.i === b.i && a.cut === b.cut })
+  const start = createMemo((): Place => { const l = all(), f = from(); if (!f) return back(l, { i: l.length, cut: 0 }, FIRST); const i = l.findIndex((x) => x.seq >= f.seq); return i < 0 ? { i: l.length, cut: 0 } : { i, cut: l[i]!.seq === f.seq ? f.cut : 0 } }, undefined, { equals: (a, b) => a.i === b.i && a.cut === b.cut })
   const max = () => all().length - start().i, hidden = () => start().i > 0 || start().cut > 0, older = () => hidden() || log(t.id).more, at = (x: Place) => ({ seq: all()[x.i]?.seq ?? 0, cut: x.cut })
   createComputed(() => { if (from() === null && log(t.id).ready) setFrom(untrack(() => at(start()))) })
   const grow = () => {
     if (!log(t.id).ready) return
     if (hidden()) {
       // The turn at the top of the view keeps its place. The height of the page would not do: turns out of sight only have an estimated one.
-      const top = box.getBoundingClientRect().top, below = (x: Element) => x.getBoundingClientRect().bottom > top, turn = stick ? undefined : [...box.querySelectorAll('[data-turn]')].find(below), e = turn && ([...turn.querySelectorAll('.turn > *')].find((x) => !x.matches('.who') && below(x)) ?? turn.lastElementChild ?? turn)
-      hold = e ? { e, y: e.getBoundingClientRect().top, top: box.querySelector('[data-turn]')! } : null; setFrom(at(back(all(), start(), STEP, places()))) }
+      const top = box.getBoundingClientRect().top, below = (x: Element) => x.getBoundingClientRect().bottom > top, turn = stick ? undefined : [...box.querySelectorAll('[data-turn]')].find(below), parts = turn ? [...turn.querySelectorAll('.turn > *')] : [], e = turn && (parts.find((x) => !x.matches('.who') && below(x)) ?? parts.at(-1) ?? turn)
+      hold = e ? { e, y: e.getBoundingClientRect().top, top: box.querySelector('[data-turn]')! } : null; setFrom(at(back(all(), start(), STEP))) }
     else if (log(t.id).more) void earlier(t.id).catch(() => {})
   }
   // Patched in place by id, so new events change only what they touch and everything opened or typed below stays.
   const [rows, setRows] = createStore<{ list: Row[] }>({ list: [] })
-  createComputed(() => setRows('list', reconcile(view(all(), t, start(), unread, opened(), unwrap(rows).list, places()))))
+  createComputed(() => setRows('list', reconcile(view(all(), t, start(), unread, opened(), unwrap(rows).list))))
 
-  const [now, setNow] = createStore<{ p: Progress | null }>({ p: null })
-  createComputed(() => { const l = all().slice(current(all())); setNow('p', reconcile(progress(l, !!t.run && !t.run.background && !l.at(-1)?.end))) })
-  /** Where the current request begins among what is drawn, for the card beside it. */
-  const nowRow = createMemo(() => { const id = all()[places().now]?.id, i = rows.list.findIndex((x) => x.id === id); return i < 0 ? 0 : i })
-
-  let box!: HTMLDivElement, hold: { e: Element; y: number; /** The first turn so far, which may only now be drawn in full. */ top: Element } | null = null
+  const [now, setNow] = createStore<{ w: Work | null }>({ w: null })
+  createComputed(() => { const l = all().slice(current(all())); setNow('w', reconcile(work(l, !!t.run && !t.run.background && !l.at(-1)?.end, !!t.waiting))) })
+  let box!: HTMLDivElement, along!: HTMLDivElement, hold: { e: Element; y: number; /** The first turn so far, which may only now be drawn in full. */ top: Element } | null = null
   const bottom = () => { box.scrollTop = box.scrollHeight }, pending = createMemo(() => !!t.run && t.waiting)
   const scan = () => { const a = box.querySelector('.approve')?.getBoundingClientRect(), r = box.getBoundingClientRect(); setAskOff(!!a && (a.top > r.bottom - 60 || a.bottom < r.top + 60)); setAbout(reading(r)) }
   /** The message that what is in view answers, if no message is in view. It may not be drawn. */
@@ -250,7 +224,7 @@ export function Transcript(p: { t: ThreadSummary; online: boolean; onMove: () =>
       requestAnimationFrame(() => requestAnimationFrame(() => { for (const x of fresh) x.style.contentVisibility = '' }))
       box.scrollTop += hold.e.getBoundingClientRect().top - hold.y; hold = null
     }
-    else if (stick) { if (max() > MOST) setFrom(at(back(all(), { i: all().length, cut: 0 }, FIRST, places()))); bottom() } // a page left open does not grow for ever
+    else if (stick) { if (max() > MOST) setFrom(at(back(all(), { i: all().length, cut: 0 }, FIRST))); bottom() } // a page left open does not grow for ever
     scan(); near()
   }))
   createEffect(on([all, pending, sought], () => {
@@ -279,7 +253,7 @@ export function Transcript(p: { t: ThreadSummary; online: boolean; onMove: () =>
     setQuote({ x: Math.min(Math.max(r.left + r.width / 2 - b.left, 60), b.width - 60), y: Math.max(r.top - b.top - 44, 8), text: s.toString().trim() })
   }
   onMount(() => {
-    const o = new ResizeObserver(() => { box.style.setProperty('--view', box.clientHeight + 'px'); if (stick) bottom() }); o.observe(box); o.observe(box.firstElementChild!)
+    const o = new ResizeObserver(() => { along.style.height = box.closest('.main')!.getBoundingClientRect().bottom - box.getBoundingClientRect().top + 'px'; if (stick) bottom() }); o.observe(box); o.observe(box.firstElementChild!)
     document.addEventListener('visibilitychange', seen); document.addEventListener('selectionchange', select)
     onCleanup(() => { o.disconnect(); document.removeEventListener('visibilitychange', seen); document.removeEventListener('selectionchange', select) })
   })
@@ -290,20 +264,20 @@ export function Transcript(p: { t: ThreadSummary; online: boolean; onMove: () =>
     if (i >= 0) { stick = false; box.scrollTop += at[i]! - 14 } else if (dir > 0) { stick = true; bottom() } else if (about()) show(about()!) // it is not drawn yet
     else if (older()) { stick = false; box.scrollTop = 0 }
   }
-  return <><div style={{ position: 'relative' }}><Show when={about()} keyed>{(x) => <button class="about" title={x.user!.text.slice(0, 600)} aria-label={`Go to ${x.user!.from === 'parent' ? 'the task' : 'your message'}: ${brief(x)}`} onClick={() => show(x)}><span><b>{x.user!.from === 'parent' ? 'Task' : 'You'}</b><span class="clip">{brief(x)}</span><Icon n="up" /></span></button>}</Show></div><div class="scroll" ref={box} onScroll={() => { const end = box.scrollHeight - box.scrollTop - box.clientHeight < 60; stick = end; setAway(!end); setQuote(null); scan(); near() }}>
+  return <><div style={{ position: 'relative' }}><Show when={about()} keyed>{(x) => <button class="about" title={x.user!.text.slice(0, 600)} aria-label={`Go to ${x.user!.from === 'parent' ? 'the task' : 'your message'}: ${brief(x)}`} onClick={() => show(x)}><span><b>{x.user!.from === 'parent' ? 'Task' : 'You'}</b><span class="clip">{brief(x)}</span><Icon n="up" /></span></button>}</Show>
+    <div class="along" ref={along}><Show when={broad() && now.w}>{(x) => <section class="track" aria-label="What it did"><Inventory w={x()} onDiff={p.onDiff} onImage={setImg} /></section>}</Show></div></div><div class="scroll" ref={box} onScroll={() => { const end = box.scrollHeight - box.scrollTop - box.clientHeight < 60; stick = end; setAway(!end); setQuote(null); scan(); near() }}>
     <div class="content" role="log" aria-label="Conversation" aria-live="off">
       <Show when={older()}><button class="line" style={{ width: '100%' }} onClick={() => { stick = false; grow() }}>Show earlier turns</button></Show>
       <Show when={!all().length}><Show when={log(t.id).ready} fallback={<div class="skeleton" role="status"><span class="sr">Loading conversation</span><i /><i /><i /></div>}><p class="mut">No activity yet.</p></Show></Show>
-      <div class="flow" style={{ 'grid-template-rows': rows.list.length ? `repeat(${rows.list.length}, auto) 1fr` : undefined }}><For each={rows.list}>{(x) => <div data-turn={x.id} classList={{ folded: x.past === 'shut' }}><Show when={x.day}><div class="day"><span>{x.day}</span></div></Show><Show when={x.fresh}><div class="day new"><span>New since your last visit</span></div></Show>
-        {x.boundary ? <Boundary b={x.boundary} /> : <Show when={x.past !== 'shut'} fallback={<Past t={x} onOpen={() => fold(x.id, false)} />}><TurnView thread={t.id} t={x} online={p.online} machine={t.label.machine} onFold={() => fold(x.id, true)} onSteps={!broad() && now.p ? () => setStepsOpen(true) : undefined} onReuse={p.onReuse} onMove={p.onMove} onDiff={p.onDiff} onImage={setImg} /></Show>}</div>}</For>
-        <Show when={broad() && now.p}>{(x) => <section class="track" aria-label="Steps" style={{ 'grid-row': `${nowRow() + 1} / ${rows.list.length + 2}` }}><Track p={x()} onDiff={p.onDiff} /></section>}</Show></div>
+      <div class="flow"><For each={rows.list}>{(x) => <div data-turn={x.id}><Show when={x.day}><div class="day"><span>{x.day}</span></div></Show><Show when={x.fresh}><div class="day new"><span>New since your last visit</span></div></Show>
+        {x.boundary ? <Boundary b={x.boundary} /> : <TurnView thread={t.id} t={x} online={p.online} machine={t.label.machine} onWork={!broad() && now.w ? () => setWorkOpen(true) : undefined} onReuse={p.onReuse} onMove={p.onMove} onDiff={p.onDiff} onImage={setImg} />}</div>}</For></div>
     </div></div>
     <Show when={quote()}><button class="quote line" style={{ left: quote()!.x + 'px', top: quote()!.y + 'px' }} onMouseDown={(e) => { e.preventDefault(); p.onQuote(quote()!.text.split('\n').map((l) => '> ' + l).join('\n') + '\n\n'); getSelection()?.removeAllRanges() }}><Icon n="quote" />Quote</button></Show>
     <div style={{ position: 'relative' }}><div class="float"><Switch>
       <Match when={pending() && askOff()}><button class="need" title={`Show it (${KEY.waiting})`} onClick={() => seek(t.id)}><Icon n="hand" />{t.label.adapter === 'claude' ? 'Claude' : 'Codex'} needs your answer</button></Match>
       <Match when={away()}><button class="icon" aria-label="Previous message" onClick={() => jump(-1)}><Icon n="up" /></button><button class="icon" aria-label="Next message" onClick={() => jump(1)}><Icon n="chevd" /></button><button onClick={latest}><Icon n="down" />Jump to latest</button></Match></Switch></div></div>
-    <Show when={!broad() && now.p?.live && now.p}>{(x) => <button class="peek" aria-label={`${x().title}. Show the steps`} onClick={() => setStepsOpen(true)}><Icon n="list" /><b>{x().title}</b><Show when={x().planned} fallback={<span class="clip">{x().marks.at(-1)?.text}</span>}><Segments p={x()} /></Show><Icon n="up" /></button>}</Show>
-    <Show when={stepsOpen() && !broad() && now.p}>{(x) => <Sheet title="Steps" onClose={() => setStepsOpen(false)}><div class="track"><Track p={x()} onDiff={() => { setStepsOpen(false); p.onDiff() }} /></div></Sheet>}</Show>
+    <Show when={!broad() && now.w?.live && now.w}>{(x) => <button class="peek" aria-label={`${x().now?.text}. Show what it did`} onClick={() => setWorkOpen(true)}><span class="now pulse" classList={{ wait: x().now?.waiting }} /><b class="clip">{x().now?.text}</b><span class="clip">{x().did.slice(0, 2).map((e, i) => i ? e.text[0]!.toLowerCase() + e.text.slice(1) : e.text).join(', ')}</span><Icon n="up" /></button>}</Show>
+    <Show when={workOpen() && !broad() && now.w}>{(x) => <Sheet title="What it did" onClose={() => setWorkOpen(false)}><div class="track"><Inventory w={x()} onDiff={() => { setWorkOpen(false); p.onDiff() }} onImage={(a) => { setWorkOpen(false); setImg(a) }} /></div></Sheet>}</Show>
     <Show when={img()}><Sheet title={img()!.name} onClose={() => setImg(null)} wide><img class="full" src={`/api/attachments/${img()!.id}`} alt={img()!.name} /></Sheet></Show></>
 }
 function Boundary(p: { b: NonNullable<Turn['boundary']> }) {
@@ -311,7 +285,7 @@ function Boundary(p: { b: NonNullable<Turn['boundary']> }) {
     <p class="mut">{p.b.provenance}{p.b.files ? ` ${p.b.files} changed file(s) moved.` : ''}</p><Show when={p.b.context}><pre tabIndex={0} style={{ 'margin-top': '8px' }}>{p.b.context}</pre></Show></Fold>
 }
 
-export function RunStatus(p: { t: ThreadSummary; online: boolean; linked: boolean; lastSeen: number | null; lastEvent?: number; doing?: { what: string; since: number } | null; onStop: () => void }) {
+export function RunStatus(p: { t: ThreadSummary; online: boolean; linked: boolean; lastSeen: number | null; lastEvent?: number; doing?: ReturnType<typeof doing>; onStop: () => void }) {
   const [clock, tick] = createSignal(Date.now()), t = p.t, time = () => t.run ? duration(clock() - t.run.startedAt) : ''
   createEffect(() => { if (!t.run && p.linked && p.online) return; tick(Date.now()); const i = setInterval(() => tick(Date.now()), 1000); onCleanup(() => clearInterval(i)) })
   const line = createMemo((): [string, string] => {
@@ -321,7 +295,7 @@ export function RunStatus(p: { t: ThreadSummary; online: boolean; linked: boolea
     if (t.resumes) return ['wait', 'A restart cut this turn short. It goes on by itself in a moment.']
     if (t.waiting) return ['wait', `Waiting for you · ${time()}`]
     if (t.run?.background) return ['on', `Running in the background: ${t.run.background.join(' · ')}. You can write meanwhile.`]
-    if (t.run) return ['on pulse', `${cap(t.label.adapter)} is working · ${time()}${p.doing ? ` · ${p.doing.what}${clock() - p.doing.since > 5000 ? ` for ${duration(clock() - p.doing.since)}` : ''}` : p.lastEvent && clock() - p.lastEvent > 60_000 ? ` · nothing new for ${duration(clock() - p.lastEvent)}` : ''}`]
+    if (t.run) return ['on pulse', `${cap(t.label.adapter)} is working · ${time()}${p.doing ? ` · ${p.doing.tool.about ? naming(p.doing.tool) : naming(p.doing.tool).toLowerCase()}${clock() - p.doing.since > 5000 ? ` for ${duration(clock() - p.doing.since)}` : ''}` : p.lastEvent && clock() - p.lastEvent > 60_000 ? ` · nothing new for ${duration(clock() - p.lastEvent)}` : ''}`]
     return t.contextPending ? ['on', 'The reviewed context goes with your next message.'] : ['', '']
   })
   return <Show when={line()[1]}><div class="status row" role="status"><span class={'dot ' + line()[0]} /><span class="clip" title={line()[1]}>{line()[1]}</span><Show when={p.online && t.run?.background}><button class="quiet push" title="Ends what runs in the background" onClick={p.onStop}>Stop it</button></Show></div></Show>

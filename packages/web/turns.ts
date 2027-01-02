@@ -1,6 +1,6 @@
 import type { Attachment, EventBody, FileDiff, ThreadEvent } from '../protocol/index.ts'
 type Of<T extends EventBody['type']> = Extract<EventBody, { type: T }>
-export type Tool = { k: 'tool'; id: string; name: string; summary: string; waiting: boolean; /** When it was started, and when it ended. */ at: number; endAt?: number; approved?: boolean; said?: string | null; images?: Attachment[]; done?: Of<'tool_finished'>; /** What a subagent did. */ kids?: Item[] }
+export type Tool = { k: 'tool'; id: string; name: string; summary: string; /** What the agent said it is for. */ about?: string; waiting: boolean; /** When it was started, and when it ended. */ at: number; endAt?: number; approved?: boolean; said?: string | null; images?: Attachment[]; done?: Of<'tool_finished'>; /** What a subagent did. */ kids?: Item[] }
 export type Ask = { k: 'ask'; id: string; b: Of<'approval_requested'>; decision?: string; reply?: string | null; tool?: Tool }
 export type Item = { k: 'text'; id: string; text: string; images?: Record<string, Attachment> } | Tool | Ask | { k: 'notice'; id: string; b: Of<'notice'> }
 /** The steps the agent has written down. When each was worked on is only known if it was seen to begin. */
@@ -22,7 +22,7 @@ export function turns(events: ThreadEvent[]): Turn[] {
     const add = (key: string | null, item: Item, parent?: string) => { const up = parent ? hit(r + 'x' + parent) : undefined; (up?.k === 'tool' ? up.kids ??= [] : t.items).push(item); if (key) by.set(key, { turn: t, item }) }
     if (b.type === 'text') { const x = hit(r + 't' + b.item); if (x?.k === 'text' && (b.parent || t.items.at(-1) === x)) x.text += b.delta; else add(r + 't' + b.item, { k: 'text', id: e.id, text: b.delta }, b.parent) }
     else if (b.type === 'run_started') t.model = b.model
-    else if (b.type === 'tool_started') { if (!by.has(r + 'x' + b.item)) add(r + 'x' + b.item, { k: 'tool', id: e.id, name: named(b.name), summary: b.summary, waiting: false, at: e.at }, b.parent) }
+    else if (b.type === 'tool_started') { if (!by.has(r + 'x' + b.item)) add(r + 'x' + b.item, { k: 'tool', id: e.id, name: named(b.name), summary: b.summary, about: b.about, waiting: false, at: e.at }, b.parent) }
     else if (b.type === 'tool_finished') { const x = hit(r + 'x' + b.item); if (x?.k === 'tool') { x.done = b; x.endAt = e.at } }
     else if (b.type === 'image') { const x = hit(r + (b.src ? 't' : 'x') + b.item); if (x?.k === 'text') (x.images ??= {})[b.src!] = b.file; else if (x?.k === 'tool') (x.images ??= []).push(b.file) }
     else if (b.type === 'approval_requested') { const x = hit(r + 'x' + b.item); if (x?.k === 'tool') x.waiting = true; add('a' + b.approvalId, { k: 'ask', id: e.id, b, tool: x?.k === 'tool' ? x : undefined }) }
@@ -45,19 +45,19 @@ export function kind(name: string): Kind {
   if (/^(WebFetch|WebSearch|Web search)$/.test(name)) return 'web'
   return /^(Task|Agent)$/.test(name) ? 'agent' : 'other'
 }
-const DOING: Record<Kind, string> = { command: 'running a command', read: 'reading a file', edit: 'editing a file', search: 'searching', web: 'on the web', agent: 'waiting for a subagent', other: 'using a tool' }
 /** What the agent itself is doing since when, as far as it has said. Nothing comes while a tool runs, and little while it thinks. */
-export function doing(events: ThreadEvent[]): { what: string; since: number } | null {
+export function doing(events: ThreadEvent[]): { tool: Of<'tool_started'>; since: number } | null {
   const over = new Set<string>()
   for (let i = events.length - 1; i >= 0; i--) {
     const { body: b, at } = events[i]!
     if (b.type === 'run_started' || b.type === 'run_finished') return null
     if (b.type === 'tool_finished') over.add(b.item)
-    else if (b.type === 'tool_started' && !b.parent && !over.has(b.item)) return { what: DOING[kind(b.name)], since: at }
+    else if (b.type === 'tool_started' && !b.parent && !over.has(b.item)) return { tool: b, since: at }
   }
   return null
 }
 const WORDS: Record<Kind, [string, string, string]> = { command: ['Ran', 'command', 'commands'], read: ['read', 'file', 'files'], edit: ['edited', 'file', 'files'], search: ['ran', 'search', 'searches'], web: ['made', 'web request', 'web requests'], agent: ['used', 'subagent', 'subagents'], other: ['used', 'other tool', 'other tools'] }
+export const count = (n: number, what: string) => `${n} ${what}${n === 1 ? '' : 's'}`
 export function summarize(tools: Tool[]) {
   const n = new Map<Kind, number>()
   for (const t of tools) n.set(kind(t.name), (n.get(kind(t.name)) ?? 0) + 1)
@@ -94,33 +94,4 @@ export function current(l: Turn[]) {
   while (i > 0 && l[i]!.boundary) i--
   while (i > 0 && !l[i - 1]!.boundary && (!written(l[i]!) || !l[i - 1]!.end)) i--
   return Math.max(0, i)
-}
-/** An answer in one line: how its last part begins, without the marks of Markdown. */
-export function gist(items: Item[]) {
-  const text = items.findLast((i) => i.k === 'text' && i.text.trim()), l = text?.k === 'text' ? text.text.trim().split('\n').map((x) => x.trim()) : [], plain = (x: string) => x.replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/^([-*>]|\d+\.|#+)\s+/, '').replace(/\*\*|__|`/g, '').trim()
-  const first = l.find((x) => x && !/^(#|```|\||---|!\[)/.test(x)) ?? l.find((x) => /\w/.test(x)); return first ? plain(first).slice(0, 300) : ''
-}
-
-export type Mark = { id: string; text: string; /** The text is a command. */ code: boolean; status: 'done' | 'active' | 'waiting' | 'pending' | 'bad'; at?: number; endAt?: number }
-export type Progress = { title: string; /** The agent has written a plan, so what comes next is known. */ planned: boolean; marks: Mark[]; at: number; endAt: number | null; live: boolean; /** What runs at the active step, or ran last. */ term: { cmd: string; out: string } | null; files: ReturnType<typeof changed> }
-const count = (n: number) => `${n} step${n === 1 ? '' : 's'}`
-/** What the agent did, does and will do for a request. Without a plan, the tools it used are the steps, and nothing is known of the rest. */
-export function progress(l: Turn[], live: boolean): Progress | null {
-  const first = l[0], last = l.at(-1); if (!first || !last) return null
-  const items = l.flatMap((t) => t.items), tools = items.filter((i) => i.k === 'tool'), plan = l.findLast((t) => t.plan)?.plan, base = { at: first.at, endAt: live ? null : last.endAt ?? null, live, files: changed(items) }
-  if (plan?.steps.length) {
-    const n = plan.steps.length, done = plan.steps.filter((s) => s.status === 'done').length, x = tools.findLast((t) => kind(t.name) === 'command'), tail = (x?.done?.output ?? '').trim().split('\n').slice(-4).join('\n')
-    return { ...base, planned: true, title: live && done < n ? `Step ${Math.min(n, done + 1)} of ${n}` : done === n ? `${count(n)} done` : `${done} of ${count(n)} done`, term: live && x && plan.steps.some((s) => s.status === 'active') ? { cmd: x.summary, out: tail } : null,
-      marks: plan.steps.map((s, i) => ({ id: 'p' + i, text: s.text, code: false, status: s.status === 'active' && !live ? 'pending' : s.status, at: s.at, endAt: s.endAt })) }
-  }
-  const marks: (Mark & { tools: Tool[] })[] = []
-  for (const t of tools) {
-    const k = kind(t.name), status: Mark['status'] = t.done ? t.done.status === 'completed' ? 'done' : 'bad' : !live ? 'bad' : t.waiting ? 'waiting' : 'active', up = marks.at(-1)
-    // Reading many files one after the other is one step.
-    if (up && status === 'done' && up.status === 'done' && ['read', 'search', 'web', 'edit'].includes(k) && kind(up.tools[0]!.name) === k) { up.tools.push(t); up.text = summarize(up.tools); up.endAt = t.endAt; continue }
-    marks.push({ id: t.id, tools: [t], text: k === 'command' ? t.summary.split('\n')[0]! : k === 'edit' || k === 'read' ? `${t.name} ${t.summary}` : t.summary || t.name, code: k === 'command', status, at: t.at, endAt: t.endAt })
-  }
-  if (!marks.length && !base.files.length) return null
-  const now = marks.findLast((m) => m.status === 'active'), cmd = now?.code ? now.tools[0]!.summary : ''
-  return { ...base, planned: false, title: count(marks.length), term: cmd.length > 44 || cmd.includes('\n') ? { cmd: cmd.slice(0, 600), out: '' } : null, marks: marks.map(({ tools: _, ...m }) => m) }
 }

@@ -20,7 +20,7 @@ const focused = (p: Page) => p.evaluate(() => document.activeElement?.getAttribu
 test('live updates change only what is new: opened rows, selections and typed answers stay', async () => {
   const id = await w.admin.start(await w.target('snotrock'), `!plan > one|two\n!read notes.txt\n!run true\n!sleep 300\n!plan x one|> two\n!say ${'word '.repeat(120)}\n!ask Which one?|Arena|Heap`), p = await open('/s/' + id)
   const row = p.locator('.tool').first(); await row.getByRole('button').first().click(); await row.getByText('contents').waitFor()
-  const steps = p.getByRole('region', { name: 'Steps' }); await steps.getByText('two').waitFor(); await steps.getByText('two').evaluate((e) => { (window as any).step = e })
+  const did = p.getByRole('region', { name: 'What it did' }), plan = did.locator('li').filter({ hasText: 'Plan: 0 of 2 done' }); await plan.waitFor(); await plan.evaluate((e) => { (window as any).step = e })
   await row.evaluate((e) => { (window as any).kept = e })
   await w.admin.ok('POST', `/api/approvals/${(await w.admin.ask(id)).approvalId}`, { decision: 'allow' })
   // While the text grows: the paragraph is the same node, and a selection in it survives.
@@ -28,7 +28,7 @@ test('live updates change only what is new: opened rows, selections and typed an
   const before = await text.evaluate((e) => { (window as any).para = e; getSelection()!.setBaseAndExtent(e.firstChild!, 0, e.firstChild!, 4); return e.textContent!.length })
   await until('more text', async () => await text.evaluate((e) => e.textContent!.length) > before + 50)
   expect(await p.evaluate(() => [(window as any).para.isConnected, getSelection()!.toString()])).toEqual([true, 'word'])
-  await steps.getByText('Step 2 of 2').waitFor(); expect(await p.evaluate(() => (window as any).step.isConnected)).toBe(true)
+  await did.getByText('Plan: 1 of 2 done').waitFor(); expect(await p.evaluate(() => (window as any).step.isConnected)).toBe(true)
   // An answer that is being typed is not lost when the session's state changes.
   const q = p.getByRole('group', { name: 'Question' }), other = q.getByLabel(/^Other answer/); await other.fill('Neither'); await w.admin.ok('PUT', `/api/threads/${id}/permission`, { permission: 'edits' })
   await p.getByRole('button', { name: 'Permissions: Allow edits' }).waitFor(); expect(await other.inputValue()).toBe('Neither'); expect(await focused(p)).toMatch(/^Other answer/)

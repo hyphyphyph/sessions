@@ -5,13 +5,12 @@ import type { Glance, ThreadSummary } from '../protocol/index.ts'
 import { ago, api, hub, now, type State } from './api.ts'
 import { Md } from './markdown.tsx'
 import { Ask, seek } from './thread.tsx'
-import { kind, type Kind } from './turns.ts'
+import { kind } from './turns.ts'
+import { naming } from './work.ts'
 import { broad, cap, Err, Icon } from './ui.tsx'
 
 const since = (at: number) => ago(at).replace(' ago', '').replace('just now', 'now'), plain = (title: string) => title.replace(/^#+\s+/, '')
 const place = (t: ThreadSummary) => `${t.project ?? 'No project'} on ${t.label.machine}`
-const DOES: Record<Kind, string> = { command: 'Running', read: 'Reading', edit: 'Editing', search: 'Searching', web: 'On the web:', agent: 'A subagent:', other: 'Using' }
-const does = (g?: Glance) => g?.now ? `${DOES[kind(g.now.name)]} ${kind(g.now.name) === 'other' ? g.now.name : g.now.summary}` : ''
 /** A day in words where there is one, and the time. */
 function when(at: number) {
   const d = new Date(at), days = Math.round((new Date(d).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / 864e5), time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
@@ -51,7 +50,7 @@ export function Desk(p: { s: State; nav: JSX.Element; children: JSX.Element }) {
   const i = setInterval(() => { if (works().length && document.visibilityState === 'visible') void fetch() }, 4000); onCleanup(() => clearInterval(i))
   const result = (t: ThreadSummary) => { const g = look.by[t.id], s = t.lastStatus; return s === 'cancelled' ? 'Stopped' : s && s !== 'completed' ? 'Failed' : !g ? '' : g.files ? <>{g.files} file{g.files > 1 ? 's' : ''} <span class="add-t">+{g.additions}</span> <span class="del-t">−{g.deletions}</span></> : g.said ? 'Answered' : 'Done' }
   const next = createMemo(() => p.s.schedules.filter((x) => x.enabled).sort((a, b) => a.nextAt - b.nextAt)[0])
-  const says = (t: ThreadSummary) => { const g = look.by[t.id], k = kids().get(t.id)?.length; return k ? `${k} sub-session${k > 1 ? 's' : ''} at work` : t.run?.background ? `In the background: ${t.run.background.join(' · ')}` : [g?.step && `Step ${g.step.n} of ${g.step.of}: ${g.step.text}`, !g?.step && does(g)].filter(Boolean).join('') || (t.run?.agents.length ? `${t.run.agents.length} subagent${t.run.agents.length > 1 ? 's' : ''} at work` : 'Thinking') }
+  const says = (t: ThreadSummary) => { const g = look.by[t.id], k = kids().get(t.id)?.length; return k ? `${k} sub-session${k > 1 ? 's' : ''} at work` : t.run?.background ? `In the background: ${t.run.background.join(' · ')}` : (g?.now ? naming(g.now) : g?.step?.text) || (t.run?.agents.length ? `${t.run.agents.length} subagent${t.run.agents.length > 1 ? 's' : ''} at work` : 'Thinking') }
   return <><header class="top row phone-only">{p.nav}<b>JibJarb</b></header><div class="scroll"><div class="content desk-page"><h1 class="sr">Home</h1>
     <section class="needs" aria-label="Waits for you"><h3>{waits().length ? `${waits().length} wait${waits().length === 1 ? 's' : ''} for you` : 'Nothing waits for you'}</h3><For each={waits()}>{(t) => <Waits t={t} g={look.by[t.id]} />}</For></section>
     <section class="works" aria-label="Working"><h3>{works().length ? `${works().length} ${works().length === 1 ? 'is' : 'are'} working` : 'Nothing is working'}</h3><For each={works()}>{(t) => <A href={'/s/' + t.id}><span class="row"><b class="clip">{plain(t.title)}</b><span class="push">{since(t.run?.startedAt ?? t.updatedAt)}</span></span><span class="clip">{place(t)}</span><span class="row does"><span class="now pulse" /><span class="clip" title={says(t)}>{says(t)}</span></span></A>}</For></section>

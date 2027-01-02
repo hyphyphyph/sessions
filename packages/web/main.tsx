@@ -24,6 +24,7 @@ import { DiffSheet, Enroll, ImageField, Machines, MoveSheet, ProjectSheet, tilde
 import { RunStatus, seek, seenKey, Transcript } from './thread.tsx'
 import { tiles } from './tiles.ts'
 import { doing } from './turns.ts'
+import { naming } from './work.ts'
 import { broad, cap, Check, Err, Fold, Icon, measure, Radios, Select, Sheet, sheetOpen, tell, Told, UpdateNote, type Choice } from './ui.tsx'
 
 const themes = ['system', 'light', 'dark'] as const
@@ -274,7 +275,7 @@ function stateOf(t: ThreadSummary, s: State, kids: ThreadSummary[] = []): { word
 function Item(p: { t: ThreadSummary; s: State; /** More than one login is in use, so each has its color. */ logins: boolean; up?: ThreadSummary; kids?: ThreadSummary[] }) {
   const t = p.t, params = useParams(), here = () => t.id === params.id, hidden = () => spread().has(t.id) ? [] : p.kids ?? [], within = () => hidden().some((x) => x.id === params.id), st = createMemo(() => stateOf(t, p.s, hidden()))
   // What it does now is only known of the open one.
-  const word = () => { const d = here() && st().word === 'Running' && doing(log(t.id).events); return d ? cap(d.what) : st().word }, tone = () => st().dot === 'wait' ? ' warn-t' : st().dot === 'fail' ? ' del-t' : ''
+  const word = () => { const d = here() && st().word === 'Running' && doing(log(t.id).events); return d ? naming(d.tool) : st().word }, tone = () => st().dot === 'wait' ? ' warn-t' : st().dot === 'fail' ? ' del-t' : ''
   const unread = createMemo(() => !here() && t.seq > (Number(local.get(seenKey(t.id))) || Infinity))
   const archive = () => { const archived = !t.archived; void api('PATCH', `/api/threads/${t.id}`, { archived }).then(() => tell(!archived ? 'Back in the list.' : 'Archived. “Show archived” brings it back.'), (e) => tell(e.message)) }
   const Dot = () => <Show when={st().dot && st().dot !== 'fail'}><span class={'dot ' + st().dot} /></Show>
@@ -326,7 +327,7 @@ function Thread(p: { s: State; t: ThreadSummary; nav: JSX.Element }) {
       <button class="icon" aria-label="Session options" onClick={() => setSheet('thread')}><Icon n="more" /></button></div>
       <div class="row at" classList={{ boxed: t.box }}><small class="clip"><Show when={up()}>{(u) => <><A href={'/s/' + u().id} title="The session that started this one">{u().title}</A> › </>}</Show>{t.project ?? 'No project'}<span classList={{ desk: t.box }}> · {t.label.machine}</span></small><Where t={t} m={m()} /></div></header>
     <Transcript t={t} online={online() && linked()} onMove={move} onReuse={reuse} onQuote={(x) => comp?.insert(x)} onDiff={diff} />
-    <footer class="beside"><UpdateNote m={m()} /><SubSessions t={t} /><RunStatus t={t} online={online()} linked={linked()} lastSeen={m()?.lastSeen ?? null} lastEvent={last()} doing={t.run ? doing(log(t.id).events) : null} onStop={() => void api('POST', `/api/threads/${t.id}/stop`, {}).catch((e) => tell(e.message))} /><Queued t={t} onEdit={reuse} />
+    <footer class="beside"><UpdateNote m={m()} /><SubSessions t={t} /><RunStatus t={t} online={online()} linked={linked()} lastSeen={m()?.lastSeen ?? null} lastEvent={last()} doing={t.run && broad() ? doing(log(t.id).events) : null /* else the bar above it says so */} onStop={() => void api('POST', `/api/threads/${t.id}/stop`, {}).catch((e) => tell(e.message))} /><Queued t={t} onEdit={reuse} />
       {/* Another login or machine has other models and defaults, so it gets a new composer. */}
       <Show when={t.target.profileId + ' ' + t.target.machineId} keyed>{(_) => <ThreadComposer handle={(h) => { comp = h; if (arriving === t.id) { arriving = ''; setTimeout(h.focus) } }} t={t} m={m()} onMove={move} onDiff={diff} />}</Show></footer></>
 }

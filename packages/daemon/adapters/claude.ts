@@ -28,7 +28,7 @@ export function describe(name: string, i: any): string {
   if (name === 'Write') return `${i.file_path}\n+ ${String(i.content).replaceAll('\n', '\n+ ')}`
   return JSON.stringify(i, null, 1)
 }
-const brief = (name: string, i: any, cwd: string) => clean(String(i?.command ?? i?.file_path?.replace(cwd + '/', '') ?? i?.pattern ?? i?.query ?? i?.url ?? i?.description ?? name)).slice(0, 2000)
+const brief = (name: string, i: any, cwd: string) => clean(String(i?.command ?? i?.file_path?.replace(cwd + '/', '') ?? i?.pattern ?? i?.query ?? i?.url ?? i?.description ?? name)).slice(0, 8000)
 function fileDiff(r: any, cwd: string): FileDiff[] | undefined {
   if (!r?.filePath || !Array.isArray(r.structuredPatch)) return
   let lines: string[] = r.structuredPatch.flatMap((h: any) => [`@@ -${h.oldStart},${h.oldLines} +${h.newStart},${h.newLines} @@`, ...h.lines])
@@ -179,7 +179,7 @@ export const claude: Adapter = {
               if (b.type === 'text' && m.parent_tool_use_id) { if (c.nested && b.text.trim()) c.emit({ type: 'text', item: `${m.message.id}:${m.uuid}:${n}`, delta: bound(clean(b.text), LIMITS.output), parent: m.parent_tool_use_id }) }
               else if (b.type === 'text' && !streamed.has(m.message.id)) c.text(`${m.message.id}:${m.uuid}:${n}`, b.text)
               else if (b.type === 'tool_use' && b.name === 'TodoWrite' && !m.parent_tool_use_id) c.emit({ type: 'plan', steps: ((b.input as any).todos ?? []).slice(0, 100).map((t: any) => ({ text: clean(String(t.content)).slice(0, 1000), status: t.status === 'completed' ? 'done' : t.status === 'in_progress' ? 'active' : 'pending' })) })
-              else if (b.type === 'tool_use') c.emit({ type: 'tool_started', item: b.id, name: b.name, summary: brief(b.name, b.input, c.cwd), ...(c.nested && m.parent_tool_use_id ? { parent: m.parent_tool_use_id } : {}) })
+              else if (b.type === 'tool_use') c.emit({ type: 'tool_started', item: b.id, name: b.name, summary: brief(b.name, b.input, c.cwd), ...(b.name === 'Bash' && typeof (b.input as any)?.description === 'string' ? { about: clean((b.input as any).description).trim().slice(0, 200) } : {}), ...(c.nested && m.parent_tool_use_id ? { parent: m.parent_tool_use_id } : {}) })
             }
           } else if (m.type === 'user' && 'isReplay' in m && m.isReplay) {
             const id = unread.get(m.uuid); if (id) { unread.delete(m.uuid); clearTimeout(soon); c.read(id) }

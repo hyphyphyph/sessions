@@ -50,7 +50,7 @@ export type TargetLabel = z.infer<typeof TargetLabel>
 const daemonBodies = [
   z.object({ type: z.literal('run_started'), nativeId: z.string().max(200).nullish(), model: z.string().max(200).nullish() }),
   z.object({ type: z.literal('text'), item: z.string().max(200), delta: z.string().max(100_000), /** The tool call of the subagent that wrote it. */ parent: z.string().max(200).optional() }),
-  z.object({ type: z.literal('tool_started'), item: z.string().max(200), name: z.string().max(200), summary: z.string().max(LIMITS.output), /** The tool call of the subagent that made it. */ parent: z.string().max(200).optional() }),
+  z.object({ type: z.literal('tool_started'), item: z.string().max(200), name: z.string().max(200), summary: z.string().max(LIMITS.output), /** What the agent said it is for, in a few words. */ about: z.string().max(200).optional(), /** The tool call of the subagent that made it. */ parent: z.string().max(200).optional() }),
   z.object({
     type: z.literal('tool_finished'), item: z.string().max(200), status: z.enum(['completed', 'failed', 'declined']),
     output: z.string().max(LIMITS.output + 200).nullish(), exitCode: z.number().nullish(), files: z.array(FileDiff).max(LIMITS.files).nullish(),
@@ -442,7 +442,7 @@ export type ThreadSummary = {
   /** Follow-ups the agent has not read. */ pending: Pending[]
 }
 /** What the home page says about a session: what it asks, what it said last, what it does now, and what its last turn changed. */
-export type Glance = { id: string; ask: Extract<EventBody, { type: 'approval_requested' }> | null; said: string; now: { name: string; summary: string; at: number } | null; step: { n: number; of: number; text: string } | null; files: number; additions: number; deletions: number }
+export type Glance = { id: string; ask: Extract<EventBody, { type: 'approval_requested' }> | null; said: string; now: { name: string; summary: string; about?: string; at: number } | null; step: { n: number; of: number; text: string } | null; files: number; additions: number; deletions: number }
 export type MachineView = { id: string; name: string; online: boolean; revoked: boolean; lastSeen: number | null; fingerprint: string; inventory: Inventory | null; granted: boolean; /** The user may run sessions directly on it, and not only in boxes. */ direct: boolean
   /** Set while the machine runs another version than the hub serves. manual: it cannot update itself. */
   update: { state: UpdateState['state'] | 'manual'; error?: string } | null }

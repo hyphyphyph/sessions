@@ -10,9 +10,9 @@ export class GitError extends Error {}
 const SAFE = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'core.quotePath=false', '-c', 'core.symlinks=true', '-c', 'submodule.recurse=false']
 const DIFF = ['--binary', '--full-index', '--no-ext-diff', '--no-textconv', '--no-renames', '--no-color', '--src-prefix=a/', '--dst-prefix=b/', '-U3', '--diff-algorithm=myers']
 
-export function run(cwd: string, args: string[], input?: Buffer, max = LIMITS.patchBytes + 1_000_000, ms = 60_000): Promise<{ code: number; out: Buffer; err: string }> {
+export function run(cwd: string, args: string[], input?: Buffer, max = LIMITS.patchBytes + 1_000_000, ms = 60_000, more: Record<string, string> = {}): Promise<{ code: number; out: Buffer; err: string }> {
   return new Promise((ok, no) => {
-    const env = { ...baseEnv(), GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0', LC_ALL: 'C' }
+    const env = { ...baseEnv(), GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0', LC_ALL: 'C', ...more }
     const p = spawn('git', [...SAFE, ...args], { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] }), out: Buffer[] = []
     let size = 0, err = '', over = false
     let late = false; const t = setTimeout(() => { late = true; p.kill('SIGKILL') }, ms)
@@ -161,7 +161,7 @@ export async function removeWorktree(repo: string, path: string, branchName: str
 export function splitDiff(patch: string): FileDiff[] {
   return patch.split(/^(?=diff --git )/m).filter((s) => s.startsWith('diff --git ')).map((s) => {
     const path = s.match(/^\+\+\+ b\/(.+?)\t?$/m)?.[1] ?? s.match(/^--- a\/(.+?)\t?$/m)?.[1] ?? s.match(/^diff --git a\/(.+) b\/\1$/m)?.[1] ?? 'file'
-    const at = s.search(/^@@ /m), diff = at >= 0 ? s.slice(at) : /GIT binary patch|Binary files/.test(s) ? 'Binary file changed' : s.split('\n').slice(1).filter((l) => /mode/.test(l)).join('\n')
+    const at = s.search(/^@@ /m), diff = at >= 0 ? s.slice(at).replace(/\n$/, '') : /GIT binary patch|Binary files/.test(s) ? 'Binary file changed' : s.split('\n').slice(1).filter((l) => /mode/.test(l)).join('\n')
     return { path, diff: clean(diff), additions: at < 0 ? 0 : (diff.match(/^\+/gm) ?? []).length, deletions: at < 0 ? 0 : (diff.match(/^-/gm) ?? []).length }
   })
 }

@@ -14,14 +14,14 @@ export async function glances(db: Db, threads: ThreadSummary[]): Promise<Glance[
   const out = new Map<string, Glance>(), fresh = runs.filter((r) => { const k = busy.has(r.thread) ? undefined : known.get(r.run); if (k) out.set(r.run, k); return !k })
   for (const r of fresh) out.set(r.run, { id: r.thread, ask: null, said: '', now: null, step: null, files: 0, additions: 0, deletions: 0 })
   // Without the output of tools and the text of diffs, which can be large.
-  const rows = fresh.length ? await db.rows(`select e.run_id as run, e.at, e.body->>'type' as type, e.body->>'item' as item, e.body->>'delta' as delta, e.body->>'name' as name, e.body->>'summary' as summary, e.body->>'approvalId' as approval,
+  const rows = fresh.length ? await db.rows(`select e.run_id as run, e.at, e.body->>'type' as type, e.body->>'item' as item, e.body->>'delta' as delta, e.body->>'name' as name, e.body->>'summary' as summary, e.body->>'about' as about, e.body->>'approvalId' as approval,
       case when e.body->>'type' in ('approval_requested','plan') then e.body end as body, case when jsonb_typeof(e.body->'files')='array' then (select jsonb_agg(f-'diff') from jsonb_array_elements(e.body->'files') f) end as files
     from events e where e.run_id=any($1) and e.body->>'type' in ('text','tool_started','tool_finished','approval_requested','approval_resolved','plan') and not (e.body->>'type' in ('text','tool_started') and e.body ? 'parent') order by e.thread_id, e.seq`, [fresh.map((r) => r.run)]) : []
   const at = new Map<string, { item: string; tools: Map<string, NonNullable<Glance['now']>>; paths: Set<string> }>()
   for (const e of rows) {
     const g = out.get(e.run)!, s = at.get(e.run) ?? { item: '', tools: new Map(), paths: new Set() }; at.set(e.run, s)
     if (e.type === 'text') { g.said = s.item === e.item ? g.said + e.delta : e.delta; s.item = e.item }
-    else if (e.type === 'tool_started') s.tools.set(e.item, { name: e.name, summary: String(e.summary ?? '').split('\n')[0]!.slice(0, 200), at: Number(e.at) })
+    else if (e.type === 'tool_started') s.tools.set(e.item, { name: e.name, summary: String(e.summary ?? '').slice(0, 2000), about: e.about ?? undefined, at: Number(e.at) })
     else if (e.type === 'tool_finished') { s.tools.delete(e.item); for (const f of e.files ?? []) { s.paths.add(f.path); g.additions += f.additions; g.deletions += f.deletions } }
     else if (e.type === 'approval_requested') g.ask = e.body
     else if (e.type === 'approval_resolved') { if (g.ask?.approvalId === e.approval) g.ask = null }

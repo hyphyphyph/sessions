@@ -17,6 +17,7 @@ import * as worktrees from './worktrees.ts'
 import { closeFiles, filesOf, keepFiles, openFiles } from './files.ts'
 import { ImageRefs, readImage, sniff } from './images.ts'
 import { hint } from './watch.ts'
+import { Trace } from './trace.ts'
 import { adapterFor } from './adapters/index.ts'
 import type { Answer, Approval, Running } from './adapters/types.ts'
 import { lines, socketAt, tell, type FromTurn, type Hub, type Orders, type Spec, type ToTurn } from './wire.ts'
@@ -136,7 +137,17 @@ class Turn {
       for (const src of refs.push(item, delta)) show(item, look(src), src)
     })
     let scratch = join(DATA_DIR, 'scratch', this.runId), folders: string[] | undefined, login = profile, served: Awaited<ReturnType<typeof serveTools>> = null
-    let out: Awaited<Running['done']>
+    let out: Awaited<Running['done']>, trace: Trace | undefined
+    /** Commands that run now, and those whose changes are being looked at. */
+    const commands = new Set<string>(), looking = new Set<Promise<void>>()
+    const put = (b: DaemonBody) => {
+      if (b.type === 'tool_started' && /^(Bash|Command)$/.test(b.name)) commands.add(b.item)
+      const command = b.type === 'tool_finished' && commands.delete(b.item)
+      if (b.type !== 'tool_finished' || !trace || b.status === 'declined' || (!command && !b.files?.length)) return this.emit(b)
+      // What an edit reports itself is only taken note of.
+      const found = trace.changes(); if (!command) return this.emit(b)
+      const p = found.then((files) => this.emit(files.length ? { ...b, files } : b)); looking.add(p); void p.finally(() => looking.delete(p))
+    }
     try {
       if (this.spec.box) {
         login = inside(profile); const o = { thread: this.row.thread, ...this.spec.box, runId: this.runId, step: this.step, over: () => this.cancelled }
@@ -149,6 +160,7 @@ class Turn {
       const prompt = p.files?.length ? (p.prompt + this.keep(p.files)).trim() : p.prompt
       if (worktree) await this.makeReady(p.checkoutId)
       if (this.cancelled) throw new Error('')
+      if (!home && !this.box && p.mode !== 'plan') { trace = new Trace(this.path, join(scratch, '.trace')); await trace.ready() }
       const ask = (q: Approval): Promise<Answer> => {
           text.flush(true)
           if (this.cancelled) return Promise.resolve({ decision: 'deny' })
@@ -170,7 +182,7 @@ class Turn {
         read: (actionId) => { const t = this.said.get(actionId); if (t == null) return; this.said.set(actionId, null); text.flush(true); this.emit({ type: 'said', actionId, text: t }) },
         tools: served?.tools, nested: this.spec.hub.subs,
         runId: this.runId, prompt, mode: p.mode, effort: p.effort, images: p.images, scratch, files: this.box?.seen(this.files) ?? this.files, cwd: this.box ? BOX_HOME : this.path, box: this.box, folders, home, model: p.model, nativeId: p.nativeId, carried: this.spec.carried, profile: login, env: this.box ? this.box.env(this.runId, login) : { ...profileEnv(profile, this.runId), ...OWNED }, permission: () => this.permission,
-        emit: (b) => { text.flush(true); this.emit(b) }, text: (i, d) => text.push(i, d),
+        emit: (b) => { text.flush(true); put(b) }, text: (i, d) => text.push(i, d),
         image: (item, i) => { text.flush(true); show(item, 'path' in i ? look(i.path) : sniff(i.data)) },
         ask,
       })
@@ -178,7 +190,7 @@ class Turn {
       out = await this.running.done
     } catch (e: any) { out = { status: 'failed', error: clean(e.message ?? 'Unknown error').slice(0, 2000) } }
     for (const f of [...this.asks.values()]) f('cancelled')
-    text.flush(true)
+    text.flush(true); await Promise.all(looking); await trace?.end()
     rmSync(scratch, { recursive: true, force: true }); if (!this.box) closeFiles(this.files); served?.close()
     // The turn is over only when nothing it started is still running.
     const q = await quiesce(this.runId, out.status === 'completed' ? 4000 : 2500)

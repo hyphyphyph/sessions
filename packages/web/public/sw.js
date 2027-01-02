@@ -3,7 +3,7 @@ const CACHE = 'shell-v1'
 self.addEventListener('install', (e) => e.waitUntil((async () => {
   const c = await caches.open(CACHE), r = await fetch('/'), html = await r.clone().text()
   await c.put('/', r)
-  await c.addAll([...html.matchAll(/(?:src|href)="(\/[^"]+\.(?:js|css|svg|webmanifest))"/g)].map((m) => m[1]))
+  await c.addAll([...html.matchAll(/(?:src|href)="(\/[^"]+\.(?:js|css|svg|webmanifest|woff2))"/g)].map((m) => m[1]))
   await self.skipWaiting()
 })()))
 self.addEventListener('activate', (e) => e.waitUntil(caches.keys().then((k) => Promise.all(k.filter((n) => n !== CACHE).map((n) => caches.delete(n)))).then(() => self.clients.claim())))

@@ -48,7 +48,7 @@ export async function startHub(cfg: Config) {
   app.use(async (c, next) => {
     await next()
     c.header('x-content-type-options', 'nosniff'); c.header('referrer-policy', 'no-referrer'); c.header('x-frame-options', 'DENY')
-    c.header('content-security-policy', `default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ${cfg.origin.replace(/^http/, 'ws')}; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'self' ${cfg.GITHUB_URL}; frame-ancestors 'none'`)
+    c.header('content-security-policy', `default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' ${cfg.origin.replace(/^http/, 'ws')}; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'self' ${cfg.GITHUB_URL}; frame-ancestors 'none'`)
     if (c.req.path.startsWith('/api') || c.req.path.startsWith('/auth')) c.header('cache-control', 'no-store')
   })
   // Not the downloads: machines compare those with a checksum.
