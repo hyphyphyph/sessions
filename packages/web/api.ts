@@ -4,13 +4,13 @@ import type { Attachment, FromBrowser, MachineView, ProjectView, ScheduleView, T
 
 export type State = { me: { id: string; name: string; email: string | null; isAdmin: boolean; csrf: string }; contact: string; threads: ThreadSummary[]; projects: ProjectView[]; schedules: ScheduleView[]; machines: MachineView[] }
 let csrf = ''
-export class ApiError extends Error { constructor(public status: number, m: string) { super(m) } }
+export class ApiError extends Error { constructor(public status: number, m: string, /** All the hub said. */ public data: any = {}) { super(m) } }
 export async function api<T = any>(method: string, path: string, body?: unknown): Promise<T> {
   let r: Response
   try { r = await fetch(path, { method, headers: { ...(body !== undefined ? { 'content-type': 'application/json' } : {}), 'x-csrf-token': csrf }, body: body === undefined ? undefined : JSON.stringify(body) }) }
   catch { throw new ApiError(0, 'The hub cannot be reached. Your draft is safe here.') }
   const j = await r.json().catch(() => ({}))
-  if (!r.ok) throw new ApiError(r.status, j.error ?? `The hub answered ${r.status}.`)
+  if (!r.ok) throw new ApiError(r.status, j.error ?? `The hub answered ${r.status}.`, j)
   return j
 }
 export async function upload(f: File): Promise<Attachment> {

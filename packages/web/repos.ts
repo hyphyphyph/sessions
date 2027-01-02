@@ -1,0 +1,23 @@
+// Boxes and the repositories in them, without anything to see.
+import { BOX_HOME, RepoUrl } from '../protocol/index.ts'
+import type { BoxRepo, FileDiff, MachineView, ThreadSummary } from '../protocol/index.ts'
+
+/** What the machine says about the box of a session. */
+export const boxState = (t: ThreadSummary, m?: MachineView) => m?.inventory?.boxes?.list.find((b) => b.thread === t.id)
+/** A path as seen from the home of the box. */
+export const inside = (path: string) => path.startsWith(BOX_HOME + '/') ? path.slice(BOX_HOME.length + 1) : path
+export const nameOf = (r: BoxRepo) => inside(r.path).split('/').filter(Boolean).at(-1) ?? r.path
+/** The name of a repository from its address. */
+export const repoName = (url: string) => url.replace(/\/+$/, '').split(/[/:]/).at(-1)!.replace(/\.git$/, '')
+
+/** Why a session cannot get a box on this machine, or null if it can. */
+export const noBoxes = (m: MachineView) => { const b = m.inventory?.boxes; return !m.inventory ? `${m.name} has not connected yet.` : !b ? `The daemon on ${m.name} has to update before it can run boxes.` : b.ready ? null : b.why ?? 'Podman is not ready there.' }
+
+export const reposIn = (text: string) => [...new Set(text.split('\n').map((x) => x.trim()).filter(Boolean))]
+/** What is wrong with a list of addresses, or nothing. */
+export const reposWrong = (text: string) => { const l = reposIn(text), bad = l.find((u) => !RepoUrl.safeParse(u).success); return bad ? `“${bad}” is not an address of a Git repository. It looks like https://github.com/you/app or git@github.com:you/app.git.` : l.length > 30 ? 'Up to 30 repositories.' : '' }
+/** Changed files under the repository they are in, with their paths inside it. */
+export function byRepo(files: FileDiff[], repos: BoxRepo[]) {
+  const of = (f: FileDiff): BoxRepo | undefined => repos.filter((r) => inside(f.path).startsWith(inside(r.path) + '/')).sort((a, b) => b.path.length - a.path.length)[0], groups = Map.groupBy(files, (f) => of(f) ?? (repos.length === 1 ? repos[0] : undefined))
+  return [...repos, undefined].filter((r) => groups.has(r)).map((r?: BoxRepo) => ({ name: r ? nameOf(r) : repos.length ? 'Other files' : '', branch: r?.branch ?? null, files: groups.get(r)!.map((f) => r && inside(f.path).startsWith(inside(r.path) + '/') ? { ...f, path: inside(f.path).slice(inside(r.path).length + 1) } : f) }))
+}
