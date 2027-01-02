@@ -35,9 +35,10 @@ export class Service {
   links: Links
   subs: Subs
   restarts: Restarts
-  previews = new Previews()
+  previews: Previews
   clients = new Set<Client>()
   constructor(private cfg: Config, public db: Db) {
+    this.previews = new Previews(cfg, db, () => this.links)
     this.subs = new Subs(this, db); this.restarts = new Restarts(this, db)
     this.links = new Links({
       inventory: async (id, inv, back) => {

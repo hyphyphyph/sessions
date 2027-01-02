@@ -4,7 +4,7 @@ import { bodyLimit } from 'hono/body-limit'
 import { compress } from 'hono/compress'
 import { HTTPException } from 'hono/http-exception'
 import { WebSocketServer } from 'ws'
-import type { IncomingMessage, Server } from 'node:http'
+import { createServer, type IncomingMessage, type Server } from 'node:http'
 import { existsSync, readFileSync } from 'node:fs'
 import { extname, join, normalize } from 'node:path'
 import { createHash, randomInt } from 'node:crypto'
@@ -60,6 +60,8 @@ export async function startHub(cfg: Config) {
   app.get('/auth/callback', (c) => auth.callback(c))
   app.post('/auth/backchannel-logout', (c) => auth.backchannel(c))
   app.post('/auth/logout', auth.require, (c) => auth.logout(c))
+  app.get('/auth/preview', async (c) => svc.previews.open(c, await auth.userFromHeader(c.req.header('cookie'))))
+  app.get('/auth/preview/known', (c) => svc.previews.known(c))
 
   // ----- enrollment, machine side: outbound HTTPS only -----
   app.post('/api/enroll', async (c) => {
@@ -261,10 +263,13 @@ export async function startHub(cfg: Config) {
 
   // ----- sockets -----
   const wsDaemon = new WebSocketServer({ noServer: true, maxPayload: LIMITS.frame }), wsBrowser = new WebSocketServer({ noServer: true, maxPayload: 64_000, perMessageDeflate: { threshold: 1024, zlibDeflateOptions: { level: 3 } } })
-  const server = await new Promise<Server>((ok) => { const s = serve({ fetch: app.fetch, port: cfg.PORT, hostname: cfg.HOST }, () => ok(s)) as Server })
+  /** Previews have hosts of their own, and never reach the app. */
+  const split = (o: object, app: (q: IncomingMessage, s: any) => void) => createServer(o, (q, s) => { if (!svc.previews.request(q, s)) app(q, s) })
+  const server = await new Promise<Server>((ok) => { const s = serve({ fetch: app.fetch, port: cfg.PORT, hostname: cfg.HOST, createServer: split as typeof createServer }, () => ok(s)) as Server })
   server.on('upgrade', async (req: IncomingMessage, socket, head) => {
     const deny = (s: string) => socket.end(`HTTP/1.1 ${s}\r\nconnection: close\r\ncontent-length: 0\r\n\r\n`)
     socket.on('error', () => {})
+    if (svc.previews.upgrade(req, socket, head)) return
     try {
       const path = new URL(req.url ?? '/', 'http://x').pathname
       if (path === '/api/daemon') {
