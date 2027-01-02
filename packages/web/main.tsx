@@ -13,7 +13,8 @@ import { SubSessions } from './subs.tsx'
 import { Composer, Destination, Queued, type ComposerHandle, type Option, type Payload } from './composer.tsx'
 import { canNotify, commandOf, KEY, notifying, offer, offered, onShiftTwice, Palette, setNotify, Shortcuts, visited, watchNotices, type Action } from './palette.tsx'
 import { Branches, n } from './branches.tsx'
-import { BoxAt, BoxSheet, BoxTrouble, Lost, Previews, PublicKey, Repos, stopBox } from './boxes.tsx'
+import { FirstAccess, GIT, GitAccess, Repos } from './access.tsx'
+import { BoxAt, BoxSheet, BoxTrouble, Lost, Previews, stopBox } from './boxes.tsx'
 import { boxState, noBoxes, repoName, reposIn, reposWrong } from './repos.ts'
 import { treeName, Worktrees } from './worktrees.tsx'
 import { Schedules } from './schedules.tsx'
@@ -100,8 +101,8 @@ function Main(p: { s: State; t?: ThreadSummary; children: JSX.Element }) {
     ...projects().map((x) => ({ id: 'in:' + x.id, label: `New session in ${x.name}`, icon: 'plus' as const, quiet: true, run: () => go('/p/' + x.id) })),
     ...projects().filter((x) => x.place !== 'box').map((x) => ({ id: 'br:' + x.id, label: `Branches of ${x.name}`, icon: 'branch' as const, quiet: true, run: () => go(`/p/${x.id}/branches`) })),
     ...usable().filter((m) => m.inventory?.terminal && m.direct).map((m) => ({ id: 'term:' + m.id, label: `Terminal on ${m.name}`, icon: 'term' as const, quiet: usable().length > 1, run: () => go(`/m/${m.id}/terminal`) })),
-    ...(p.t ? [{ id: 'move', label: p.t.box ? 'Continue on another login' : 'Continue on another login or machine', icon: 'swap' as const, run: () => setSheet('move') }, ...(p.t.projectId || p.t.box ? [{ id: 'diff', label: 'Show changes', icon: 'diff' as const, run: () => { setDiffOf(undefined); setSheet('diff') } }] : []), { id: 'opts', label: 'Session options', icon: 'more' as const, run: () => setSheet('thread') }] : []),
-    { id: 'worktrees', label: 'Worktrees', icon: 'branch', run: () => go('/worktrees') }, { id: 'schedules', label: 'Schedules', icon: 'clock', run: () => go('/schedules') }, { id: 'usage', label: 'Usage', icon: 'gauge', run: () => setSheet('usage') }, { id: 'machines', label: 'Machines', icon: 'host', run: () => setSheet('machines') }, { id: 'user', label: 'Settings', icon: 'tune', run: () => setSheet('user') }, { id: 'keys', label: 'Keyboard shortcuts', icon: 'cmd', key: KEY.keys, run: () => setSheet('keys') },
+    ...(p.t ? [{ id: 'move', label: 'Continue on another login or machine', icon: 'swap' as const, run: () => setSheet('move') }, ...(p.t.projectId || p.t.box ? [{ id: 'diff', label: 'Show changes', icon: 'diff' as const, run: () => { setDiffOf(undefined); setSheet('diff') } }] : []), { id: 'opts', label: 'Session options', icon: 'more' as const, run: () => setSheet('thread') }] : []),
+    { id: 'worktrees', label: 'Worktrees', icon: 'branch', run: () => go('/worktrees') }, { id: 'schedules', label: 'Schedules', icon: 'clock', run: () => go('/schedules') }, { id: 'usage', label: 'Usage', icon: 'gauge', run: () => setSheet('usage') }, { id: 'machines', label: 'Machines', icon: 'host', run: () => setSheet('machines') }, { id: 'git', label: 'Git access', icon: 'branch', run: () => go(GIT) }, { id: 'user', label: 'Settings', icon: 'tune', run: () => setSheet('user') }, { id: 'keys', label: 'Keyboard shortcuts', icon: 'cmd', key: KEY.keys, run: () => setSheet('keys') },
   ]
   return <div class={'app' + (drawer() ? ' drawer' : '') + (folded() ? ' folded' : '')}>
     <Sidebar s={p.s} many={usable().length > 1} />
@@ -272,13 +273,13 @@ function Thread(p: { s: State; t: ThreadSummary; nav: JSX.Element }) {
 }
 function ThreadComposer(p: { handle: (h: ComposerHandle) => void; t: ThreadSummary; m?: MachineView; onMove: () => void; onDiff: () => void }) {
   const go = useGo(), t = p.t, x = () => p.m?.inventory?.profiles.find((x) => x.id === t.target.profileId), history = createMemo(() => log(t.id).events.flatMap((e) => e.body.type === 'user_message' && e.body.text && !e.body.from ? [e.body.text] : []))
-  const commands: Option[] = [...(t.projectId || t.box ? [{ id: 'changes', label: 'Show changes', icon: 'diff' as const, run: p.onDiff }] : []), { id: 'continue', label: 'Continue on…', hint: t.box ? 'Another login' : 'Another login or machine', icon: 'swap', run: p.onMove }, { id: 'export', label: 'Export as Markdown', icon: 'down', run: () => { location.href = `/api/threads/${t.id}/export` } }]
+  const commands: Option[] = [...(t.projectId || t.box ? [{ id: 'changes', label: 'Show changes', icon: 'diff' as const, run: p.onDiff }] : []), { id: 'continue', label: 'Continue on…', hint: 'Another login or machine', icon: 'swap', run: p.onMove }, { id: 'export', label: 'Export as Markdown', icon: 'down', run: () => { location.href = `/api/threads/${t.id}/export` } }]
   const stop = async () => { const r = await api('POST', `/api/threads/${t.id}/stop`, {}); if (!r.stopped) throw new Error('The machine is offline. The stop request will be delivered when it returns.') }
   offer(2, () => [...(t.run ? [{ id: 'stop', label: `Stop ${cap(t.label.adapter)}`, icon: 'stop' as const, run: () => void stop().catch((e) => tell(e.message)) }] : []),
     ...(t.parentId && threads().some((x) => x.id === t.parentId) ? [{ id: 'parent', label: 'Go to the parent session', icon: 'up' as const, run: () => go('/s/' + t.parentId) }] : []),
     ...(t.projectId || t.box ? [{ id: 'diff', label: 'Show changes', icon: 'diff' as const, run: p.onDiff }] : []), ...(t.projectId ? [{ id: 'in', label: `New session in ${t.project}`, icon: 'plus' as const, run: () => go('/p/' + t.projectId) }] : []),
     ...(t.projectId && !t.box ? [{ id: 'branches', label: `Branches of ${t.project}`, icon: 'branch' as const, run: () => go(`/p/${t.projectId}/branches`) }] : []),
-    { id: 'move', label: t.box ? 'Continue on another login' : 'Continue on another login or machine', icon: 'swap', run: p.onMove }, { id: 'opts', label: 'Session options', icon: 'more', run: () => setSheet('thread') }])
+    { id: 'move', label: 'Continue on another login or machine', icon: 'swap', run: p.onMove }, { id: 'opts', label: 'Session options', icon: 'more', run: () => setSheet('thread') }])
   /** Its worktree was deleted. The next message makes it again. */ const gone = () => t.worktree && !t.tidied && !!p.m?.online && !!p.m.inventory && !p.m.inventory.checkouts.some((c) => c.id === t.target.checkoutId)
   const blocked = () => { const y = x(); return y && y.status !== 'ready' && y.status !== 'checking' ? `${y.label} is not ready. ${y.fix ?? ''}` : '' }
   return <Composer id={t.id} handle={p.handle} placeholder={`Message ${cap(t.label.adapter)}${gone() ? ' in a new worktree' : ''}`} profile={x()} initialModel={t.target.model} files={t.projectId && !t.box && !gone() ? t.target : null} ready={linked() && log(t.id).ready && !!p.m?.online} running={!!t.run && !t.run.background} history={history()} commands={commands} compact={t.label.adapter === 'claude' && !t.run && history().length > 0}
@@ -359,9 +360,9 @@ function NewSession(p: { project?: ProjectView; /** Starts without a project. An
 }
 /** What each new session of a project for boxes begins with. */
 function InBoxes(p: { p: ProjectView; m: MachineView }) {
-  const l = () => p.p.repos, ssh = () => l().some((u) => !u.startsWith('https://'))
+  const l = () => p.p.repos
   return <div class="stack roomy"><div class="projects"><div class="place"><span class="tile"><Icon n="box" /></span><div class="grow"><b class="clip">A new box</b><small class="clip" title={l().join('\n')}>{l().length ? l().map(repoName).join(', ') : 'No repositories, starts empty'} · {p.m.name}</small></div></div></div>
-    <BoxTrouble m={p.m} /><Show when={p.p.empty && ssh()}><div class="stack tight"><b>Before the first session</b><PublicKey project={p.p} /></div></Show></div>
+    <BoxTrouble m={p.m} /><Show when={p.p.empty && l().length}><FirstAccess project={p.p} /></Show></div>
 }
 const WAYS = [{ value: 'box', name: 'In boxes' }, { value: 'folder', name: 'Directly in a folder' }] as const
 /** Makes a project for boxes, or one of a repository or new folder on the machine. */
@@ -481,11 +482,11 @@ function UserMenu(p: { s: State; onClose: () => void; onKeys: () => void }) {
   return <Sheet title="Settings" onClose={p.onClose}><p class="mut">{[p.s.me.name, p.s.me.email, p.s.me.isAdmin ? 'Administrator' : 'Operator'].filter(Boolean).join(' · ')}</p>
     <Select label="Theme" value={th()} onChange={(v) => { setTh(v); local.set('theme', v); applyTheme(v) }} items={themes.map((x) => ({ value: x, label: cap(x) }))} />
     <Show when={canNotify}><div><Check checked={note()} onChange={(on) => { setNote(on); void setNotify(on).then((r) => { setNote(r); setNo(on && !r) }) }}>Notify me when a session needs me or finishes</Check><small>In this browser, while JibJarb is open in a background tab.</small><Show when={no()}><Err m="This browser blocked notifications. Allow them in its site settings." /></Show></div></Show>
-    <div class="menu desk"><button onClick={p.onKeys}><Icon n="cmd" />Keyboard shortcuts</button></div>
+    <div class="menu"><A class="btn" href={GIT} onClick={p.onClose}><Icon n="branch" />Git access<small class="push">GitHub and SSH key</small></A><button class="desk" onClick={p.onKeys}><Icon n="cmd" />Keyboard shortcuts</button></div>
     <small>This hub stores your conversations and its operator can read them. Provider logins never leave your machines.</small>
     <div class="actions"><button class="line" onClick={() => api('POST', '/auth/logout', {}).then((r) => { signedOut(); location.href = r.url })}>Sign out</button></div></Sheet>
 }
 
 // Only links made with <A> are the router's: signing in and exports are pages of the hub itself.
-render(() => <Router root={App} explicitLinks><Route path="/" component={Home} /><Route path="/new" component={New} /><Route path="/new/home" component={NewFree} /><Route path="/new-project" component={NewProject} /><Route path="/p/:id" component={InProject} matchFilters={{ id: ID }} /><Route path="/p/:id/branches" component={ProjectBranches} matchFilters={{ id: ID }} /><Route path="/schedules" component={() => <Usable><Title>Schedules</Title><Schedules projects={projects()} schedules={hub.state!.schedules} machines={usable()} /></Usable>} /><Route path="/worktrees" component={() => <Usable><Title>Worktrees</Title><Worktrees machines={usable()} /></Usable>} /><Route path="/m/:id/terminal" component={OnMachine} matchFilters={{ id: ID }} /><Route path="/s/:id" component={Open} matchFilters={{ id: ID }} /><Route path="*" component={Home} /></Router>, document.getElementById('root')!)
+render(() => <Router root={App} explicitLinks><Route path="/" component={Home} /><Route path="/new" component={New} /><Route path="/new/home" component={NewFree} /><Route path="/new-project" component={NewProject} /><Route path="/p/:id" component={InProject} matchFilters={{ id: ID }} /><Route path="/p/:id/branches" component={ProjectBranches} matchFilters={{ id: ID }} /><Route path={GIT} component={() => <><Title>Git access</Title><GitAccess /></>} /><Route path="/schedules" component={() => <Usable><Title>Schedules</Title><Schedules projects={projects()} schedules={hub.state!.schedules} machines={usable()} /></Usable>} /><Route path="/worktrees" component={() => <Usable><Title>Worktrees</Title><Worktrees machines={usable()} /></Usable>} /><Route path="/m/:id/terminal" component={OnMachine} matchFilters={{ id: ID }} /><Route path="/s/:id" component={Open} matchFilters={{ id: ID }} /><Route path="*" component={Home} /></Router>, document.getElementById('root')!)
 if ('serviceWorker' in navigator && import.meta.env.PROD) navigator.serviceWorker.register('/sw.js').catch(() => {})
