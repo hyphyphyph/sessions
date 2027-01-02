@@ -130,7 +130,7 @@ export const boxOf = (threadId: string) => `${BOX}:${threadId}`
 /** The session of a box, or null for any other checkout. */
 export const inBox = (checkoutId: string) => checkoutId.startsWith(BOX + ':') ? checkoutId.slice(BOX.length + 1) : null
 /** An address Git can clone: https, or ssh in either spelling. No options, no local paths, no login in it. */
-export const RepoUrl = z.string().trim().max(400).regex(/^(https:\/\/[A-Za-z0-9.-]+(:\d+)?\/[\w.~\/-]+|ssh:\/\/([\w.-]+@)?[A-Za-z0-9][A-Za-z0-9.-]*(:\d+)?\/[\w.~\/-]+|[\w.-]+@[A-Za-z0-9][A-Za-z0-9.-]*:[\w.~][\w.~\/-]*)$/, 'not an address of a Git repository').refine((u) => !u.split(/[/:]/).includes('..'), 'not an address of a Git repository')
+export const RepoUrl = z.string().trim().max(400).regex(/^(https:\/\/[A-Za-z0-9.-]+(:\d+)?\/[\w.~@][\w.~:@\/-]*|ssh:\/\/(\w[\w.-]*@)?[A-Za-z0-9][A-Za-z0-9.-]*(:\d+)?\/[\w.~@][\w.~:@\/-]*|\w[\w.-]*@[A-Za-z0-9][A-Za-z0-9.-]*:[\w.~@][\w.~:@\/-]*)$/, 'not an address of a Git repository').refine((u) => !u.split(/[/:]/).includes('..'), 'not an address of a Git repository')
 /** A container image, such as docker.io/library/node:26. */
 export const ImageName = z.string().trim().max(300).regex(/^[a-z0-9][a-z0-9._\/:@-]*$/i)
 /** What a box is made with. `key` names the SSH key for its repositories; `logins` limits which logins are in it, null is all. */

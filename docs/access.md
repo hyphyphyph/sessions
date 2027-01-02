@@ -21,6 +21,13 @@ Tried in a real box before it was written down: an SSH agent made of a few lines
 - **In the box**: `in/github/<owner>/<name>` holds the token of each repository, replaced by renaming. A credential helper in the Git settings reads it by the path of the address (`useHttpPath`), in plain `sh`, as an image of the user may have nothing else. Addresses of these repositories with SSH are rewritten to https by `insteadOf`, only these. `GH_CONFIG_DIR` is `in/gh`, with the token of the first repository with a write token.
 - Without access (the hub does not answer, GitHub is down) the turn starts anyway and says so in a notice.
 
+## Other hosts
+
+- Everything with SSH works with the key of the user: GitLab, Gitea, Forgejo, Tangled, or any server.
+- Planned for GitLab, Gitea and Forgejo: connecting an account by its address and an access token. The hub alone uses it, to list repositories and to add the SSH key to the account. It never goes into a box, because unlike the tokens of a GitHub App it is not limited to the repositories of the project.
+- Merge and pull requests there need no token: GitLab makes them from `git push -o merge_request.create`, Forgejo and Gitea from a push to `refs/for/<branch>/<topic>`. The agent is told so for the hosts of its project.
+- Tangled has no documented way for an app to add a key, or to open a pull request by pushing. A push of a branch prints the link to open one.
+
 ## Moving a box to another machine
 
 - "Continue on" offers every machine with boxes ready and a login the project allows. Source and target have to be online, and no turn may run.

@@ -9,7 +9,7 @@ import { inProject } from '../packages/daemon/adapters/codex.ts'
 import { buildContext } from '../packages/hub/context.ts'
 import { loadConfig } from '../packages/hub/config.ts'
 import { answerText, changed, group, summarize, turns } from '../packages/web/turns.ts'
-import type { Bundle, ThreadEvent } from '../packages/protocol/index.ts'
+import { RepoUrl, type Bundle, type ThreadEvent } from '../packages/protocol/index.ts'
 import { git, makeRepo, sleep } from './fixture.ts'
 
 let d: string, a: string, b: string, pid: string, n = 0
@@ -79,4 +79,8 @@ test('only ordinary project files count as project edits', () => {
   // In the home directory nothing hidden, at any depth.
   expect(inProject(p, ['src/a.c', join(p, 'new/b.c')], true)).toBe(true); for (const x of ['.bashrc', '.ssh/authorized_keys', 'src/.env', join(p, '.config/a')]) { expect(inProject(p, [x]), x).toBe(true); expect(inProject(p, ['src/a.c', x], true), x).toBe(false) }
   for (const x of [[], ['../a'], ['/etc/passwd'], ['src/a.c', '../a'], ['.git/hooks/pre-commit'], ['.GIT/config'], ['.codex/config.toml'], ['.claude/settings.json'], ['out/a'], ['dangling'], ['.'], [p + '-other/a']]) expect(inProject(p, x), JSON.stringify(x)).toBe(false)
+})
+test('addresses of repositories, as the hosts give them', () => {
+  for (const u of ['https://github.com/a/b', 'git@github.com:a/b.git', 'https://gitlab.com/group/sub/repo.git', 'ssh://git@git.example.com:2222/me/repo.git', 'git@codeberg.org:me/repo.git', 'git@tangled.org:me.example.com/repo', 'https://tangled.org/@me.example.com/repo', 'git@knot.example.com:did:plc:abc/repo', 'ssh://git@knot.example.com:2222/did:plc:abc']) expect(RepoUrl.safeParse(u).success, u).toBe(true)
+  for (const u of ['', '/etc/x', 'file:///x/y', '--upload-pack=x', '-x@host:a', 'ext::sh -c x', 'x@h::sh', 'https://me:secret@github.com/a/b', 'https://me@github.com/a/b', 'ssh://me:secret@github.com/a/b', 'https://github.com/../b', 'git@h:a/../b', 'git@h:did:..:x', 'ssh://-oProxyCommand=x/y', 'git@-oProxyCommand=x:y', 'https://h/a b', 'https://h/a?x', 'https://h/$(x)']) expect(RepoUrl.safeParse(u).success, u).toBe(false)
 })
