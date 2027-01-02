@@ -24,13 +24,19 @@ function callTool(t: NonNullable<RunContext['tools']>, name: string, input: obje
   })
 }
 
+/** The files the agent works with, which are where it is: on the machine or in its box. */
+const disk = (c: RunContext) => ({
+  async get(path: string): Promise<Buffer | null> { if (!c.box) return existsSync(path) ? readFileSync(path) : null; const r = await c.box.ask('cat -- "$1"', [path], { env: c.env, max: 10_000_000 }); return r.code ? null : r.out },
+  async put(path: string, body: string) { if (!c.box) { mkdirSync(dirname(path), { recursive: true }); return writeFileSync(path, body) } const r = await c.box.ask('mkdir -p -- "$(dirname -- "$1")" && cat > "$1"', [path], { env: c.env, input: body }); if (r.code) throw new Error(r.err) },
+})
 /** Obeys "!" lines in the user's message: !say, !sleep, !write, !run, !shot, !limit, !env, !tool, !agent, !agents, !bg. Anything else is echoed. Commands really run after approval. */
 export const simulated: Adapter = {
   async check(p) {
     if (existsSync(join(p.configDir, 'signed-out'))) return { status: 'signed_out', version: 'simulated', fix: `Run: jibjarb login ${p.id}`, ...OFFER }
     return { status: 'ready', version: 'simulated', ...OFFER, limits: used(p.id) }
   },
-  async carry(from, to, id, copy) {
+  async carry(from, to, id, copy, shared) {
+    if (shared) return from.adapter === 'claude'
     const at = (p: typeof from) => join(p.configDir, 'sessions', id + '.json')
     if (from.adapter !== 'claude' || !existsSync(at(from))) return false
     if (copy) { mkdirSync(dirname(at(to)), { recursive: true }); copyFileSync(at(from), at(to)) }
@@ -41,11 +47,10 @@ export const simulated: Adapter = {
     const sleep = (ms: number) => new Promise<void>((r) => { const t = setTimeout(r, ms); wake = () => { clearTimeout(t); r() } })
     const inbox: Said[] = [], take = () => { const m = inbox.shift()!; if (!resting) c.read(m.actionId); return m.text.split('\n') }
     const done = (async (): Promise<Outcome> => {
-      const nativeId = c.nativeId ?? 'sim-' + randomUUID(), state = join(c.profile.configDir, 'sessions', nativeId + '.json')
-      if (c.nativeId && !existsSync(state)) return { status: 'failed', error: `No conversation found with session ID ${c.nativeId}` }
-      mkdirSync(dirname(state), { recursive: true })
-      const turns: number = existsSync(state) ? JSON.parse(readFileSync(state, 'utf8')).turns + 1 : 1
-      writeFileSync(state, JSON.stringify({ turns }))
+      const nativeId = c.nativeId ?? 'sim-' + randomUUID(), at = disk(c), state = c.box ? join(c.profile.configDir, c.profile.adapter === 'claude' ? 'projects/-home-agent' : 'sessions', nativeId + '.jsonl') : join(c.profile.configDir, 'sessions', nativeId + '.json'), had = await at.get(state)
+      if (c.nativeId && !had) return { status: 'failed', error: `No conversation found with session ID ${c.nativeId}` }
+      const turns: number = had ? JSON.parse(had.toString()).turns + 1 : 1
+      await at.put(state, JSON.stringify({ turns }))
       c.emit({ type: 'run_started', nativeId, model: c.model ?? 'sim-small' })
       const carried = c.prompt.startsWith('# Continued work'), msg = carried ? c.prompt.split('# Current instruction from the user\n\n').at(-1)! : c.prompt
       let n = 0
@@ -74,20 +79,20 @@ export const simulated: Adapter = {
           if (parent) c.emit({ type: 'text', item: item + 't', delta: 'The subagent looked at **two files**.', parent }); await sleep(600); c.agents?.([]); c.emit({ type: 'tool_finished', item, status: 'completed', output: 'Two files found.' })
         }
         else if (op === 'read') { c.emit({ type: 'tool_started', item, name: 'Read', summary: arg }); c.emit({ type: 'tool_finished', item, status: 'completed', output: '1\tcontents' }) }
-        else if (op === 'shot') { c.emit({ type: 'tool_started', item, name: 'Screenshot', summary: arg }); c.image(item, { data: readFileSync(join(c.cwd, arg)).toString('base64') }); c.emit({ type: 'tool_finished', item, status: 'completed', output: '[image]' }) }
+        else if (op === 'shot') { c.emit({ type: 'tool_started', item, name: 'Screenshot', summary: arg }); c.image(item, { data: (await at.get(join(c.cwd, arg)))!.toString('base64') }); c.emit({ type: 'tool_finished', item, status: 'completed', output: '[image]' }) }
         else if (op === 'limit') { c.emit({ type: 'notice', level: 'error', code: 'limit', message: `${c.profile.label} has reached its usage limit.`, recovery: 'Continue on another login, or wait for the reset.', resetsAt: Date.now() + 3600_000 }); return { status: 'failed', error: 'Usage limit reached.', nativeId } }
         else if (op === 'write') {
-          const [path, ...rest] = arg.split(' '), body = rest.join(' ').replaceAll('\\n', '\n') + '\n', old = existsSync(join(c.cwd, path!)) ? readFileSync(join(c.cwd, path!), 'utf8') : ''
+          const [path, ...rest] = arg.split(' '), body = rest.join(' ').replaceAll('\\n', '\n') + '\n', old = (await at.get(join(c.cwd, path!)))?.toString() ?? ''
           const L = (s: string) => s.replace(/\n$/, '').split('\n').filter((x, i, a) => x || a.length > 1)
           c.emit({ type: 'tool_started', item, name: 'Edit', summary: path! })
-          mkdirSync(dirname(join(c.cwd, path!)), { recursive: true }); writeFileSync(join(c.cwd, path!), body)
+          await at.put(join(c.cwd, path!), body)
           c.emit({ type: 'tool_finished', item, status: 'completed', files: [{ path: path!, diff: `@@ -1,${L(old).length} +1,${L(body).length} @@\n` + [...L(old).map((x) => '-' + x), ...L(body).map((x) => '+' + x)].join('\n'), additions: L(body).length, deletions: L(old).length }] })
         } else if (op === 'run') {
           c.emit({ type: 'tool_started', item, name: 'Bash', summary: arg })
           if ((await c.ask({ tool: 'Bash', command: arg, item, canReply: true, auto: !planning })).decision === 'deny') { c.emit({ type: 'tool_finished', item, status: 'declined' }); continue }
           const r = await new Promise<{ code: number | null; out: string }>((ok) => {
-            const p = spawn('/bin/sh', ['-c', arg], { cwd: c.cwd, env: c.env, stdio: ['ignore', 'pipe', 'pipe'] }); let out = ''
-            p.stdout.on('data', (d) => out += d); p.stderr.on('data', (d) => out += d); p.on('exit', (code) => setTimeout(() => ok({ code, out }), 20))
+            const o = { cwd: c.cwd, env: c.env, stdio: ['ignore', 'pipe', 'pipe'] as ['ignore', 'pipe', 'pipe'] }, p = c.box ? c.box.spawn('/bin/sh', ['-c', arg], o) : spawn('/bin/sh', ['-c', arg], o); let out = ''
+            p.stdout!.on('data', (d) => out += d); p.stderr!.on('data', (d) => out += d); p.on('exit', (code) => setTimeout(() => ok({ code, out }), 20))
           })
           c.emit({ type: 'tool_finished', item, status: r.code === 0 ? 'completed' : 'failed', output: r.out.slice(0, 20_000), exitCode: r.code })
         } else if (line.trim()) say(`Heard: ${line}\n\n`)

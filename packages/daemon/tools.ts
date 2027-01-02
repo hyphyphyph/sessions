@@ -16,9 +16,9 @@ const LIST = [
 ]
 export const ABOUT = 'To have several agents change files in parallel, use the tools of the "sessions" server (start_subsessions), not other subagents: each then gets its own worktree, and the user can follow and message it. Use them when the user asks for parallel work or several agents. Other subagents remain fine for research that changes nothing.'
 
-/** Serves the tools to one agent for one turn. The socket is in the daemon's private folder. */
-export async function serveTools(call: (tool: string, input: any) => Promise<string>): Promise<{ tools: Tools; close: () => void } | null> {
-  const path = join(DATA_DIR, 't' + randomBytes(6).toString('hex')), open = new Set<Socket>()
+/** Serves the tools to one agent for one turn. The socket is in the daemon's private folder, or for a box in one that is mounted there as `seen`. */
+export async function serveTools(call: (tool: string, input: any) => Promise<string>, box?: { dir: string; seen: string }): Promise<{ tools: Tools; close: () => void } | null> {
+  const name = 't' + randomBytes(6).toString('hex'), path = join(box?.dir ?? DATA_DIR, name), open = new Set<Socket>()
   const srv = createServer((s) => {
     open.add(s); s.on('close', () => open.delete(s)); s.on('error', () => {})
     const send = (m: object) => { if (!s.destroyed) s.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\n') }
@@ -36,5 +36,5 @@ export async function serveTools(call: (tool: string, input: any) => Promise<str
   // A path that is too long for a socket only costs the tools, not the turn.
   const up = await new Promise<boolean>((ok) => { srv.on('error', () => ok(false)); srv.listen(path, () => ok(true)) })
   if (!up) return null
-  return { tools: { command: process.execPath, args: ['-e', 'const s=require("net").connect(process.argv[1]);s.on("error",()=>process.exit(1));s.on("close",()=>process.exit(0));process.stdin.pipe(s).pipe(process.stdout)', path], about: ABOUT }, close() { srv.close(); for (const s of open) s.destroy(); rmSync(path, { force: true }) } }
+  return { tools: { command: box ? 'node' : process.execPath, args: ['-e', 'const s=require("net").connect(process.argv[1]);s.on("error",()=>process.exit(1));s.on("close",()=>process.exit(0));process.stdin.pipe(s).pipe(process.stdout)', box ? join(box.seen, name) : path], about: ABOUT }, close() { srv.close(); for (const s of open) s.destroy(); rmSync(path, { force: true }) } }
 }

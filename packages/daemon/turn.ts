@@ -2,8 +2,10 @@ import { randomUUID } from 'node:crypto'
 import { mkdirSync, rmSync } from 'node:fs'
 import { createServer, type Socket } from 'node:net'
 import { join } from 'node:path'
-import { HOME, LIMITS, Rpc, SubAsk, type DaemonBody, type Permission, type WorktreeSetup } from '../protocol/index.ts'
+import { BOX_HOME, HOME, LIMITS, Rpc, SubAsk, type DaemonBody, type Permission, type WorktreeSetup } from '../protocol/index.ts'
 import { DATA_DIR } from './config.ts'
+import { inside, open, type Box, type Step } from './box.ts'
+import { furnish } from './furnish.ts'
 import { Store, type RunRow, type TurnRow } from './store.ts'
 import { OWNED, procId, profileEnv, quiesce, useGroup } from './env.ts'
 import { bound, clean, TextBatch } from './redact.ts'
@@ -31,6 +33,7 @@ class Turn {
   private resting = false
   /** It was stopped then, so nothing was cut short but those. */
   private rested = false
+  private box?: Box
   private runId: string; private path: string; private files: string; private hub: Hub
   constructor(private store: Store, private row: RunRow, private at: TurnRow, private spec: Spec) { this.runId = row.id; this.files = filesOf(row.thread); this.path = at.path; this.permission = spec.run.permission ?? null; this.hub = spec.hub }
 
@@ -61,7 +64,7 @@ class Turn {
       if (this.said.has(p.actionId)) return { ok: true }
       const rested = this.resting; this.said.set(p.actionId, p.text); this.resting = false // before, because it may rest again at once
       // The note about files is for the agent only. The conversation shows them by themselves.
-      if (this.cancelled || !await this.running?.say?.(p.files?.length ? { ...p, text: (p.text + keepFiles(this.files, p.files)).trim() } : p)) { this.said.delete(p.actionId); this.resting ||= rested; throw new Error('The agent cannot take a message now.') }
+      if (this.cancelled || !await this.running?.say?.(p.files?.length ? { ...p, text: (p.text + this.keep(p.files)).trim() } : p)) { this.said.delete(p.actionId); this.resting ||= rested; throw new Error('The agent cannot take a message now.') }
       return { ok: true }
     },
     'run.permission': async (p) => {
@@ -85,6 +88,13 @@ class Turn {
   }
 
   // ---------- the work ----------
+  private keep(files: Parameters<typeof keepFiles>[1]) { return keepFiles(this.files, files, this.box?.seen(this.files)) }
+  /** Something the daemon does before the agent starts, shown like a step of it. */
+  private step: Step = async (name, summary, f) => {
+    const item = 'step-' + randomUUID(); this.emit({ type: 'tool_started', item, name, summary: clean(summary).slice(0, 4000) })
+    const r = await f().catch((e) => ({ code: 1, out: String(e.message) }))
+    this.emit({ type: 'tool_finished', item, status: r.code || this.cancelled ? 'failed' : 'completed', exitCode: r.code, output: bound(clean(r.out.trim()), LIMITS.output - 200) }); return r
+  }
   private wrap(body: DaemonBody) { return { id: randomUUID(), runId: this.runId, threadId: this.row.thread, generation: this.row.generation, at: Date.now(), body } }
   private news = false
   private emit(body: DaemonBody) { const h = body.type === 'tool_started' ? hint(body.summary) : body.type === 'tool_finished' && /worktree(Path|Branch)/.test(body.output ?? '') ? body.output!.slice(-4000) : body.type === 'agents' ? body.agents.map((a) => `agent-${a.id} agent-${a.id.slice(0, 8)}`).join(' ') : ''; if (h) this.store.hint(this.runId, h); this.store.put(this.wrap(body)); if (!this.news) { this.news = true; setImmediate(() => { this.news = false; this.tell({ t: 'new' }) }) } }
@@ -119,16 +129,22 @@ class Turn {
     const { run: p, profile, worktree } = this.spec, home = p.checkoutId === HOME
     const t0 = Date.now(), refs = new ImageRefs(); let shown = 0
     const show = (item: string, i: { name: string; data: string } | null, src?: string) => { if (i && this.hub.images && shown < LIMITS.shown) { shown++; this.emit({ type: 'image', item, src, ...i }) } }
+    const look = (path: string) => this.box ? this.box.image(path) : readImage(this.path, path)
     const text = new TextBatch((item, delta) => {
       for (let i = 0; i < delta.length; i += 50_000) this.emit({ type: 'text', item, delta: delta.slice(i, i + 50_000) })
       // Copied now: the agent may overwrite or delete the file later in the turn.
-      for (const src of refs.push(item, delta)) show(item, readImage(this.path, src), src)
+      for (const src of refs.push(item, delta)) show(item, look(src), src)
     })
-    const scratch = join(DATA_DIR, 'scratch', this.runId); let served: Awaited<ReturnType<typeof serveTools>> = null
+    let scratch = join(DATA_DIR, 'scratch', this.runId), folders: string[] | undefined, login = profile, served: Awaited<ReturnType<typeof serveTools>> = null
     let out: Awaited<Running['done']>
     try {
+      if (this.spec.box) {
+        login = inside(profile); const o = { thread: this.row.thread, ...this.spec.box, runId: this.runId, step: this.step, over: () => this.cancelled }
+        this.box = await open(this.store, o); this.files = this.box.files; rmSync(this.box.scratch, { recursive: true, force: true }); scratch = join(this.box.scratch, this.runId)
+        if (!this.cancelled) folders = await furnish(this.store, this.box, { ...o, tell: (message, recovery) => this.emit({ type: 'notice', level: 'warn', code: 'setup', message, recovery }) })
+      }
       mkdirSync(scratch, { recursive: true, mode: 0o700 }); openFiles(this.files)
-      const prompt = p.files?.length ? (p.prompt + keepFiles(this.files, p.files)).trim() : p.prompt
+      const prompt = p.files?.length ? (p.prompt + this.keep(p.files)).trim() : p.prompt
       if (worktree) await this.makeReady(p.checkoutId)
       if (this.cancelled) throw new Error('')
       const ask = (q: Approval): Promise<Answer> => {
@@ -141,18 +157,19 @@ class Turn {
             const settle: Parameters<typeof this.asks.set>[1] = (d, x) => { if (!this.asks.delete(approvalId)) return; this.auto.delete(approvalId); clearTimeout(t); this.emit({ type: 'approval_resolved', approvalId, decision: d, reply: clean(x?.answers ? Object.values(x.answers).join(' · ') : x?.message ?? '').slice(0, 8000) || null }); ok({ ...x, decision: d === 'allow' ? 'allow' : 'deny' }) }
             const t = setTimeout(() => settle('expired'), APPROVAL_TTL)
             this.asks.set(approvalId, settle); if (q.auto) this.auto.add(approvalId)
-            this.emit({ type: 'approval_requested', approvalId, item: q.item, tool: q.tool, command: bound(q.command, 90_000), cwd: q.cwd ?? this.path, reason: q.reason?.slice(0, 4000), questions: q.questions, canReply: q.canReply, expiresAt })
+            this.emit({ type: 'approval_requested', approvalId, item: q.item, tool: q.tool, command: bound(q.command, 90_000), cwd: q.cwd ?? (this.box ? BOX_HOME : this.path), reason: q.reason?.slice(0, 4000), questions: q.questions, canReply: q.canReply, expiresAt })
           })
         }
-      if (p.tools && this.spec.hub.subs && await git.maybe(this.path, ['rev-parse', '--verify', '-q', 'HEAD'])) served = await serveTools((tool, input) => this.useTool(p.mode, ask, tool, input))
+      // Not from a box: a sub-session works in a worktree beside this one, which a box does not have.
+      if (p.tools && !this.box && this.spec.hub.subs && await git.maybe(this.path, ['rev-parse', '--verify', '-q', 'HEAD'])) served = await serveTools((tool, input) => this.useTool(p.mode, ask, tool, input))
       this.running = adapterFor(profile).start({
         background: this.hub.background ? (tasks) => { text.flush(true); this.resting = !!tasks; this.emit({ type: 'background', tasks: tasks && tasks.slice(0, 20).map((t) => clean(t).slice(0, 300)) }) } : undefined,
         agents: this.hub.agents ? (l) => { text.flush(true); this.emit({ type: 'agents', agents: l.slice(0, 50).map((a) => ({ id: a.id.slice(0, 200), name: clean(a.name).slice(0, 300), kind: a.kind?.slice(0, 100) })) }) } : undefined,
         read: (actionId) => { const t = this.said.get(actionId); if (t == null) return; this.said.set(actionId, null); text.flush(true); this.emit({ type: 'said', actionId, text: t }) },
         tools: served?.tools, nested: this.spec.hub.subs,
-        runId: this.runId, prompt, mode: p.mode, effort: p.effort, images: p.images, scratch, files: this.files, cwd: this.path, home, model: p.model, nativeId: p.nativeId, carried: this.spec.carried, profile, env: { ...profileEnv(profile, this.runId), ...OWNED }, permission: () => this.permission,
+        runId: this.runId, prompt, mode: p.mode, effort: p.effort, images: p.images, scratch, files: this.box?.seen(this.files) ?? this.files, cwd: this.box ? BOX_HOME : this.path, box: this.box, folders, home, model: p.model, nativeId: p.nativeId, carried: this.spec.carried, profile: login, env: this.box ? this.box.env(this.runId, login) : { ...profileEnv(profile, this.runId), ...OWNED }, permission: () => this.permission,
         emit: (b) => { text.flush(true); this.emit(b) }, text: (i, d) => text.push(i, d),
-        image: (item, i) => { text.flush(true); show(item, 'path' in i ? readImage(this.path, i.path) : sniff(i.data)) },
+        image: (item, i) => { text.flush(true); show(item, 'path' in i ? look(i.path) : sniff(i.data)) },
         ask,
       })
       if (this.cancelled) this.running.cancel()
@@ -160,7 +177,7 @@ class Turn {
     } catch (e: any) { out = { status: 'failed', error: clean(e.message ?? 'Unknown error').slice(0, 2000) } }
     for (const f of [...this.asks.values()]) f('cancelled')
     text.flush(true)
-    rmSync(scratch, { recursive: true, force: true }); closeFiles(this.files); served?.close()
+    rmSync(scratch, { recursive: true, force: true }); if (!this.box) closeFiles(this.files); served?.close()
     // The turn is over only when nothing it started is still running.
     const q = await quiesce(this.runId, out.status === 'completed' ? 4000 : 2500)
     if (q.remaining) this.emit({ type: 'notice', level: 'error', code: 'not_quiet', message: `${q.remaining} process(es) from this turn could not be stopped. The files may still change.` })

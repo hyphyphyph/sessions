@@ -134,7 +134,7 @@ async function run() {
   let closing = false
   // Turns go on without the daemon and are found again by the next one, unless someone ends it by hand in a terminal.
   const stop = async (all = !survive) => {
-    if (closing) return; closing = r.closing = true; clearInterval(t); clearInterval(c); r.watch.stop()
+    if (closing) return; closing = r.closing = true; clearInterval(t); clearInterval(c); r.watch.stop(); r.boxes.close()
     if (all) await r.stopAll('interrupted'); else { r.turns.leave(); await r.terminals.keep([]) }
     await link.stop(all ? 2000 : 300); process.exit(0)
   }
@@ -144,7 +144,7 @@ async function run() {
   })
   r.self = () => ({ build: up.build, selfUpdate: up.able, update: up.state }); r.onUpdate = () => up.retry(); link.onBuild = (b) => up.offer(b)
   await r.scan() // the hub must not see an inventory without them
-  r.watch.start(); link.connect(); void r.checkProfiles(); void takeOver().catch((e) => console.error('renaming:', e.message))
+  r.watch.start(); r.boxes.watch(); link.connect(); void r.checkProfiles(); void takeOver().catch((e) => console.error('renaming:', e.message))
   const t = setInterval(() => void r.checkProfiles(), 5 * 60_000)
   const c = setInterval(() => void r.turns.check().catch((e) => console.error('turns:', e.message)), 60_000)
   process.on('SIGINT', () => void stop(true)); process.on('SIGTERM', () => void stop())

@@ -1,8 +1,11 @@
 import { existsSync, realpathSync, rmdirSync } from 'node:fs'
 import { hostname, userInfo } from 'node:os'
 import { dirname, join } from 'node:path'
-import { HOME, Rpc, type Checkout, type Inventory, type RpcName, type RpcParams, type RpcResult } from '../protocol/index.ts'
+import { BOX, HOME, inBox, Rpc, type BoxSpec, type Checkout, type Inventory, type RpcName, type RpcParams, type RpcResult } from '../protocol/index.ts'
 import { DATA_DIR, loadConfig, saveConfig, VERSION, type Config, type LocalProject } from './config.ts'
+import { publicKey } from './box.ts'
+import { Boxes } from './boxes.ts'
+import { dirOf } from './podman.ts'
 import { Store } from './store.ts'
 import { clean } from './redact.ts'
 import { deleteBranch, listBranches, removeTree } from './branches.ts'
@@ -31,6 +34,7 @@ export class Runner {
   closing = false
   terminals = new Terminals()
   pipes = new Pipes()
+  boxes = new Boxes(this.store, { logins: (s) => this.logins(s), changed: () => this.onInventory() })
   self: () => Pick<Inventory, 'build' | 'selfUpdate' | 'update'> = () => ({})
   onUpdate = () => {}
   onInventory: (now?: Inventory) => void = () => {}
@@ -58,6 +62,7 @@ export class Runner {
   /** Only paths registered or found on this machine resolve, and a path that has since become a symlink elsewhere is refused. */
   private checkout(id: string) {
     if (id === HOME) return { id, projectId: HOME, label: 'Home', path: homeFolder() ?? (() => { throw new Error('This machine has no home directory.') })(), worktree: false }
+    if (inBox(id)) throw new Error('A session in a box cannot do this yet.')
     const c = this.checkouts().find((x) => x.id === id)
     if (!c) throw new Error('That checkout is not registered on this machine.')
     if (this.removing.has(c.path)) throw new Error('This worktree is being deleted.')
@@ -65,6 +70,8 @@ export class Runner {
     if (real !== c.path) throw new Error(`${c.path} now points somewhere else. Register it again.`)
     return c
   }
+  /** The logins a box gets, always in the same order, so that it is not made again without need. */
+  private logins(s: BoxSpec) { return this.cfg.profiles.filter((p) => usable(p) && (!s.logins || s.logins.includes(p.id))).sort((a, b) => a.id < b.id ? -1 : 1) }
   private folder() { const f = projectsFolder(this.cfg.folder); if (!f) throw new Error('The projects folder of this machine does not exist.'); return f }
   private last: Promise<unknown> = Promise.resolve()
   /** One at a time, so an older answer never arrives after a newer one. */
@@ -73,7 +80,7 @@ export class Runner {
     const checkouts = await each(this.checkouts().filter((c) => existsSync(c.path)).slice(0, MAX_CHECKOUTS), async (c): Promise<Checkout> => ({ id: c.id, projectId: c.projectId, project: c.label, path: c.path, branch: await git.branch(c.path), worktree: c.worktree, name: c.worktree ? this.store.named(c.id)?.name : undefined, activeAt: activeAt(c.path) }))
     return {
       folder: projectsFolder(this.cfg.folder) ?? undefined, home: homeFolder(),
-      hostname: hostname(), osUser: userInfo().username, daemonVersion: VERSION, branches: true, worktrees: true, trees: true, named: true, made: this.watch.made(), subs: true, files: true, carry: true, terminal: homeFolder() ? terminalSupport() : undefined, ...this.self(), checkouts,
+      hostname: hostname(), osUser: userInfo().username, daemonVersion: VERSION, branches: true, worktrees: true, trees: true, named: true, made: this.watch.made(), subs: true, files: true, carry: true, terminal: homeFolder() ? terminalSupport() : undefined, boxes: await this.boxes.view(), ...this.self(), checkouts,
       profiles: this.cfg.profiles.filter(usable).map((p) => ({ id: p.id, label: p.label, adapter: p.adapter, simulated: p.simulated, permission: p.permission === 'acceptEdits' ? 'edits' as const : 'ask' as const, ...(this.health.get(p.id) ?? { status: 'checking' as const, models: [], efforts: [] }) })),
     }
   }
@@ -104,6 +111,11 @@ export class Runner {
       if (this.closing) throw new Error('The daemon is restarting. Send this again in a few seconds.')
       const profile = this.cfg.profiles.find((x) => x.id === p.profileId && usable(x))
       if (!profile) throw new Error('That login is not configured on this machine.')
+      const thread = inBox(p.checkoutId)
+      if (thread) {
+        await this.boxes.start(thread, p.box, profile, async (box) => { if (!(await this.turns.start(p, profile, { id: p.checkoutId, path: join(dirOf(thread), 'home'), worktree: false }, box))) throw new Error('This turn is stale and was not started.') })
+        void this.boxes.tick(); return { accepted: true }
+      }
       const c = this.checkout(p.checkoutId)
       if (c.id !== HOME && this.store.paths().includes(c.path)) throw new Error('Another turn is still using this checkout.')
       if (c.id !== HOME) await this.watch.before(c.path)
@@ -118,9 +130,9 @@ export class Runner {
     'runs.status': (p) => Object.fromEntries(p.runIds.map((id) => [id, (this.store.run(id)?.status ?? 'missing') as 'running'])),
     'approval.resolve': (p) => this.turns.order('approval.resolve', p),
     // The home directory is not treated as a repository, even if it is one: listing and comparing all of it would take very long.
-    'files.search': async (p) => ({ files: p.checkoutId === HOME ? [] : await git.searchFiles(this.checkout(p.checkoutId).path, p.query) }),
-    'checkout.diff': (p) => p.checkoutId === HOME ? { files: [], truncated: false, branch: null, head: null } : git.checkoutDiff(p.tree ? this.madeTree(p.tree) : this.checkout(p.checkoutId).path),
-    'handoff.inspect': (p) => { if (p.checkoutId === HOME) return { projectId: HOME, head: null, branch: null, files: [], untracked: [], blockers: [], patchBytes: 0, digest: HOME }; const c = this.checkout(p.checkoutId); return git.inspect(c.path, c.projectId) },
+    'files.search': async (p) => ({ files: p.checkoutId === HOME ? [] : inBox(p.checkoutId) ? await this.boxes.search(inBox(p.checkoutId)!, p.query) : await git.searchFiles(this.checkout(p.checkoutId).path, p.query) }),
+    'checkout.diff': (p) => p.checkoutId === HOME ? { files: [], truncated: false, branch: null, head: null } : inBox(p.checkoutId) && !p.tree ? this.boxes.diff(inBox(p.checkoutId)!) : git.checkoutDiff(p.tree ? this.madeTree(p.tree) : this.checkout(p.checkoutId).path),
+    'handoff.inspect': (p) => { const own = p.checkoutId === HOME ? HOME : inBox(p.checkoutId) ? BOX : null; if (own) return { projectId: own, head: null, branch: null, files: [], untracked: [], blockers: [], patchBytes: 0, digest: own }; const c = this.checkout(p.checkoutId); return git.inspect(c.path, c.projectId) },
     'handoff.check': async (p) => { const r = await this.project(p.projectId); return r ? { blockers: await git.checkBase(this.checkout(r.id).path, p.base), checkoutId: r.id } : { blockers: [`This project was not found on the destination. Clone it there${this.cfg.folder ? ` into ${this.cfg.folder}` : ', in the home directory'}.`], checkoutId: null } },
     'handoff.export': (p) => { const c = this.checkout(p.checkoutId); if (this.store.paths().includes(c.path)) throw new Error('The source checkout is still in use.'); return git.exportBundle(c.path, c.projectId, p.digest, p.untracked) },
     'handoff.prepare': async ({ handoffId, bundle }) => {
@@ -142,7 +154,7 @@ export class Runner {
     'handoff.carry': async (p) => {
       const [from, to] = [p.from, p.to].map((id) => this.cfg.profiles.find((x) => x.id === id && usable(x)))
       if (!from || !to) return { possible: false }
-      const a = adapterFor(to), possible = a === adapterFor(from) && from.adapter === to.adapter && !!(await a.carry?.(from, to, p.nativeId, p.copy))
+      const a = adapterFor(to), possible = a === adapterFor(from) && from.adapter === to.adapter && !!(await a.carry?.(from, to, p.nativeId, p.copy, this.boxes.holds(p.nativeId, to)))
       if (possible && p.copy) this.store.carry(p.nativeId, to.id)
       return { possible }
     },
@@ -178,10 +190,10 @@ export class Runner {
     },
     'terminal.open': (p) => { if (this.closing) throw new Error('The daemon is restarting. Try again in a few seconds.'); return this.terminals.open(p.owner, { cols: p.cols, rows: p.rows }, this.checkout(HOME).path) },
     'terminal.keep': async (p) => { await this.terminals.keep(p.owners); return { ok: true } },
-    'box.key': () => { throw new Error('Not available yet.') },
-    'box.delete': () => { throw new Error('Not available yet.') },
-    'box.stop': () => { throw new Error('Not available yet.') },
-    'box.keep': () => ({ ok: true }),
+    'box.key': async (p) => ({ publicKey: await publicKey(p.key) }),
+    'box.delete': (p) => this.boxes.delete(p.thread, p.force),
+    'box.stop': async (p) => { await this.boxes.stop(p.thread, (r) => this.turns.cancel(r)); return { ok: true } },
+    'box.keep': (p) => { void this.boxes.keep(p.threads); return { ok: true } },
     'profiles.check': async () => { await this.checkProfiles(); return { ok: true } },
     'daemon.update': () => { this.onUpdate(); return { ok: true } },
   }

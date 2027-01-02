@@ -42,7 +42,7 @@ export const toplevel = async (p: string) => { const t = await maybe(p, ['rev-pa
 export const branch = (p: string) => maybe(p, ['symbolic-ref', '--short', '-q', 'HEAD'])
 
 const SECRET_NAME = /(^|\/)(\.env(\..+)?|\.npmrc|\.netrc|\.pypirc|\.git-credentials|id_(rsa|dsa|ecdsa|ed25519)|credentials(\.json)?|auth\.json|.*\.(pem|key|p12|pfx|keystore|jks))$/i
-const secretName = (p: string) => SECRET_NAME.test(p) && !/\.(example|sample|template)$/i.test(p)
+export const secretName = (p: string) => SECRET_NAME.test(p) && !/\.(example|sample|template)$/i.test(p)
 export function safePath(p: string) {
   return p.length > 0 && !isAbsolute(p) && !p.includes('\0') && !p.includes('\\') && normalize(p) === p && !p.split('/').some((s) => s === '..' || s === '.' || s.toLowerCase() === '.git')
 }
@@ -185,8 +185,11 @@ const listings = new Map<string, { at: number; files: Promise<string[]> }>()
 export async function searchFiles(cwd: string, query: string): Promise<string[]> {
   let l = listings.get(cwd)
   if (!l || Date.now() - l.at > 5000) { l = { at: Date.now(), files: run(cwd, ['ls-files', '-co', '--exclude-standard', '--deduplicate', '-z']).then((r) => r.code ? [] : r.out.toString().split('\0').filter(Boolean), () => []) }; listings.set(cwd, l) }
+  return rank(await l.files, query)
+}
+export function rank(files: string[], query: string): string[] {
   const q = query.toLowerCase(), out: [number, string][] = []
-  for (const f of await l.files) {
+  for (const f of files) {
     const p = f.toLowerCase(), n = p.slice(p.lastIndexOf('/') + 1)
     let s = n.startsWith(q) ? 0 : n.includes(q) ? 1 : p.includes(q) ? 2 : -1
     if (s < 0) { let i = 0; for (const c of p) if (c === q[i]) i++; if (i < q.length) continue; s = 3 }

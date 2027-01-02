@@ -31,8 +31,8 @@ export class Turns {
   async survive() { return process.env.SYSTEMD_EXEC_PID !== String(process.pid) || await this.scoped() }
 
   // ---------- what the daemon was asked for ----------
-  async start(run: RpcParams<'run.start'>, profile: LocalProfile, c: { id: string; path: string; worktree: boolean }) {
-    const unit = await this.scoped() ? unitOf(run.runId) : null, spec: Spec = { run, profile, worktree: c.worktree, hub: this.hub, carried: !!run.nativeId && this.store.carried(run.nativeId, profile.id) }
+  async start(run: RpcParams<'run.start'>, profile: LocalProfile, c: { id: string; path: string; worktree: boolean }, box?: Spec['box']) {
+    const unit = await this.scoped() ? unitOf(run.runId) : null, spec: Spec = { run, profile, worktree: c.worktree, hub: this.hub, carried: !!run.nativeId && this.store.carried(run.nativeId, profile.id), box }
     if (!this.store.begin({ id: run.runId, thread: run.threadId, generation: run.generation, checkout: c.id }, { path: c.path, sock: 'r' + randomUUID().replaceAll('-', '').slice(0, 12), unit, spec: JSON.stringify(spec) })) return false
     const t = this.know(this.store.run(run.runId)!); this.launch(t); void this.follow(t); return true
   }

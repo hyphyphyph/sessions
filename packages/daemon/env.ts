@@ -15,8 +15,8 @@ export function profileEnv(p: LocalProfile, runId?: string): Record<string, stri
 }
 /** Marks what belongs to this installation, so that the daemon can find leftovers of its own and never touches anything else. */
 export const OWNED = { SESSIONS_OWNER: DATA_DIR }
-export function exec(cmd: string, args: string[], env: Record<string, string>, cwd = '/', timeout = 20_000): Promise<{ code: number; out: string }> {
-  return new Promise((ok) => execFile(cmd, args, { env, cwd, timeout, maxBuffer: 1_000_000 }, (e: any, out) => ok({ code: e ? (typeof e.code === 'number' ? e.code : e.code === 'ENOENT' ? 127 : 1) : 0, out: String(out) })))
+export function exec(cmd: string, args: string[], env: Record<string, string>, cwd = '/', timeout = 20_000): Promise<{ code: number; out: string; err: string }> {
+  return new Promise((ok) => execFile(cmd, args, { env, cwd, timeout, maxBuffer: 1_000_000 }, (e: any, out, err) => ok({ code: e ? (typeof e.code === 'number' ? e.code : e.code === 'ENOENT' ? 127 : 1) : 0, out: String(out), err: String(err) })))
 }
 
 /** Names one process for good: a number alone is used again after it has ended. */
