@@ -114,7 +114,7 @@ export class GitHub {
   }
   /** Always an address of the settings. What went wrong is one of a few words, as anybody can make a link with a text in it. */
   private async back(what: string, user: User | undefined, kind: 'app' | 'user', q: Record<string, string | undefined>, f: (user: User, code: string, verifier: string | null) => Promise<void>) {
-    const end = (e = '') => '/settings/git' + (e && '?error=' + e); if (!user) return end('signin')
+    const end = (e = '') => '/settings/git?' + (e ? 'error=' + e : 'done=' + (kind === 'app' ? 'app' : 'connected')); if (!user) return end('signin')
     const s = await this.db.one('delete from github_states where id=$1 and session=$2 and kind=$3 and expires_at > now() returning verifier', [sha(q.state ?? ''), user.session, kind]); if (!s) return end('expired')
     if (!q.code || q.code.length > 500) return end(q.error === 'access_denied' ? 'denied' : 'github')
     try { await f(user, q.code, s.verifier && unseal(this.cfg.SESSION_SECRET, s.verifier)); return end() } catch (e: any) {
@@ -155,7 +155,7 @@ export class GitHub {
     })
   }
   /** After choosing repositories at GitHub. What the address says about it can be made up, so it is not read: it only means to ask again. */
-  installed(user: User | undefined) { if (user) this.forget(user.id); return '/settings/git' + (user ? '' : '?error=signin') }
+  installed(user: User | undefined) { if (user) this.forget(user.id); return '/settings/git?' + (user ? 'done=installed' : 'error=signin') }
   /** Ends here at once, whatever GitHub says, and then there too if it answers. */
   async disconnect(user: string) {
     const r = await this.db.tx(async (q) => {

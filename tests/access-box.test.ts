@@ -104,7 +104,7 @@ describe.skipIf(!able)('a box', { concurrent: true }, () => {
     expect(a.ran[4]).toMatch(/No private key found/); expect(a.ran[4]).not.toContain('BEGIN SSH SIGNATURE'); expect(a.ran[5]).toMatch(/^in\nlogins\ntalk\n/); expect(a.ran[5]).toContain('SSH_AUTH_SOCK=/jibjarb/in/agent'); expect(k.secrets.some((x) => a.ran[5]!.includes(x.toString()))).toBe(false); expect(a.ran[6]).toContain(k.line)
     expect(holding(m.dir, k.secrets)).toEqual([]); expect(inFolder(t)).toEqual(EMPTY)
     // While it runs: not in the box, its home, the journal, a log, or the arguments and environment of any process.
-    const run = await start(t, '!run sleep 300', { spec }); await sleeping(run); expect(inFolder(t)).toContain('agent'); expect(holding(m.dir, k.secrets)).toEqual([]); expect(told(k.secrets)).toEqual([]); expect(JSON.stringify(m.events.get(run))).not.toContain(k.key); await m.cancel(run); await m.end(run); expect(inFolder(t)).toEqual(EMPTY)
+    const run = await start(t, '!run sleep 300', { spec }); await sleeping(run); expect(inFolder(t)).toContain('agent'); expect(holding(m.dir, k.secrets)).toEqual([]); expect(told(k.secrets)).toEqual([]); expect(JSON.stringify(await until('its events', () => m.events.get(run)))).not.toContain(k.key); await m.cancel(run); await m.end(run); expect(inFolder(t)).toEqual(EMPTY)
     // Another key does not get in, and it is said what to do.
     const u = id(); answer(u, () => ({ keys: [{ name: 'x', key: other.key }], github: [], notes: [] })); const b = await turn(u, '!say x', { spec: { repos: [s.url] } }); expect(b.end.status).toBe('completed'); expect(b.ran[0]).toMatch(/Permission denied/); expect(b.notices.map((n) => n.recovery)).toEqual([expect.stringMatching(/connect GitHub.*SSH key/)])
   }, 120_000)

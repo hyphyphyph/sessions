@@ -32,7 +32,7 @@ export function address(url: string): Address | null {
   const m = url.match(/^((?:https:\/\/([\w.:-]+)\/|ssh:\/\/(?:[\w.-]+@)?([\w.-]+)(?::\d+)?\/|[\w.-]+@([\w.-]+):)\/*)([^/]+\/[^/]+?)(\.git)?\/*$/), repo = m && repoName(m[5]!); if (!repo) return null
   return { host: (m[2] ?? m[3] ?? m[4])!.toLowerCase().replace(/:443$/, '').replace(/^(ssh|www)\.(?=github\.com$)/, ''), start: m[1]!, path: m[5]!, repo, ssh: !m[2], dot: !!m[6] }
 }
-/** Which host the tokens are for. The hub does not say it, but it makes them only for repositories of the project, so it is the host that has all of these there. Null if that leaves several: a token must not reach the wrong one. */
+/** Which host the tokens are for, if the hub does not say it. It makes them only for repositories of the project, so it is the host that has all of these there. Null if that leaves several: a token must not reach the wrong one. */
 export function hostOf(urls: string[], repos: string[]): string | null {
   const all = urls.map(address), sets = repos.map((r) => new Set(all.flatMap((a) => a?.repo === r ? a.host : []))).filter((s) => s.size); if (!sets.length) return GITHUB
   const hosts = [...sets[0]!].filter((h) => sets.every((s) => s.has(h))); return hosts.includes(GITHUB) ? GITHUB : hosts.length === 1 ? hosts[0]! : null
@@ -78,7 +78,7 @@ type Options = { thread: string; spec: BoxSpec; /** `old`: a hub that does not k
 export class Reach {
   private agent = new SshAgent(); private since = Date.now(); private dir?: string; private closed = false; private told = new Set<string>()
   /** How the first question ended, as far as it has. */
-  private first?: 'yes' | 'no' | 'old'; private keys: Access['keys'] = []; private tokens = new Map<string, Token>(); private had = false
+  private first?: 'yes' | 'no' | 'old'; private keys: Access['keys'] = []; private tokens = new Map<string, Token>(); private had = false; private host?: string
   constructor(private o: Options) { void this.keep() }
   /** Whether `gh` has a login from here. Otherwise it goes on using one from the home. */
   get gh() { return this.tokens.size > 0 && !!this.dir && existsSync(join(this.dir, GH)) }
@@ -122,14 +122,14 @@ export class Reach {
     for (const g of a.github) if (/^[\x21-\x7e]+$/.test(g.token)) for (const r of g.repos) { const repo = repoName(r); if (repo && !next.has(repo)) next.set(repo, { token: g.token, until: g.until }) }
     // If GitHub is down for a moment when tokens are renewed, the old ones still do until they end.
     for (const [r, t] of this.tokens) if (!next.has(r) && t.until > now) next.set(r, t)
-    this.keys = a.keys; this.tokens = next; this.had ||= next.size > 0; this.write()
+    this.keys = a.keys; this.tokens = next; this.host = a.host && /^[a-z0-9.-]+(:\d+)?$/.test(a.host) ? a.host : undefined; this.had ||= next.size > 0; this.write()
   }
   private write() {
     if (!this.dir || this.closed) return
     const { spec } = this.o, dir = this.dir, file = join(DATA_DIR, 'keys', spec.key); let old = null; try { old = readKeyFile('jibjarb', readFileSync(file, 'utf8')) } catch { /* most have none */ }
     this.agent.use([...this.keys.map((k) => readKey(k.name, k.key)), old]) // the one this machine made before comes last
     try {
-      let repos = [...this.tokens.keys()]; const host = hostOf(spec.repos, repos)
+      let repos = [...this.tokens.keys()]; const host = this.host ?? hostOf(spec.repos, repos)
       if (!host) { this.tell('GitHub access is not used in this box, because this project has repositories of the same name on several hosts.'); repos = [] }
       for (const r of repos) put(dir, `${TOKENS}/${r}`, this.tokens.get(r)!.token + '\n')
       const all = join(dir, TOKENS); if (existsSync(all)) for (const o of readdirSync(all)) for (const n of readdirSync(join(all, o))) if (!repos.includes(`${o}/${n}`)) rmSync(join(all, o, n), { force: true })

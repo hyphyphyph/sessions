@@ -41,7 +41,9 @@ Every pull request and push to `main` runs the tests, with Podman for those that
 - Boxes with Podman older than 6.2, and on Debian, Ubuntu and Fedora. CI is set up to use the Podman of Ubuntu, but this has not run yet. Ubuntu limits who may make user namespaces, which can prevent the sandbox of Codex inside a box.
 - The commands that the installer names for Debian, Ubuntu, Fedora and Arch. They were not run on a fresh machine.
 - Previews through Caddy, with a real certificate and DNS record.
-- A private repository at GitHub with the key of a project.
+- The real GitHub: setting up the app, connecting, and a turn with a push. Tests use a stand-in.
+- Moving a box between two physical machines, and through a proxy.
+- gitlab.com and codeberg.org themselves. `pnpm check:forges` uses servers of GitLab, Forgejo and Gitea in containers.
 
 ## Known limits in 0.1
 

@@ -233,6 +233,7 @@ export const Access = z.object({
   keys: z.array(z.object({ name: z.string().max(100), key: z.string().max(1000) })).max(10),
   /** One token can be for several repositories, but only of one account. */
   github: z.array(z.object({ /** owner/name, in lower case. */ repos: z.array(z.string().max(300)).max(500), token: z.string().max(10_000), until: z.number() })).max(30),
+  /** Where these tokens are for, as in its addresses. */ host: z.string().max(300).optional(),
   /** What the user should know, such as a repository that GitHub access does not include. */
   notes: z.array(z.string().max(500)).max(30),
 })
@@ -413,6 +414,7 @@ export type Place = z.infer<typeof Place>
 export type GitView = {
   /** The key of the user, for any host. The same on all machines. */ publicKey: string
   github: { /** Whether an administrator has set JibJarb up at GitHub. */ app: boolean; /** The name there. Null is not connected. */ login: string | null; /** Where to choose repositories, null without an app. */ installUrl: string | null; /** Why it does not work at the moment. */ problem: string | null }
+  /** Accounts at other hosts. */ hosts: ForgeView[]
 }
 export const ForgeKind = z.enum(['gitlab', 'forgejo', 'gitea'])
 export type ForgeKind = z.infer<typeof ForgeKind>

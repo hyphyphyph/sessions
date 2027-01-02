@@ -25,6 +25,8 @@ CI publishes the hub image for amd64 and arm64. To use it instead of building, s
 
 **Previews** are optional. They show what listens on a port in a box, each at an address of its own, `https://<port>-<name>.preview.example.com`. Set `PREVIEW_HOST=preview.example.com` in `deploy/.env`, add a DNS record for `*.preview.example.com` that leads to the same proxy, and the second part of `deploy/Caddyfile.example` for the certificates. The names are not below the address of the app, because a page there could act as you. Without `PREVIEW_HOST` there are no previews.
 
+**GitLab, Forgejo and Gitea** need no setup, also on servers of your own: each person connects their account in the Git settings with an access token. An address in a private network has to be connected by an administrator first.
+
 **GitHub** is optional. With it, people choose repositories from a list, and boxes get access to exactly those of their project, without any keys. Without it, boxes use SSH keys, which work with any host.
 
 1. As an administrator, open the Git settings and set up GitHub. This registers a GitHub App of your own, for your account or an organization where you may do that, with everything filled in. Only its name can need a change, because names are unique at GitHub.

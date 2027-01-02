@@ -41,7 +41,7 @@ beforeAll(async () => {
 afterAll(async () => { M?.ws.close(); N?.ws.close(); await w?.close(); g?.close() })
 beforeEach(() => { g.trouble = null; g.deny = false; g.lag = 0; g.life = 28_800; g.page = 100; g.minted.length = g.calls.length = 0 })
 
-const settings = (e = '') => w.origin + '/settings/git' + (e && '?error=' + e), git = (c = w.admin) => c.ok('GET', '/api/git'), fresh = (c = w.admin) => c.follow(w.origin + '/auth/github/installed', '')
+const settings = (e = '') => w.origin + '/settings/git' + (e && '?error=' + e), done = (x: string) => w.origin + '/settings/git?done=' + x, git = (c = w.admin) => c.ok('GET', '/api/git'), fresh = (c = w.admin) => c.follow(w.origin + '/auth/github/installed', '')
 const make = async (repos: string[], who = w.admin, m = M) => (await who.ok('POST', '/api/projects', { machineId: m.id, name: 'P ' + randomUUID().slice(0, 6), repos })).id as string, row = async (id: string, c = w.admin) => (await c.state()).projects.find((p: any) => p.id === id)
 const audit = async (action: string) => (await w.admin.ok('GET', '/api/audit')).filter((a: any) => a.action === action)
 /** The public half, as it is shown, of a key as a turn gets it. */
@@ -96,24 +96,24 @@ test('the app: registered once, by administrators, from a manifest', async () =>
   // Only the browser that left comes back, once, and with what GitHub gave.
   const back = (await fetch(f.url, { method: 'POST', redirect: 'manual', body: new URLSearchParams({ manifest: f.manifest }) })).headers.get('location')!; expect(await new Client(w.origin).follow(back, '')).toBe(settings('signin')); expect(await sam.follow(back, '')).toBe(settings('expired')); expect(await w.admin.follow(w.origin + '/auth/github/app?code=x&state=y', '')).toBe(settings('expired'))
   const other = await new Client(w.origin).login('derek'); expect(await other.follow(back, '')).toBe(settings('expired')); expect(g.app).toBeNull()
-  expect(await w.admin.follow(back, '')).toBe(settings()); expect(g.app?.manifest.organization).toBe('acme'); expect(await w.admin.follow(back, '')).toBe(settings('expired')); expect((await git()).github).toEqual({ app: true, login: null, installUrl: `${g.url}/apps/${g.app!.slug}/installations/new`, problem: null })
+  expect(await w.admin.follow(back, '')).toBe(done('app')); expect(g.app?.manifest.organization).toBe('acme'); expect(await w.admin.follow(back, '')).toBe(settings('expired')); expect((await git()).github).toEqual({ app: true, login: null, installUrl: `${g.url}/apps/${g.app!.slug}/installations/new`, problem: null })
   expect((await w.admin.req('POST', '/api/git/github/app', {})).status).toBe(409); const s = JSON.stringify(await w.hub.db.rows('select * from github_app')); for (const t of [g.app!.secret, 'PRIVATE KEY']) expect(s).not.toContain(t); expect(await audit('github.app_registered')).toMatchObject([{ target: g.app!.slug, detail: { app: '4711' } }])
   await w.admin.ok('DELETE', '/api/git/github/app'); expect((await git()).github.app).toBe(false); expect(await audit('github.app_removed')).toHaveLength(1)
-  g.trouble = { how: 'down', on: /conversions/ }; expect(await g.register(w.admin)).toBe(settings('github')); g.trouble = null; expect(await g.register(w.admin)).toBe(settings())
+  g.trouble = { how: 'down', on: /conversions/ }; expect(await g.register(w.admin)).toBe(settings('github')); g.trouble = null; expect(await g.register(w.admin)).toBe(done('app'))
 })
 
 test('connecting, choosing and disconnecting', async () => {
   g.deny = true; expect(await g.connect(w.admin)).toBe(settings('denied')); g.deny = false; expect((await git()).github.login).toBeNull(); expect((await w.admin.req('GET', '/api/git/github/repos')).body.error).toBe('GitHub is not connected.')
   // The state of one session is worth nothing in another, nor twice.
   const way = async (c: Client) => { const r = await fetch(w.origin + '/auth/github', { redirect: 'manual', headers: { cookie: (c as any).cookies(w.origin) } }); return (await fetch(r.headers.get('location')!, { redirect: 'manual' })).headers.get('location')! }
-  const stolen = await way(sam); expect(await w.admin.follow(stolen, '')).toBe(settings('expired')); expect((await git()).github.login).toBeNull(); const mine = await way(w.admin); expect(await w.admin.follow(mine, '')).toBe(settings()); expect(await w.admin.follow(mine, '')).toBe(settings('expired'))
+  const stolen = await way(sam); expect(await w.admin.follow(stolen, '')).toBe(settings('expired')); expect((await git()).github.login).toBeNull(); const mine = await way(w.admin); expect(await w.admin.follow(mine, '')).toBe(done('connected')); expect(await w.admin.follow(mine, '')).toBe(settings('expired'))
   expect((await git()).github).toMatchObject({ login: 'derek-gh', problem: null }); expect((await git(sam)).github.login).toBeNull(); expect(await audit('github.connected')).toMatchObject([{ target: meId, detail: { login: 'derek-gh' } }]); expect(JSON.stringify(await w.hub.db.rows('select * from github_users'))).not.toMatch(/gh[ur]_/)
   // Lists in pages, the last changed first. What the address says about an installation counts for nothing.
   g.installations = []; const many = Array.from({ length: 250 }, (_, i) => ({ name: `Acme/r${i}`, updatedAt: new Date(1.7e12 + i * 1e6).toISOString(), rights: { 'derek-gh': i % 2 ? 'push' as const : 'pull' as const } })); g.install('Acme', many); g.install('derek-gh', [{ name: 'derek-gh/notes', private: false, updatedAt: '2026-12-31T00:00:00Z' }]); const secret = g.install('others', [{ name: 'others/secret', rights: { 'sam-gh': 'push' } }])
   await w.admin.follow(`${w.origin}/auth/github/installed?installation_id=${secret.id}&setup_action=install`, ''); const l = (await w.admin.ok('GET', '/api/git/github/repos')).repos; expect(l).toHaveLength(100); expect(l[0]).toEqual({ name: 'derek-gh/notes', url: `https://${new URL(g.url).host}/derek-gh/notes.git`, private: false, push: true, updatedAt: Date.parse('2026-12-31T00:00:00Z') }); expect([l[1].name, l[1].push, l[2].push]).toEqual(['Acme/r249', true, false]); expect(g.count(/repositories$/)).toBe(4)
   expect((await w.admin.ok('GET', '/api/git/github/repos?q=R7')).repos.map((r: any) => r.name)).toEqual(['Acme/r79', 'Acme/r78', 'Acme/r77', 'Acme/r76', 'Acme/r75', 'Acme/r74', 'Acme/r73', 'Acme/r72', 'Acme/r71', 'Acme/r70', 'Acme/r7']); expect(JSON.stringify(l)).not.toContain('secret'); expect(g.count(/repositories$/)).toBe(4)
   // Another person here with the same account there keeps theirs.
-  expect(await g.connect(sam, 'derek-gh')).toBe(settings()); await sam.ok('DELETE', '/api/git/github'); expect((await git()).github.problem).toBeNull(); await fresh(); expect((await w.admin.ok('GET', '/api/git/github/repos')).repos).toHaveLength(100)
+  expect(await g.connect(sam, 'derek-gh')).toBe(done('connected')); await sam.ok('DELETE', '/api/git/github'); expect((await git()).github.problem).toBeNull(); await fresh(); expect((await w.admin.ok('GET', '/api/git/github/repos')).repos).toHaveLength(100)
   // It ends here also while GitHub is away.
   g.trouble = { how: 'down' }; await w.admin.ok('DELETE', '/api/git/github'); expect((await git()).github.login).toBeNull(); expect(g.grants).not.toEqual([]); g.trouble = null; await g.connect(w.admin); await w.admin.ok('DELETE', '/api/git/github'); expect(g.grants).toEqual([]); expect((await audit('github.disconnected')).filter((a: any) => a.target === meId)).toHaveLength(2)
 })

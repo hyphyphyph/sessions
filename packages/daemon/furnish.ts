@@ -1,5 +1,6 @@
 import { BOX_HOME, type BoxSpec } from '../protocol/index.ts'
 import type { Box, Step } from './box.ts'
+import { opening } from './forge-help.ts'
 import { each } from './projects.ts'
 import type { Store } from './store.ts'
 import { result } from './worktrees.ts'
@@ -16,7 +17,13 @@ function folder(url: string, taken: Set<string>) {
   let dir = name; for (let n = 2; taken.has(dir.toLowerCase()); n++) dir = `${name}-${n}`
   taken.add(dir.toLowerCase()); return dir
 }
-const guide = (c: [string, string][]) => `# This folder\n\nThis is the home directory of a container made for this session. It holds these repositories, each in a folder of its own:\n\n${c.map(([url, dir]) => `- \`${dir}\`: ${url}`).join('\n')}\n\nYou work across all of them. Run Git and the tools of a project in its folder, and read the instructions a repository has of its own before you change it. A change that belongs together may need commits in several repositories. Only what is in this home directory is kept.\n`
+/** Agents only know how to do this with `gh`. Hosts are told apart by their names, and where that is not enough, both ways are there. */
+export function requests(urls: string[]) {
+  const hosts = [...new Set(urls.map((u) => u.match(/^(?:\w+:\/\/)?(?:[^@/]+@)?([^:/]+)/)?.[1]?.toLowerCase() ?? ''))].filter((h) => h && !/(^|\.)(github\.com|tangled\.(org|sh))$|github/.test(h)); if (!hosts.length) return ''
+  const gl = hosts.some((h) => /gitlab/.test(h) || !/gitea|forgejo|codeberg/.test(h)), fg = hosts.some((h) => !/gitlab/.test(h)), code = (s: string) => `\`${s}\``, way = (k: 'gitlab' | 'forgejo') => { const w = opening(k); return `${code(w.open)} opens one from your commits, ${code(w.update)} adds later commits to it, and after rewriting them ${code(w.force)}.` }
+  return `\n\n## Pull and merge requests\n\nAt ${hosts.join(', ')} there is no token and no program for them, but a push over SSH can open one. Only do it if you are asked to. Replace what is in angle brackets; \`<target>\` is the branch it should go into.\n\n${[gl && `- GitLab: ${way('gitlab')}`, fg && `- Forgejo and Gitea: ${way('forgejo')}`].filter(Boolean).join('\n')}\n\nThe answer to the push has the address. Give it to the user.`
+}
+const guide = (c: [string, string][]) => `# This folder\n\nThis is the home directory of a container made for this session. It holds these repositories, each in a folder of its own:\n\n${c.map(([url, dir]) => `- \`${dir}\`: ${url}`).join('\n')}\n\nYou work across all of them. Run Git and the tools of a project in its folder, and read the instructions a repository has of its own before you change it. A change that belongs together may need commits in several repositories. Only what is in this home directory is kept.${requests(c.map(([url]) => url))}\n`
 
 /** Gets what a new box still lacks: its repositories, a word about them for the agent, and what the project's setup command does. A failure is told and the agent starts anyway: it may be able to help. Returns the folders of the repositories. */
 export async function furnish(store: Store, b: Box, o: { spec: BoxSpec; runId: string; step: Step; over: () => boolean; tell: (message: string, recovery: string) => void }): Promise<string[]> {

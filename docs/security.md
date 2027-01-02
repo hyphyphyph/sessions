@@ -38,6 +38,7 @@ For sessions in boxes. Those directly on a machine use what that machine has.
 
 - The private SSH key of each user, and of each project that has its own.
 - The private key and the client secret of the GitHub app.
+- For each account at GitLab, Forgejo or Gitea that a user connected, the access token they entered. It reaches all that its permissions allow there, not only the repositories of projects.
 - For each user who connected GitHub, a token for 8 hours and one that renews it for 6 months.
 
 Tokens for turns last an hour and are not stored on the hub. Nothing of this is in logs, in the audit log or in error messages. The audit log has who made, changed or removed a key, with its fingerprint, who connected or disconnected GitHub, and who registered or removed the app.
@@ -50,7 +51,9 @@ Tokens for turns last an hour and are not stored on the hub. Nothing of this is 
 
 **The app is public**, because one that is not can only be installed on the account that owns it. Others can install it at GitHub, which gives them nothing here, and gives this hub access to what they chose. What the browser says about an installation or a repository is never believed: only what GitHub answers with the token of the user. Coming back from GitHub only works once, in the browser session that left.
 
-Disconnecting deletes the tokens here at once and ends the authorization at GitHub, if it answers. Otherwise end it there, under Settings, Applications. It does not uninstall the app from an account.
+**GitLab, Forgejo and Gitea.** Only the hub uses these tokens: to list repositories, and to add or remove the SSH key. No box and no machine gets them. Disconnecting deletes the token here and takes the key out of the account, if the host answers; the token itself has to be deleted there. Users enter the addresses, so the hub checks where a connection really goes when it is made: to a private network only if an administrator connected that host, never to the addresses where clouds keep their metadata, without following redirects, and outside a private network only with https.
+
+Disconnecting GitHub deletes the tokens here at once and ends the authorization at GitHub, if it answers. Otherwise end it there, under Settings, Applications. It does not uninstall the app from an account.
 
 ## How long can removed access last?
 

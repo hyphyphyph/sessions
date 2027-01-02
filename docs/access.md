@@ -24,9 +24,13 @@ Tried in a real box before it was written down: an SSH agent made of a few lines
 ## Other hosts
 
 - Everything with SSH works with the key of the user: GitLab, Gitea, Forgejo, Tangled, or any server.
-- Planned for GitLab, Gitea and Forgejo: connecting an account by its address and an access token. The hub alone uses it, to list repositories and to add the SSH key to the account. It never goes into a box, because unlike the tokens of a GitHub App it is not limited to the repositories of the project.
-- Merge and pull requests there need no token: GitLab makes them from `git push -o merge_request.create`, Forgejo and Gitea from a push to `refs/for/<branch>/<topic>`. The agent is told so for the hosts of its project.
+- **GitLab, Gitea and Forgejo** (`packages/hub/forges.ts`): an account is connected with its address and an access token. The hub finds out what runs there without sending the token. It lists the repositories and adds the SSH key of the user to the account, replaces it when the user makes a new one, and takes it out when the host is disconnected. If the token may not add keys (`read_api` at GitLab), the user adds the key by hand.
+- The token never goes into a box, because unlike the tokens of a GitHub App it is not limited to the repositories of the project. It needs `api` at GitLab, and `write:user` with `read:repository` at Gitea and Forgejo.
+- A project with a key of its own does not use the one in the account. That key has to be added by hand.
+- Where a request really goes is checked when it connects (`packages/hub/outside.ts`), and redirects are not followed. Addresses in a private network only work once an administrator has connected that host, and those where clouds keep their metadata never do. Without https only hosts in the private network are allowed.
+- Merge and pull requests there need no token: GitLab makes them from `git push -o merge_request.create`, Forgejo and Gitea from a push to `refs/for/<branch>/<topic>`. The guide in a new box tells the agent, for the hosts of its project.
 - Tangled has no documented way for an app to add a key, or to open a pull request by pushing. A push of a branch prints the link to open one.
+- `pnpm check:forges` tries all of this with real servers in containers, and `pnpm check:live-forge` with real Claude Code and two machines.
 
 ## Moving a box to another machine
 
@@ -53,6 +57,10 @@ Changing `SESSION_SECRET` makes the sealed keys and tokens unreadable. The user 
 | `POST`, `DELETE /projects/:id/key` | gives the project a key of its own, or takes it away |
 | `GET /git/github/repos?q=` | `{repos: GitHubRepo[]}`, the last changed first |
 | `DELETE /git/github` | disconnects the user |
+| `POST /git/hosts` | `{url, token}` → `{id}`: connects an account at GitLab, Gitea or Forgejo, or replaces its token |
+| `DELETE /git/hosts/:id` | disconnects it and takes the key out of the account |
+| `POST /git/hosts/:id/key` | tries again to add the key |
+| `GET /git/hosts/:id/repos?q=` | `{repos: GitHubRepo[]}`, the last changed first |
 | `POST /git/github/app` | administrators: `{organization?}` → `{url, manifest}`, which the page sends to GitHub as a form |
 | `DELETE /git/github/app` | administrators: forgets the app |
 | `GET /auth/github` | starts connecting; `/auth/github/callback`, `/auth/github/app` and `/auth/github/installed` are where GitHub returns to. All end at `/settings/git` |

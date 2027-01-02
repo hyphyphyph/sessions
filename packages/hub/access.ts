@@ -2,6 +2,7 @@ import { createHash, generateKeyPairSync } from 'node:crypto'
 import { inBox, type Access, type GitView } from '../protocol/index.ts'
 import type { Config } from './config.ts'
 import type { Db, Q } from './db.ts'
+import { Forges } from './forges.ts'
 import { GitHub } from './github.ts'
 import { fail, seal, unseal } from './util.ts'
 
@@ -10,8 +11,8 @@ const UNREADABLE = 'The SSH key can no longer be read, because SESSION_SECRET of
 
 /** What the boxes of a user may use for Git: SSH keys, for any host, and what a host gives beyond that. All that is special to one is in a file of its own, such as github.ts. See docs/access.md. */
 export class GitAccess {
-  github: GitHub
-  constructor(private cfg: Config, private db: Db) { this.github = new GitHub(cfg, db) }
+  github: GitHub; forges: Forges
+  constructor(private cfg: Config, private db: Db) { this.github = new GitHub(cfg, db); this.forges = new Forges(cfg, db) }
 
   /** For a turn that runs in a box on this machine. Returns an `Access` as JSON. */
   async ask(machineId: string, runId: string): Promise<string> {
@@ -26,11 +27,15 @@ export class GitAccess {
     // Any other host needs only the key. What goes wrong at a host is in its notes, and never keeps a turn from starting.
     const g = r.project ? await this.github.forTurn(r.owner, r.repos) : { github: [], notes: [] }
     if (!(await look())) return fail(409, 'This turn is over.') // it can be stopped while a host is answering
-    return JSON.stringify({ keys: key ? [{ name: 'jibjarb', key }] : [], github: g.github, notes: [...notes, ...g.notes].slice(0, 30).map((n) => n.slice(0, 500)) } satisfies Access)
+    return JSON.stringify({ keys: key ? [{ name: 'jibjarb', key }] : [], github: g.github, host: new URL(this.cfg.GITHUB_URL).host, notes: [...notes, ...g.notes].slice(0, 30).map((n) => n.slice(0, 500)) } satisfies Access)
   }
 
   /** An empty key: it can no longer be read, and a new one has to be made. */
-  async view(user: string): Promise<GitView> { const [publicKey, github] = await Promise.all([this.mine(user).then((k) => this.read(k) ? k.public_key : ''), this.github.view(user)]); return { publicKey, github } }
+  async view(user: string): Promise<GitView> { const publicKey = await this.usable(user), [github, hosts] = await Promise.all([this.github.view(user), this.forges.view(user, publicKey)]); return { publicKey, github, hosts } }
+  private async usable(user: string) { const k = await this.mine(user); return this.read(k) ? k.public_key : '' }
+  /** An account at GitLab, Forgejo or Gitea, which then gets the key of the user. */
+  async connect(user: { id: string; isAdmin: boolean }, entered: { url: string; token: string }) { return this.forges.connect(user, entered, await this.usable(user.id)) }
+  async addKey(user: string, host: string) { await this.forges.key(user, host, await this.usable(user) || fail(409, UNREADABLE + ' Make a new one.')) }
   /** The key the boxes of a project use. */
   async projectKey(user: string, project: string) {
     const own = await this.key(user, project), k = own ?? await this.mine(user)
@@ -39,7 +44,7 @@ export class GitAccess {
   /** Made when it is first needed, so there is nothing to set up. */
   private async mine(user: string): Promise<KeyRow> { return await this.key(user, null) ?? await this.make(user, null, false) ?? (await this.key(user, null))! }
   /** A new one in place of the old, for the user or for a project. Returns the public half. */
-  async newKey(user: string, project: string | null = null) { return (await this.make(user, project, true))!.public_key }
+  async newKey(user: string, project: string | null = null) { const k = (await this.make(user, project, true))!.public_key; if (!project) await this.forges.rekey(user, k); return k }
   async dropKey(user: string, project: string) { await this.db.tx(async (q) => { if (await this.db.one('delete from ssh_keys where owner=$1 and project_id=$2 returning id', [user, project], q)) await this.note(q, user, 'project.key_removed', project, null) }) }
 
   private read(k: KeyRow) { try { return unseal(this.cfg.SESSION_SECRET, k.sealed) } catch { return null } }

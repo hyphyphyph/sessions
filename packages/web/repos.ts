@@ -9,6 +9,11 @@ export const inside = (path: string) => path.startsWith(BOX_HOME + '/') ? path.s
 export const nameOf = (r: BoxRepo) => inside(r.path).split('/').filter(Boolean).at(-1) ?? r.path
 /** owner/name in lower case, if the address is one at GitHub. `host` is another for GitHub Enterprise. */
 export function gitHubName(url: string, host = 'github.com') { const m = url.match(/^(?:https:\/\/|ssh:\/\/(?:[\w.-]+@)?|[\w.-]+@)([A-Za-z0-9.-]+)(?::\d+)?[/:]([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/); return m && m[1]!.toLowerCase() === host ? `${m[2]}/${m[3]}`.toLowerCase() : null }
+/** What a repository is called at a host such as GitLab, in lower case, if the address is one there. `ssh` is its host over SSH, with the port if that is not 22; until it is known, the one of its pages counts. */
+export function forgeName(url: string, base: string, ssh: string | null) {
+  const u = url.trim(), web = new URL(base), m = u.match(/^ssh:\/\/(?:[^@/]+@)?([^/]+)\/(.+)$/) ?? u.match(/^[\w.-]+@([^:/]+):(.+)$/), path = /^https?:/.test(u) ? u.toLowerCase().startsWith(base.toLowerCase() + '/') ? u.slice(base.length + 1) : null : m && m[1]!.toLowerCase().replace(/:22$/, '') === (ssh ?? web.hostname) ? m[2]! : null
+  const name = path?.replace(/^\/+|\/+$/g, '').replace(/\.git$/, '').toLowerCase(); return name?.includes('/') ? name : null
+}
 export const hostOf = (url: string) => url.match(/^(?:\w+:\/\/)?(?:[^@/]+@)?([^:/]+)/)?.[1] ?? url
 /** The name of a repository from its address. */
 export const repoName = (url: string) => url.replace(/\/+$/, '').split(/[/:]/).at(-1)!.replace(/\.git$/, '')

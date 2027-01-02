@@ -1,5 +1,6 @@
 // Accounts at GitLab, Forgejo and Gitea, against stand-ins for them.
 import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest'
+import { requests } from '../packages/daemon/furnish.ts'
 import { Db } from '../packages/hub/db.ts'
 import { bases, Forges, sshOf } from '../packages/hub/forges.ts'
 import { place } from '../packages/hub/outside.ts'
@@ -71,6 +72,15 @@ test('a changed SESSION_SECRET is told, and connecting again helps', async () =>
 })
 test('disconnected while the key is being added: it does not stay there', async () => {
   const f = host.gitea, id = await F.connect(me, { url: f.url, token: 'tok-all' }, ''); expect(f.keys).toEqual([]); const q = F.key(me.id, id, KEY); await vi.waitFor(() => expect(f.calls.some((c) => c.method === 'POST')).toBe(true), { interval: 1 }); await Promise.allSettled([q, F.disconnect(me.id, id)]); expect(f.keys).toEqual([])
+})
+test('over the requests of the hub: the key of the user goes there, a new one follows, and others see nothing', async () => {
+  const f = host.forgejo, other = await new Client(w.origin).login('sam'); f.repos = [{ name: 'ann/boat' }]; const { id } = await w.admin.ok('POST', '/api/git/hosts', { url: f.url, token: 'tok-all' }), v = await w.admin.ok('GET', '/api/git'); expect(v.hosts).toMatchObject([{ id, kind: 'forgejo', keyed: true }]); expect(f.keys.map((k) => k.key)).toEqual([v.publicKey]); expect(JSON.stringify(v)).not.toContain('tok-all')
+  const next = (await w.admin.ok('POST', '/api/git/key')).publicKey; expect(next).not.toBe(v.publicKey); expect(f.keys.map((k) => k.key)).toEqual([next]); expect((await w.admin.ok('GET', `/api/git/hosts/${id}/repos?q=boat`)).repos).toMatchObject([{ name: 'ann/boat' }]); await w.admin.ok('POST', `/api/git/hosts/${id}/key`)
+  expect((await other.req('GET', `/api/git/hosts/${id}/repos`)).status).toBe(404); expect((await other.req('POST', `/api/git/hosts/${id}/key`)).status).toBe(404); await other.ok('DELETE', '/api/git/hosts/' + id); expect((await other.ok('GET', '/api/git')).hosts).toEqual([]); expect(f.keys.length).toBe(1)
+  await w.admin.ok('DELETE', '/api/git/hosts/' + id); expect(f.keys).toEqual([]); expect((await w.admin.req('POST', '/api/git/hosts', { url: '', token: '' })).status).toBe(400)
+})
+test('agents are told how to open requests, for the hosts there are', () => {
+  expect(requests(['git@github.com:a/b.git', 'https://tangled.org/a/b'])).toBe(''); const a = requests(['git@gitlab.com:a/b.git']), b = requests(['https://codeberg.org/a/b']), c = requests(['ssh://git@git.corp.example:2222/a/b']); expect(a).toContain('merge_request.create'); expect(a).not.toContain('refs/for'); expect(b).toContain('refs/for'); expect(b).not.toContain('merge_request'); expect(c).toContain('At git.corp.example '); expect(c).toContain('refs/for'); expect(c).toContain('merge_request')
 })
 test('addresses', () => {
   expect(bases('codeberg.org')).toEqual(['https://codeberg.org']); expect(bases(' https://a.example/git/ ')).toEqual(['https://a.example/git', 'https://a.example']); for (const x of ['', 'https://u:p@a.example', 'javascript:alert(1)', 'https://']) expect(bases(x), x).toEqual([])
