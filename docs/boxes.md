@@ -24,6 +24,10 @@ Before it exists, the checkout in `Target` is `BOX`. The hub stores `boxOf(threa
 - Never mounted: the daemon's settings and credential, its database, the Podman socket, the user's home.
 - How Git in the box reaches repositories is in [access.md](access.md). Name and email come from the Git settings of the daemon's user. Repositories are cloned inside the box, never on the host. What is in a box is not trusted: the daemon must not run Git of the host in a folder a box can write to, because its config and hooks can run commands. It runs Git inside the box.
 
+## Terminal
+
+`script` on the machine gives the terminal, and in it `podman exec -it` leads into the box, so the image needs nothing but a shell. Ending that `podman` does not end the shell, so it is found by `SESSIONS_RUN_ID`, like all that runs in a box. Podman holds back the first of its detach keys, Ctrl+P by default, and an empty `--detach-keys` is ignored over the socket, so these are keys that nobody types. A terminal that is looked at, was typed in during the last two minutes, or has a program running keeps the box from stopping. Moving the box ends it.
+
 ## Previews
 
 `https://<port>-<name>.<PREVIEW_HOST>`, one label, where `name` is unique to the session. Never under the address of the app: a page there could act as the user. Without `PREVIEW_HOST` there are none. Only the owner of the session sees them, through a cookie of that preview address alone, which the app gives out with a link that works once. The hub passes the connection on with the `pipe_*` frames; the daemon reaches the port with `podman exec -i` and a small program in the box, so nothing is published on the host.

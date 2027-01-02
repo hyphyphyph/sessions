@@ -154,7 +154,7 @@ export const Inventory = z.object({ hostname: z.string().max(255), osUser: z.str
   /** The home directory. Absent on daemons that cannot run sessions without a project. */
   home: z.string().max(4096).optional(),
   /** SHA-256 of the running client, and whether it can update itself. Absent on daemons that predate updates. */
-  build: Build.optional(), selfUpdate: z.boolean().optional(), /** Can list and delete branches. */ branches: z.boolean().optional(), /** Can make worktrees. */ worktrees: z.boolean().optional(), /** Can list and delete all worktrees on the machine. */ trees: z.boolean().optional(), /** Worktrees have names, which can be chosen and changed. */ named: z.boolean().optional(), /** What sessions made by themselves. Absent on daemons that do not look for it. */ made: z.array(Made).max(500).optional(), /** Sessions can run in boxes. `why` says what is missing if not. Absent on daemons that predate them. */ boxes: z.object({ ready: z.boolean(), why: z.string().max(500).optional(), list: z.array(BoxState).max(1000) }).optional(), /** Can open a terminal. `sudo`: whether the daemon may gain privileges at all. */ terminal: z.object({ sudo: z.boolean() }).optional(), /** Can give agents the tools for sub-sessions. */ subs: z.boolean().optional(), /** Takes attached files that are not images. */ files: z.boolean().optional(), /** Can take a whole conversation along to another login. */ carry: z.boolean().optional(), update: UpdateState.optional() })
+  build: Build.optional(), selfUpdate: z.boolean().optional(), /** Can list and delete branches. */ branches: z.boolean().optional(), /** Can make worktrees. */ worktrees: z.boolean().optional(), /** Can list and delete all worktrees on the machine. */ trees: z.boolean().optional(), /** Worktrees have names, which can be chosen and changed. */ named: z.boolean().optional(), /** What sessions made by themselves. Absent on daemons that do not look for it. */ made: z.array(Made).max(500).optional(), /** Sessions can run in boxes. `why` says what is missing if not. Absent on daemons that predate them. */ boxes: z.object({ ready: z.boolean(), why: z.string().max(500).optional(), list: z.array(BoxState).max(1000), /** Can open a terminal in one. */ shell: z.boolean().optional() }).optional(), /** Can open a terminal. `sudo`: whether the daemon may gain privileges at all. */ terminal: z.object({ sudo: z.boolean() }).optional(), /** Can give agents the tools for sub-sessions. */ subs: z.boolean().optional(), /** Takes attached files that are not images. */ files: z.boolean().optional(), /** Can take a whole conversation along to another login. */ carry: z.boolean().optional(), update: UpdateState.optional() })
 export type Inventory = z.infer<typeof Inventory>
 
 // ---- git transfer ----
@@ -216,6 +216,8 @@ export type WorktreeLook = { why: string | null; branch: string | null; branches
 
 /** How much terminal output may be under way before the program has to wait. */
 export const TERM_WINDOW = 400_000
+/** Names the terminal that someone has in the box of a session, where otherwise their id names the one on the machine. */
+export const shellOf = (user: string, thread: string) => `${user}:${thread}`
 const TermSize = { cols: z.number().int().min(2).max(1000), rows: z.number().int().min(1).max(500) }, TermIn = z.string().max(20_000), TermSeen = z.number().int().min(0)
 
 /** `left`: committed but not merged, see `note`. `empty`: nothing was changed. */
@@ -287,7 +289,9 @@ export const Rpc = {
   'projects.create': z.object({ name: ProjectName, in: FolderPath }),
   /** Each person has one terminal on a machine, which goes on without anyone looking. Opens it, or shows it again. What it says arrives as `term` frames, first all that is on the screen. */
   'terminal.open': z.object({ owner: Id, ...TermSize }),
-  /** Ends the terminals of everyone else, with all they started. */
+  /** The same in the box of a session, which is started if need be. A request of its own, so that a daemon that does not know it can never open one on the machine instead. */
+  'terminal.box': z.object({ owner: Id, thread: Id, ...TermSize }),
+  /** Ends the terminals of everyone else, with all they started. Those in boxes are named by `shellOf`. */
   'terminal.keep': z.object({ owners: z.array(Id).max(10_000) }),
   /** The public half of the SSH key that boxes of this project use. Made on first use. */
   'box.key': z.object({ key: Id }),
@@ -339,6 +343,7 @@ export type RpcResult = {
   'folders.create': { ok: true }
   'projects.create': { checkoutId: string }
   'terminal.open': { created: boolean }
+  'terminal.box': { created: boolean }
   'terminal.keep': { ok: true }
   'box.key': { publicKey: string }
   'box.delete': { gone: boolean; /** What would be lost. */ repos: BoxRepo[] }
@@ -452,14 +457,16 @@ export type HandoffPreview = {
 }
 export type ToBrowser =
   | { t: 'events'; threadId: string; events: ThreadEvent[]; caughtUp?: boolean; /** Only the recent part was asked for, and there is more before it. */ more?: boolean }
-  | { t: 'term'; machineId: string; data: string; reset?: boolean; fresh?: boolean } | { t: 'term_end'; machineId: string; code: number | null }
+  /** `threadId`: in the box of that session, and not on the machine itself. */
+  | { t: 'term'; machineId: string; threadId?: string; data: string; reset?: boolean; fresh?: boolean } | { t: 'term_end'; machineId: string; threadId?: string; code: number | null }
   /** Not shown here any more: it was opened elsewhere, the machine is offline, or it could not be opened. */
-  | { t: 'term_gone'; machineId: string; why: 'taken' | 'offline' | 'error'; message?: string }
+  | { t: 'term_gone'; machineId: string; threadId?: string; why: 'taken' | 'offline' | 'error'; message?: string }
   | { t: 'state' } | { t: 'removed'; threadId: string } | { t: 'signed_out' }
+const Shell = { machineId: z.uuid(), threadId: z.uuid().optional() }
 export const FromBrowser = z.discriminatedUnion('t', [
   z.object({ t: z.literal('subscribe'), threadId: Id, after: z.number().int().min(0), /** Without anything yet, only the recent turns are needed. */ recent: z.boolean().optional() }),
   z.object({ t: z.literal('unsubscribe'), threadId: Id }),
-  z.object({ t: z.literal('term_open'), machineId: z.uuid(), ...TermSize }), z.object({ t: z.literal('term_in'), machineId: z.uuid(), data: TermIn }), z.object({ t: z.literal('term_size'), machineId: z.uuid(), ...TermSize }),
-  z.object({ t: z.literal('term_seen'), machineId: z.uuid(), n: TermSeen }), z.object({ t: z.literal('term_leave'), machineId: z.uuid() }), z.object({ t: z.literal('term_close'), machineId: z.uuid() }),
+  z.object({ t: z.literal('term_open'), ...Shell, ...TermSize }), z.object({ t: z.literal('term_in'), ...Shell, data: TermIn }), z.object({ t: z.literal('term_size'), ...Shell, ...TermSize }),
+  z.object({ t: z.literal('term_seen'), ...Shell, n: TermSeen }), z.object({ t: z.literal('term_leave'), ...Shell }), z.object({ t: z.literal('term_close'), ...Shell }),
 ])
 export type FromBrowser = z.infer<typeof FromBrowser>

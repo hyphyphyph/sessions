@@ -19,6 +19,8 @@ export const hostOf = (url: string) => url.match(/^(?:\w+:\/\/)?(?:[^@/]+@)?([^:
 export const repoName = (url: string) => url.replace(/\/+$/, '').split(/[/:]/).at(-1)!.replace(/\.git$/, '')
 
 /** Why a session cannot get a box on this machine, or null if it can. */
+/** Whether a terminal can be opened in the box of a session. */
+export const canEnter = (t: ThreadSummary, m?: MachineView) => !!t.box && !!m?.inventory?.boxes?.shell && m.inventory.boxes.ready
 export const noBoxes = (m: MachineView) => { const b = m.inventory?.boxes; return !m.inventory ? `${m.name} has not connected yet.` : !b ? `The daemon on ${m.name} has to update before it can run boxes.` : b.ready ? null : b.why ?? 'Podman is not ready there.' }
 
 export const reposIn = (text: string) => [...new Set(text.split('\n').map((x) => x.trim()).filter(Boolean))]

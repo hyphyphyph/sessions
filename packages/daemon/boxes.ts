@@ -11,6 +11,7 @@ import { GUIDES } from './furnish.ts'
 import * as move from './move.ts'
 import { dirOf, nameOf, OWNER, podman, trouble } from './podman.ts'
 import { each } from './projects.ts'
+import { terminalSupport } from './terminals.ts'
 import type { Store } from './store.ts'
 
 const EVERY = Number(process.env.SESSIONS_BOX_MS ?? 3000), IDLE = Number(process.env.SESSIONS_BOX_IDLE_MS ?? 30 * 60_000), MINUTE = 60_000
@@ -46,14 +47,14 @@ export function listening(pid: number): number[] {
 const quiet: Step = (_name, _summary, f) => f()
 /** All boxes of this machine, for the daemon. Turns open theirs by themselves, in their own process. */
 export class Boxes {
-  constructor(private store: Store, private o: { logins: (s: BoxSpec) => LocalProfile[]; changed: () => void }) {}
+  constructor(private store: Store, private o: { logins: (s: BoxSpec) => LocalProfile[]; changed: () => void; /** The terminals in them. */ terminals: { uses: (thread: string) => boolean; leaveBox: (thread: string) => Promise<void> } }) {}
 
   // ---------- whether there can be any ----------
   private why: string | null = null; private asked?: Promise<void>; private at = 0
   check() { this.at = Date.now(); return this.asked = trouble().catch((e) => String(e.message)).then((w) => { const news = w !== this.why; this.why = w; if (news) this.o.changed() }) }
   async view(): Promise<NonNullable<Inventory['boxes']>> {
     await (this.asked ?? this.check())
-    return { ready: !this.why, ...(this.why ? { why: this.why.slice(0, 500) } : {}), list: this.store.boxes().slice(-1000).map((r) => this.state(r.thread, r.state)) }
+    return { ready: !this.why, shell: !!terminalSupport(), ...(this.why ? { why: this.why.slice(0, 500) } : {}), list: this.store.boxes().slice(-1000).map((r) => this.state(r.thread, r.state)) }
   }
   private state(thread: string, repos: string): BoxState { const pid = this.up.get(thread); return { thread, running: !!pid, repos: JSON.parse(repos), ports: this.ports.get(thread) ?? [] } }
 
@@ -71,7 +72,7 @@ export class Boxes {
   /** Under the lock for as long as it takes. What cannot wait for that is refused. */
   private async move<T>(thread: string, id: string, f: (stop: AbortSignal) => Promise<T>): Promise<T> {
     const stop = new AbortController(); this.still(plain(thread)); this.moving.set(thread, { id, stop })
-    try { await this.cleared; return await this.lock(thread, async () => { this.idle(thread); return f(stop.signal) }) } finally { this.moving.delete(thread); this.used.set(thread, Date.now()) }
+    try { await this.cleared; return await this.lock(thread, async () => { this.idle(thread); await this.o.terminals.leaveBox(thread); return f(stop.signal) }) } finally { this.moving.delete(thread); this.used.set(thread, Date.now()) }
   }
   private still(thread: string) { if (this.moving.has(thread)) throw new Error('This box is just being moved. Try again in a moment.') }
   /** The hub has given up on it. */
@@ -123,6 +124,12 @@ export class Boxes {
     if ((await container(nameOf(thread)))?.running) return new Box(thread)
     if (this.runs(thread).length) throw new Error('The box is just being started. Try again in a moment.')
     const b = await open(this.store, { thread, spec, logins: this.o.logins(spec), runId: 'box-' + randomUUID(), step: quiet }); this.used.set(thread, Date.now()); this.unknown = true; return b
+  }
+
+  /** For a terminal. */
+  async enter(thread: string): Promise<Box> {
+    this.still(plain(thread)); const b = await this.running(thread); if (!b) throw new Error('This session has no box here yet. Its first message makes it.')
+    this.still(thread); this.used.set(thread, Date.now()); return b
   }
 
   // ---------- what is in them ----------
@@ -217,11 +224,11 @@ export class Boxes {
       const names = new Map(r.out.split('\n').filter(Boolean).map((l) => l.split('\t') as [string, string])); this.up = new Map(rows.flatMap((x) => { const pid = Number(names.get(nameOf(x.thread))); return pid ? [[x.thread, pid]] : [] }))
     }
     await each([...this.up], async ([thread, pid]) => {
-      const ports = listening(pid), now = Date.now(); this.ports.set(thread, ports)
-      if (busy.has(thread) || this.moving.has(thread) || ports.length || !this.used.has(thread)) this.used.set(thread, now)
-      // Only turns change something, so after one it is looked at once more. A large repository is asked less often.
-      if (busy.has(thread)) this.worked.add(thread); else if (!this.worked.has(thread) && this.next.has(thread)) { if (now - this.used.get(thread)! > IDLE) await this.lock(thread, async () => { if (!this.runs(thread).length) { await this.halt(thread); this.up.delete(thread) } }).catch((e) => console.error('box', thread, e.message)); return }
-      if (busy.has(thread) && now < (this.next.get(thread) ?? 0)) return
+      const ports = listening(pid), now = Date.now(), person = this.o.terminals.uses(thread); this.ports.set(thread, ports)
+      if (busy.has(thread) || person || this.moving.has(thread) || ports.length || !this.used.has(thread)) this.used.set(thread, now)
+      // Only turns and people change something, so after one it is looked at once more. A large repository is asked less often.
+      if (busy.has(thread) || person) this.worked.add(thread); else if (!this.worked.has(thread) && this.next.has(thread)) { if (now - this.used.get(thread)! > IDLE) await this.lock(thread, async () => { if (!this.runs(thread).length) { await this.halt(thread); this.up.delete(thread) } }).catch((e) => console.error('box', thread, e.message)); return }
+      if ((busy.has(thread) || person) && now < (this.next.get(thread) ?? 0)) return
       try { const l = JSON.stringify((await repos(new Box(thread), 3, 20_000)).slice(0, 100)); if (this.store.box(thread)?.state !== l) this.store.setBox(thread, 'state', l); if (!busy.has(thread)) this.worked.delete(thread) } catch { /* it has just ended, or is made again */ }
       this.next.set(thread, Date.now() + (Date.now() - now) * 10)
     })

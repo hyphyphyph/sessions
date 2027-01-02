@@ -6,9 +6,10 @@ import { baseEnv, exec } from './env.ts'
 
 /** Podman is always used through its socket, which systemd serves. The daemon itself may not gain privileges, and Podman without root needs that to start. */
 const SOCKET = process.env.SESSIONS_PODMAN ?? join(process.env.XDG_RUNTIME_DIR ?? `/run/user/${process.getuid!()}`, 'podman/podman.sock')
-const args = (a: string[]) => ['--url', 'unix://' + SOCKET, ...a]
-export const podman = (a: string[], timeout = 60_000) => exec('podman', args(a), baseEnv(), '/', timeout)
-export const spawnPodman = (a: string[], o: SpawnOptions = {}): ChildProcess => spawn('podman', args(a), { cwd: '/', env: baseEnv(), ...o })
+/** All that `podman` is given. */
+export const podmanArgs = (a: string[]) => ['--url', 'unix://' + SOCKET, ...a]
+export const podman = (a: string[], timeout = 60_000) => exec('podman', podmanArgs(a), baseEnv(), '/', timeout)
+export const spawnPodman = (a: string[], o: SpawnOptions = {}): ChildProcess => spawn('podman', podmanArgs(a), { cwd: '/', env: baseEnv(), ...o })
 /** What is missing, or null. */
 export async function trouble(): Promise<string | null> {
   if ((await exec('podman', ['--version'], baseEnv())).code) return 'Podman is not installed. Install it with the package manager of the machine.'

@@ -11,7 +11,7 @@ import { baseEnv, exec, OWNED } from './env.ts'
 import { readInside } from './files.ts'
 import { CONTAINERFILE, imageTag } from './image.ts'
 import { sniff } from './images.ts'
-import { dirOf, nameOf, OWNER, podman, spawnPodman, trouble } from './podman.ts'
+import { dirOf, nameOf, OWNER, podman, podmanArgs, spawnPodman, trouble } from './podman.ts'
 import { clean } from './redact.ts'
 import type { Store } from './store.ts'
 import { result } from './worktrees.ts'
@@ -90,10 +90,20 @@ export class Box {
     const e: Record<string, string> = { TERM: 'dumb', ...(this.gh() ? { GH_CONFIG_DIR: GH_AT } : {}) }; for (const k of SAME) if (process.env[k] !== undefined) e[k] = process.env[k]!
     return { ...e, ...(p?.adapter === 'claude' ? { CLAUDE_CONFIG_DIR: loginAt(p), DISABLE_AUTOUPDATER: '1', CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: '1' } : p ? { CODEX_HOME: loginAt(p), CODEX_SQLITE_HOME: `${IN}/talk/codex/db` } : {}), ...(runId ? { ...OWNED, SESSIONS_RUN_ID: runId } : {}) }
   }
+  private pass(env: Record<string, string | undefined>) {
+    const own: Record<string, string> = {}, names: string[] = []
+    for (const [k, v] of Object.entries(env)) if (v !== undefined) { if (WRITTEN.has(k)) names.push('-e', `${k}=${v}`); else { own[k] = v; names.push('-e', k) } }
+    return { own, names }
+  }
+  /** What to run for a shell in the box that a person uses, in the only repository if there is one. Podman holds back the first of the keys that lead out of a box, which are Ctrl+P and Ctrl+Q unless told otherwise. It cannot do without any, so these are some that nobody types. */
+  shell(tag: string): { command: string[]; env: Record<string, string> } {
+    const { own, names } = this.pass({ ...this.env(tag), TERM: 'xterm-256color', COLORTERM: 'truecolor', GIT_TERMINAL_PROMPT: '1' })
+    const start = 'set -- */.git; [ $# = 1 ] && [ -e "$1" ] && cd -- "${1%/.git}"; if command -v bash >/dev/null 2>&1; then SHELL=$(command -v bash); export SHELL; exec bash -l; fi; exec sh -l'
+    return { command: ['podman', ...podmanArgs(['exec', '-it', '--detach-keys', 'ctrl-],ctrl-^,ctrl-],ctrl-^', '-w', BOX_HOME, ...names, this.name, '/bin/sh', '-c', start])], env: { ...baseEnv(), ...own } }
+  }
   /** Starts a program in the box. Only names of variables are on the command line, which everyone on the machine can read. Ending this process does not end the program: `quiesce` does, which finds both. */
   spawn(command: string, args: string[], o: Omit<SpawnOptions, 'env'> & { env: Record<string, string | undefined> }): ChildProcess {
-    const { env, cwd, ...rest } = o, own: Record<string, string> = {}, names: string[] = []
-    for (const [k, v] of Object.entries(env)) if (v !== undefined) { if (WRITTEN.has(k)) names.push('-e', `${k}=${v}`); else { own[k] = v; names.push('-e', k) } }
+    const { env, cwd, ...rest } = o, { own, names } = this.pass(env)
     return spawnPodman(['exec', '-i', '-w', String(cwd ?? BOX_HOME), ...names, this.name, command, ...args], { ...rest, env: { ...baseEnv(), ...own } })
   }
   /** Runs a shell script in the box for the daemon and returns what it wrote, up to `max` bytes. It does not belong to a turn, so it ends by itself after `ms`. */

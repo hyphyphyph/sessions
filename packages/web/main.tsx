@@ -15,7 +15,7 @@ import { canNotify, commandOf, KEY, notifying, offer, offered, onShiftTwice, Pal
 import { Branches, n } from './branches.tsx'
 import { FirstAccess, GIT, GitAccess, Repos } from './access.tsx'
 import { BoxAt, BoxSheet, BoxTrouble, Lost, Previews, stopBox } from './boxes.tsx'
-import { boxState, noBoxes, repoName, reposIn, reposWrong } from './repos.ts'
+import { boxState, canEnter, noBoxes, repoName, reposIn, reposWrong } from './repos.ts'
 import { Desk } from './home.tsx'
 import { treeName, Worktrees } from './worktrees.tsx'
 import { Schedules } from './schedules.tsx'
@@ -42,7 +42,7 @@ function useGo() { const navigate = useNavigate(); return (to: string, replace =
 
 /** Opens a session from the keyboard: writing can go on there at once. */
 let arriving = ''
-function useOpen() { const go = useGo(), { id } = useThread(); return (to: string) => { if (to === id()) return write(); arriving = to; go('/s/' + to) } }
+function useOpen() { const go = useGo(), at = useLocation(); return (to: string) => { if (at.pathname === '/s/' + to) return write(); arriving = to; go('/s/' + to) } }
 const write = () => document.querySelector<HTMLElement>('.composer textarea')?.focus()
 /** A menu or dialog that Esc closes. */
 const layered = () => !!document.querySelector(['dialog', 'popover', 'menu', 'select'].map((x) => `[data-scope=${x}][data-part=content][data-state=open]`).join())
@@ -121,7 +121,7 @@ function Main(p: { s: State; t?: ThreadSummary; children: JSX.Element }) {
       <Match when={sheet() === 'enroll'}><Enroll onClose={() => setSheet('machines')} /></Match>
       <Match when={sheet() === 'move' && p.t} keyed>{(t) => <MoveSheet t={t} draft={local.get('draft:' + t.id)} onClose={close} onDone={(sent) => { if (sent) local.set('draft:' + t.id, ''); close() }} />}</Match>
       <Match when={sheet() === 'diff' && p.t} keyed>{(t) => <DiffSheet t={t} m={p.s.machines.find((m) => m.id === t.target.machineId)} tree={diffOf()} onClose={close} />}</Match>
-      <Match when={sheet() === 'box' && p.t} keyed>{(t) => <BoxSheet t={t} m={p.s.machines.find((m) => m.id === t.target.machineId)} onDiff={() => { setDiffOf(undefined); setSheet('diff') }} onClose={close} />}</Match>
+      <Match when={sheet() === 'box' && p.t} keyed>{(t) => <BoxSheet t={t} m={p.s.machines.find((m) => m.id === t.target.machineId)} onDiff={() => { setDiffOf(undefined); setSheet('diff') }} onTerminal={() => { close(); go(`/s/${t.id}/terminal`) }} onClose={close} />}</Match>
       <Match when={sheet() === 'real' && p.t} keyed>{(t) => <Reality t={t} m={p.s.machines.find((m) => m.id === t.target.machineId)} onDiff={(tree) => { setDiffOf(tree); setSheet('diff') }} onClose={close} />}</Match>
       <Match when={sheet() === 'thread' && p.t} keyed>{(t) => <ThreadMenu t={t} m={p.s.machines.find((m) => m.id === t.target.machineId)} onClose={close} onMove={() => setSheet('move')} onDeleted={() => { close(); go('/new', true) }} />}</Match>
       <Match when={projects().find((x) => x.id === edited())} keyed>{(x) => <ProjectSheet p={x} ms={usable()} onClose={() => setEdited('')} onRemoved={() => { setEdited(''); if (location.pathname.startsWith('/p/' + x.id)) go('/new', true) }} />}</Match>
@@ -169,8 +169,17 @@ function ProjectBranches() {
 // Its library is large, so it is only fetched when a terminal is opened.
 const Terminal = lazy(() => import('./terminal.tsx'))
 function OnMachine() {
-  const params = useParams(), m = createMemo(() => usable().find((m) => m.id === params.id)), mid = createMemo(() => m()?.id)
-  return <Show when={mid()} keyed fallback={<><header class="top row"><Nav /></header><div class="center"><h2>This machine is not available</h2><p class="mut">It was removed, or you no longer have access to it.</p></div></>}>{(_) => <ErrorBoundary fallback={<><Title>Terminal</Title><div class="center"><p>The terminal could not be loaded.</p><button class="primary" onClick={() => location.reload()}>Try again</button></div></>}><Suspense fallback={<><Title>Terminal</Title><p class="center mut">Loading…</p></>}><Terminal m={m()!} nav={<Nav />} /></Suspense></ErrorBoundary>}</Show>
+  const params = useParams(), m = createMemo(() => usable().find((m) => m.id === params.id))
+  return <Shell m={m()} />
+}
+/** In the box of a session, which may move to another machine meanwhile. */
+function InItsBox() {
+  const { id, t } = useThread(), m = () => t()?.box ? usable().find((m) => m.id === t()!.target.machineId) : undefined
+  return <Show when={id()} keyed>{(_) => <Shell m={m()} t={t()} />}</Show>
+}
+function Shell(p: { m?: MachineView; t?: ThreadSummary }) {
+  const m = () => p.m, mid = createMemo(() => m()?.id)
+  return <Show when={mid()} keyed fallback={<><header class="top row"><Nav /></header><div class="center"><h2>This machine is not available</h2><p class="mut">It was removed, or you no longer have access to it.</p></div></>}>{(_) => <ErrorBoundary fallback={<><Title>Terminal</Title><div class="center"><p>The terminal could not be loaded.</p><button class="primary" onClick={() => location.reload()}>Try again</button></div></>}><Suspense fallback={<><Title>Terminal</Title><p class="center mut">Loading…</p></>}><Terminal m={m()!} t={p.t} nav={<Nav />} /></Suspense></ErrorBoundary>}</Show>
 }
 function Open() {
   const { id, t } = useThread()
@@ -323,6 +332,7 @@ function Thread(p: { s: State; t: ThreadSummary; nav: JSX.Element }) {
       <Show when={t.label.simulated}><span class="tag warn-t">Simulated</span></Show>
       <Previews t={t} m={m()} />
       <Show when={t.projectId || t.box}><button class="quiet" aria-label="Show changes" onClick={diff}><span class="phone-only"><Icon n="diff" /></span><span class="desk">Changes</span></button></Show>
+      <Show when={canEnter(t, m())}><A class="btn quiet desk" href={`/s/${t.id}/terminal`}>Terminal</A></Show>
       <button class="quiet desk" onClick={move}>Continue on</button>
       <button class="icon" aria-label="Session options" onClick={() => setSheet('thread')}><Icon n="more" /></button></div>
       <div class="row at" classList={{ boxed: t.box }}><small class="clip"><Show when={up()}>{(u) => <><A href={'/s/' + u().id} title="The session that started this one">{u().title}</A> › </>}</Show>{t.project ?? 'No project'}<span classList={{ desk: t.box }}> · {t.label.machine}</span></small><Where t={t} m={m()} /></div></header>
@@ -339,6 +349,7 @@ function ThreadComposer(p: { handle: (h: ComposerHandle) => void; t: ThreadSumma
     ...(t.parentId && threads().some((x) => x.id === t.parentId) ? [{ id: 'parent', label: 'Go to the parent session', icon: 'up' as const, run: () => go('/s/' + t.parentId) }] : []),
     ...(t.projectId || t.box ? [{ id: 'diff', label: 'Show changes', icon: 'diff' as const, run: p.onDiff }] : []), ...(t.projectId ? [{ id: 'in', label: `New session in ${t.project}`, icon: 'plus' as const, run: () => go('/p/' + t.projectId) }] : []),
     ...(t.projectId && !t.box ? [{ id: 'branches', label: `Branches of ${t.project}`, icon: 'branch' as const, run: () => go(`/p/${t.projectId}/branches`) }] : []),
+    ...(canEnter(t, p.m) ? [{ id: 'shell', label: 'Terminal in the box', icon: 'term' as const, run: () => go(`/s/${t.id}/terminal`) }] : []),
     { id: 'move', label: 'Continue on another login or machine', icon: 'swap', run: p.onMove }, { id: 'opts', label: 'Session options', icon: 'more', run: () => setSheet('thread') }])
   /** Its worktree was deleted. The next message makes it again. */ const gone = () => t.worktree && !t.tidied && !!p.m?.online && !!p.m.inventory && !p.m.inventory.checkouts.some((c) => c.id === t.target.checkoutId)
   const blocked = () => { const y = x(); return y && y.status !== 'ready' && y.status !== 'checking' ? `${y.label} is not ready. ${y.fix ?? ''}` : '' }
@@ -536,7 +547,7 @@ function ThreadMenu(p: { t: ThreadSummary; m?: MachineView; onClose: () => void;
   const stop = () => { setErr(''); stopBox(t).then(p.onClose, (e) => setErr(e.message)) }
   return <Sheet title="Session" onClose={p.onClose}><form class="row" onSubmit={(e) => { e.preventDefault(); void patch({ title: title() }) }}><input type="text" aria-label="Title" maxLength={120} value={title()} onInput={(e) => setTitle(e.target.value)} /><button class="line" disabled={!title().trim() || title() === t.title}>Rename</button></form>
     <dl class="facts"><For each={facts()}>{([k, v]) => <div><dt>{k}</dt><dd title={v}>{v}</dd></div>}</For></dl><Err m={err()} />
-    <Show when={sure()} fallback={<div class="menu"><button onClick={p.onMove}><Icon n="swap" />Continue on…</button><button onClick={() => patch({ pinned: !t.pinned })}><Icon n="pin" />{t.pinned ? 'Unpin' : 'Pin'}</button><button onClick={() => patch({ archived: !t.archived })}><Icon n={t.archived ? 'unarchive' : 'archive'} />{t.archived ? 'Unarchive' : 'Archive'}</button><a class="btn" href={`/api/threads/${t.id}/export`} download=""><Icon n="down" />Export as Markdown</a><Show when={boxState(t, p.m)?.running}><button disabled={!!t.run || !p.m?.online} title={t.run ? 'Stop the turn first' : 'Ends what runs in it. Its files stay.'} onClick={stop}><Icon n="stop" />Stop the box</button></Show><button class="danger" disabled={!!t.run} title={t.run ? 'Stop the turn first' : undefined} onClick={() => { setErr(''); setSure(true) }}><Icon n="trash" />Delete…</button></div>}>
+    <Show when={sure()} fallback={<div class="menu"><Show when={canEnter(t, p.m)}><A class="btn" href={`/s/${t.id}/terminal`} onClick={p.onClose}><Icon n="term" />Terminal in the box</A></Show><button onClick={p.onMove}><Icon n="swap" />Continue on…</button><button onClick={() => patch({ pinned: !t.pinned })}><Icon n="pin" />{t.pinned ? 'Unpin' : 'Pin'}</button><button onClick={() => patch({ archived: !t.archived })}><Icon n={t.archived ? 'unarchive' : 'archive'} />{t.archived ? 'Unarchive' : 'Archive'}</button><a class="btn" href={`/api/threads/${t.id}/export`} download=""><Icon n="down" />Export as Markdown</a><Show when={boxState(t, p.m)?.running}><button disabled={!!t.run || !p.m?.online} title={t.run ? 'Stop the turn first' : 'Ends what runs in it. Its files stay.'} onClick={stop}><Icon n="stop" />Stop the box</button></Show><button class="danger" disabled={!!t.run} title={t.run ? 'Stop the turn first' : undefined} onClick={() => { setErr(''); setSure(true) }}><Icon n="trash" />Delete…</button></div>}>
       <Show when={lost()} fallback={<div class="stack"><p>Delete this session for good? Its messages and images are removed from the hub. {t.box ? 'Its box is deleted too, with all files in it.' : `Files on ${t.label.machine} are not touched.`}{t.subs.length ? ' Its sub-sessions stay as ordinary sessions, and nothing more of them is merged.' : ''}</p><div class="actions"><button class="line" ref={(e) => onMount(() => e.focus())} onClick={() => setSure(false)}>Keep</button><button class="line danger" disabled={busy()} onClick={() => remove(false)}>Delete session</button></div></div>}>
         {(l) => <div class="stack" role="alert"><p><b>This work is only in the box.</b> If you delete the session, it is lost for good:</p><Lost repos={l()} /><p class="mut">To keep it, ask the agent to commit and push it first.</p><div class="actions"><button class="line" ref={(e) => onMount(() => e.focus())} onClick={() => batch(() => { setLost(null); setSure(false) })}>Keep</button><button class="line danger" disabled={busy()} onClick={() => remove(true)}>Delete and lose this work</button></div></div>}</Show></Show></Sheet>
 }
@@ -551,5 +562,5 @@ function UserMenu(p: { s: State; onClose: () => void; onKeys: () => void }) {
 }
 
 // Only links made with <A> are the router's: signing in and exports are pages of the hub itself.
-render(() => <Router root={App} explicitLinks><Route path="/" component={Home} /><Route path="/new" component={New} /><Route path="/new/home" component={NewFree} /><Route path="/new-project" component={NewProject} /><Route path="/p/:id" component={InProject} matchFilters={{ id: ID }} /><Route path="/p/:id/branches" component={ProjectBranches} matchFilters={{ id: ID }} /><Route path={GIT} component={() => <><Title>Git access</Title><GitAccess /></>} /><Route path="/schedules" component={() => <Usable><Title>Schedules</Title><Schedules projects={projects()} schedules={hub.state!.schedules} machines={usable()} /></Usable>} /><Route path="/worktrees" component={() => <Usable><Title>Worktrees</Title><Worktrees machines={usable()} /></Usable>} /><Route path="/m/:id/terminal" component={OnMachine} matchFilters={{ id: ID }} /><Route path="/s/:id" component={Open} matchFilters={{ id: ID }} /><Route path="*" component={Home} /></Router>, document.getElementById('root')!)
+render(() => <Router root={App} explicitLinks><Route path="/" component={Home} /><Route path="/new" component={New} /><Route path="/new/home" component={NewFree} /><Route path="/new-project" component={NewProject} /><Route path="/p/:id" component={InProject} matchFilters={{ id: ID }} /><Route path="/p/:id/branches" component={ProjectBranches} matchFilters={{ id: ID }} /><Route path={GIT} component={() => <><Title>Git access</Title><GitAccess /></>} /><Route path="/schedules" component={() => <Usable><Title>Schedules</Title><Schedules projects={projects()} schedules={hub.state!.schedules} machines={usable()} /></Usable>} /><Route path="/worktrees" component={() => <Usable><Title>Worktrees</Title><Worktrees machines={usable()} /></Usable>} /><Route path="/m/:id/terminal" component={OnMachine} matchFilters={{ id: ID }} /><Route path="/s/:id/terminal" component={InItsBox} matchFilters={{ id: ID }} /><Route path="/s/:id" component={Open} matchFilters={{ id: ID }} /><Route path="*" component={Home} /></Router>, document.getElementById('root')!)
 if ('serviceWorker' in navigator && import.meta.env.PROD) navigator.serviceWorker.register('/sw.js').catch(() => {})

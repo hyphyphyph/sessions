@@ -5,7 +5,7 @@ import { Portal } from 'solid-js/web'
 import type { BoxRepo, MachineView, ThreadSummary } from '../protocol/index.ts'
 import { api } from './api.ts'
 import { n } from './branches.tsx'
-import { boxState, inside, nameOf, noBoxes } from './repos.ts'
+import { boxState, canEnter, inside, nameOf, noBoxes } from './repos.ts'
 import { Copy, Err, Icon, Sheet, tell } from './ui.tsx'
 
 const work = (r: BoxRepo) => [r.changed && n(r.changed, 'changed file'), r.ahead && n(r.ahead, 'unpushed commit')].filter(Boolean).join(' · ')
@@ -26,12 +26,12 @@ export function BoxAt(p: { t: ThreadSummary; m?: MachineView; onOpen: () => void
 const Rows = (p: { repos: BoxRepo[] }) => <ul class="projects repos"><For each={p.repos}>{(r) => <li class="branch"><Icon n="branch" /><div class="grow"><b class="clip" title={r.path}>{nameOf(r)}</b><small class="clip mut">{r.branch ?? 'No branch'}{inside(r.path) === nameOf(r) ? '' : ` · ${inside(r.path)}`}</small></div><small class={work(r) ? 'warn-t' : 'mut'}>{work(r) || 'All pushed'}</small></li>}</For></ul>
 /** Ends what runs in a box. */
 export const stopBox = (t: ThreadSummary) => api('POST', `/api/threads/${t.id}/box/stop`, {}).then(() => tell('The box is stopped. The next message starts it again.'))
-export function BoxSheet(p: { t: ThreadSummary; m?: MachineView; onDiff: () => void; onClose: () => void }) {
+export function BoxSheet(p: { t: ThreadSummary; m?: MachineView; onDiff: () => void; onTerminal: () => void; onClose: () => void }) {
   const s = () => boxState(p.t, p.m), [err, setErr] = createSignal('')
   return <Sheet title="Box of this session" onClose={p.onClose}><div class="stack real"><p class="mut">A box on {p.t.label.machine}, apart from the machine and from other sessions.</p>
     <Show when={s()?.repos.length} fallback={<p>{s() ? 'There are no repositories in it.' : 'The box is made or started with the next message.'}</p>}><Rows repos={s()!.repos} /></Show>
     <p class="mut">{[s() && !s()!.running ? 'It is stopped. The next message starts it again.' : s()?.ports.length ? `Programs in it listen on port ${[...s()!.ports].sort((a, b) => a - b).join(', ')}.` : '', p.m?.online ? '' : `${p.t.label.machine} is offline, so this may have changed.`].filter(Boolean).join(' ')}</p><Err m={err()} />
-    <div class="actions"><Show when={s()?.running}><button class="line" disabled={!!p.t.run || !p.m?.online} title={p.t.run ? 'Stop the turn first' : undefined} onClick={() => stopBox(p.t).then(p.onClose, (e) => setErr(e.message))}>Stop the box</button></Show><button class="primary" disabled={!p.m?.online} onClick={p.onDiff}>Show changes</button></div></div></Sheet>
+    <div class="actions"><Show when={s()?.running}><button class="line" disabled={!!p.t.run || !p.m?.online} title={p.t.run ? 'Stop the turn first' : undefined} onClick={() => stopBox(p.t).then(p.onClose, (e) => setErr(e.message))}>Stop the box</button></Show><Show when={canEnter(p.t, p.m)}><button class="line" disabled={!p.m?.online} onClick={p.onTerminal}><Icon n="term" />Terminal</button></Show><button class="primary" disabled={!p.m?.online} onClick={p.onDiff}>Show changes</button></div></div></Sheet>
 }
 /** What goes with the box when it is deleted. */
 export const Lost = (p: { repos: BoxRepo[] }) => <div class="real"><Rows repos={p.repos} /></div>

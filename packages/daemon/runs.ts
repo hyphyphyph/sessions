@@ -34,7 +34,7 @@ export class Runner {
   closing = false
   terminals = new Terminals()
   pipes = new Pipes()
-  boxes = new Boxes(this.store, { logins: (s) => this.logins(s), changed: () => this.onInventory() })
+  boxes = new Boxes(this.store, { logins: (s) => this.logins(s), changed: () => this.onInventory(), terminals: this.terminals })
   self: () => Pick<Inventory, 'build' | 'selfUpdate' | 'update'> = () => ({})
   onUpdate = () => {}
   onInventory: (now?: Inventory) => void = () => {}
@@ -191,6 +191,10 @@ export class Runner {
       return { checkoutId: p.id }
     },
     'terminal.open': (p) => { if (this.closing) throw new Error('The daemon is restarting. Try again in a few seconds.'); return this.terminals.open(p.owner, { cols: p.cols, rows: p.rows }, this.checkout(HOME).path) },
+    'terminal.box': async (p) => {
+      const ready = () => { if (this.closing) throw new Error('The daemon is restarting. Try again in a few seconds.') }; ready()
+      const b = await this.boxes.enter(p.thread); ready(); return this.terminals.open(p.owner, { cols: p.cols, rows: p.rows }, b)
+    },
     'terminal.keep': async (p) => { await this.terminals.keep(p.owners); return { ok: true } },
     'box.look': (p) => this.boxes.measure(p.thread),
     'box.send': (p) => this.boxes.send(p.thread, p.move, this.hub()),
