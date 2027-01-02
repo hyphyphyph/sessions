@@ -9,6 +9,7 @@ import { inProject } from '../packages/daemon/adapters/codex.ts'
 import { buildContext } from '../packages/hub/context.ts'
 import { loadConfig } from '../packages/hub/config.ts'
 import { answerText, changed, doing, group, summarize, turns } from '../packages/web/turns.ts'
+import { tiles } from '../packages/web/tiles.ts'
 import { RepoUrl, type Bundle, type ThreadEvent } from '../packages/protocol/index.ts'
 import { git, makeRepo, sleep } from './fixture.ts'
 
@@ -88,4 +89,9 @@ test('only ordinary project files count as project edits', () => {
 test('addresses of repositories, as the hosts give them', () => {
   for (const u of ['https://github.com/a/b', 'git@github.com:a/b.git', 'https://gitlab.com/group/sub/repo.git', 'ssh://git@git.example.com:2222/me/repo.git', 'git@codeberg.org:me/repo.git', 'git@tangled.org:me.example.com/repo', 'https://tangled.org/@me.example.com/repo', 'git@knot.example.com:did:plc:abc/repo', 'ssh://git@knot.example.com:2222/did:plc:abc']) expect(RepoUrl.safeParse(u).success, u).toBe(true)
   for (const u of ['', '/etc/x', 'file:///x/y', '--upload-pack=x', '-x@host:a', 'ext::sh -c x', 'x@h::sh', 'https://me:secret@github.com/a/b', 'https://me@github.com/a/b', 'ssh://me:secret@github.com/a/b', 'https://github.com/../b', 'git@h:a/../b', 'git@h:did:..:x', 'ssh://-oProxyCommand=x/y', 'git@-oProxyCommand=x:y', 'https://h/a b', 'https://h/a?x', 'https://h/$(x)']) expect(RepoUrl.safeParse(u).success, u).toBe(false)
+})
+
+test('two letters for each project: different ones, which stay when another is added', () => {
+  const p = (...l: string[]) => l.map((name, i) => ({ id: String(i), name, createdAt: i })), t = (...l: string[]) => [...tiles(p(...l)).values()]
+  expect(t('sessions', 'piton', 'piton-rs', 'lineage', 'olo')).toEqual(['Se', 'Pi', 'Pr', 'Li', 'Ol']); expect(t('server', 'service', 'sea', 's', 's')).toEqual(['Se', 'Sr', 'Sa', 'S', 'S']); expect(t('***', 'Über menü', '9')).toEqual(['?', 'Üm', '9'])
 })

@@ -116,6 +116,7 @@ test('the machines page says how to add a login', async () => {
 }, 40_000)
 test('it fits a phone', async () => {
   const p = await open('/', true); await p.getByRole('button', { name: 'Open sessions' }).tap(); const start = p.getByRole('link', { name: 'Start a session in Homepage' }); await start.waitFor(); await sleep(250); await shot(p, '86-sidebar-phone')
+  const tile = p.getByRole('button', { name: 'Show the sessions of Homepage' }); if (await tile.count()) await tile.tap()
   const more = (await p.getByRole('button', { name: 'Settings of Homepage' }).boundingBox())!; expect(more.width).toBeGreaterThanOrEqual(40); expect(more.height).toBeGreaterThanOrEqual(40); await start.tap(); await p.getByRole('heading', { name: 'Homepage' }).waitFor(); await start.waitFor({ state: 'hidden' }); await shot(p, '87-project-phone'); expect(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true); expect(await p.evaluate(() => document.activeElement?.tagName)).not.toBe('TEXTAREA')
   await p.getByRole('button', { name: 'Project settings' }).tap(); await p.getByRole('dialog', { name: 'Project settings' }).waitFor(); await shot(p, '88-settings-phone'); await p.context().close()
 })

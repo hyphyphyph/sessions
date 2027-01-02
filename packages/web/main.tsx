@@ -21,6 +21,7 @@ import { Schedules } from './schedules.tsx'
 import { accounts, Gauges, loginColor, Swatch, tightest, UsageSheet } from './usage.tsx'
 import { DiffSheet, Enroll, ImageField, Machines, MoveSheet, ProjectSheet, tilde } from './sheets.tsx'
 import { RunStatus, seek, seenKey, Transcript } from './thread.tsx'
+import { tiles } from './tiles.ts'
 import { doing } from './turns.ts'
 import { cap, Check, Err, Fold, Icon, Radios, Select, Sheet, sheetOpen, tell, Told, UpdateNote, type Choice } from './ui.tsx'
 
@@ -47,6 +48,9 @@ const layered = () => !!document.querySelector(['dialog', 'popover', 'menu', 'se
 /** The sessions whose sub-sessions are shown in the sidebar. Only the user opens and closes them, always all at once. */
 const [spread, setSpread] = createSignal(new Set(local.get('spread').split(' ').filter(Boolean)))
 const spreads = (id: string, on: boolean) => { const l = new Set([...spread()].filter((x) => x !== id && threads().some((t) => t.id === x))); if (on) l.add(id); setSpread(l); local.set('spread', [...l].join(' ')) }
+/** The projects the user opened in the sidebar. The current one, and one that needs an answer, are open anyway. */
+const [spreadOut, setSpreadOut] = createSignal(new Set(local.get('projects').split(' ').filter(Boolean)))
+const hide = (on: boolean) => { setFolded(on); local.set('folded', on ? '1' : '') }
 /** The session it is listed under, unless it is pinned or only one of the two is archived. */
 const above = (t: ThreadSummary) => { const up = t.parentId && !t.pinned ? threads().find((x) => x.id === t.parentId) : undefined; return up && up.archived === t.archived ? up : undefined }
 
@@ -65,7 +69,7 @@ function App(p: RouteSectionProps) {
   const go = useGo(), visit = useOpen(), { id, t } = useThread()
   connectHub(id); watchNotices()
   createEffect(() => { const x = id(); if (x) { local.set('last', x); untrack(() => visited(x)) } })
-  createEffect(() => { const waiting = threads().filter((x) => x.waiting).length; document.title = `${waiting ? `(${waiting}) ` : ''}${t() ? t()!.title + ' · ' : ''}JibJarb` })
+  createEffect(() => { const waiting = threads().filter((x) => x.waiting).length; document.title = `${waiting ? `(${waiting}) ` : ''}${t() ? plain(t()!.title) + ' · ' : ''}JibJarb` })
   onMount(() => {
     const opened = (e: MessageEvent) => { const n = String(e.data?.open ?? '').match(/^\/s\/([0-9a-f-]{36})$/)?.[1]; if (n) go('/s/' + n) }
     const show = (x: 'find' | 'recent' | 'here' | 'keys') => { setDrawer(false); setSheet(x) }
@@ -106,7 +110,7 @@ function Main(p: { s: State; t?: ThreadSummary; children: JSX.Element }) {
     { id: 'worktrees', label: 'Worktrees', icon: 'branch', run: () => go('/worktrees') }, { id: 'schedules', label: 'Schedules', icon: 'clock', run: () => go('/schedules') }, { id: 'usage', label: 'Usage', icon: 'gauge', run: () => setSheet('usage') }, { id: 'machines', label: 'Machines', icon: 'host', run: () => setSheet('machines') }, { id: 'git', label: 'Git access', icon: 'branch', run: () => go(GIT) }, { id: 'user', label: 'Settings', icon: 'tune', run: () => setSheet('user') }, { id: 'keys', label: 'Keyboard shortcuts', icon: 'cmd', key: KEY.keys, run: () => setSheet('keys') },
   ]
   return <div class={'app' + (drawer() ? ' drawer' : '') + (folded() ? ' folded' : '')}>
-    <Sidebar s={p.s} many={usable().length > 1} />
+    <Sidebar s={p.s} />
     <section class="main">{p.children}</section><Told />
     <Switch>
       <Match when={sheet() === 'machines'}><Machines s={p.s} onBack={close} onAdd={() => setSheet('enroll')} onTerminal={(id) => { close(); go(`/m/${id}/terminal`) }} /></Match>
@@ -128,7 +132,7 @@ function Main(p: { s: State; t?: ThreadSummary; children: JSX.Element }) {
 }
 
 // ---- pages
-const Nav = () => <><button class="icon phone-only" aria-label="Open sessions" onClick={() => setDrawer(true)}><Icon n="menu" /></button><button class="icon unfold desk" aria-label="Show sidebar" onClick={() => { setFolded(false); local.set('folded', '') }}><Icon n="panel" /></button></>
+const Nav = () => <><button class="icon phone-only" aria-label="Open sessions" onClick={() => setDrawer(true)}><Icon n="menu" /></button></>
 /** Returning users land in the conversation they had open, or the most recent one. */
 function Home() {
   const go = useGo()
@@ -167,7 +171,7 @@ function Open() {
 }
 
 /** Beside the conversation on desktop. On phones the same element is a dialog that slides over it. */
-function Sidebar(p: { s: State; many: boolean }) {
+function Sidebar(p: { s: State }) {
   const go = useGo(), [old, setOld] = createSignal(false)
   const service = useMachine(dialog.machine, () => ({ id: 'sidebar', open: drawer(), 'aria-label': 'Sessions', preventScroll: false, onOpenChange: (e: { open: boolean }) => setDrawer(e.open) })), box = createMemo(() => dialog.connect(service, normalizeProps))
   const content = createMemo(() => { const x = box().getContentProps(); return box().open ? x : { id: x.id, 'aria-label': 'Sessions' } })
@@ -179,7 +183,42 @@ function Sidebar(p: { s: State; many: boolean }) {
   const live = createMemo(() => { const l = new Map<string, number>(); for (const t of p.s.threads) if (!t.archived) { const k = t.projectId ?? HOME; l.set(k, Math.max(l.get(k) ?? 0, t.updatedAt)) } return l })
   const order = createMemo(() => { const at = (x: ProjectView | null) => Math.max(live().get(x?.id ?? HOME) ?? 0, x?.empty ? x.createdAt : 0); return [...p.s.projects.filter((x) => x.empty || live().has(x.id)), ...(live().has(HOME) ? [null] : [])].sort((a, b) => at(b) - at(a)) })
   const open = (x: 'machines' | 'usage' | 'user' | 'find') => { setDrawer(false); setSheet(x) }
-  const List = (g: { of: string }) => <For each={groups().get(g.of)}>{(t) => { const kids = createMemo(() => nested(t)); return <div class="family"><Item t={t} s={p.s} many={p.many} kids={kids()} /><Show when={kids().length}><Kids of={t} n={kids().length}><For each={kids()}>{(x) => <Item t={x} s={p.s} many={p.many} up={t} />}</For></Kids></Show></div> }}</For>
+  const List = (g: { of: string }) => <For each={groups().get(g.of)}>{(t) => { const kids = createMemo(() => nested(t)); return <div class="family"><Item t={t} s={p.s} logins={logins()} kids={kids()} /><Show when={kids().length}><Kids of={t} n={kids().length}><For each={kids()}>{(x) => <Item t={x} s={p.s} logins={logins()} up={t} />}</For></Kids></Show></div> }}</For>
+  const logins = createMemo(() => new Set(p.s.threads.filter((t) => !t.archived).map((t) => loginColor(t.target.machineId, t.target.profileId))).size > 1)
+  // The project one is in, which stays the same on pages that belong to none.
+  const params = useParams(), keys = createMemo(() => order().map((x) => x?.id ?? HOME))
+  const cur = createMemo((was: string) => { const t = p.s.threads.find((t) => t.id === params.id) ?? (was ? undefined : p.s.threads.find((t) => t.id === local.get('last'))); return t ? t.projectId ?? HOME : p.s.projects.find((x) => x.id === params.id)?.id ?? was }, '')
+  const within = createMemo(() => Map.groupBy(p.s.threads.filter((t) => !t.archived), (t) => t.projectId ?? HOME)), needs = (k: string) => !!within().get(k)?.some((t) => t.waiting && !t.pinned)
+  /** Closed by the user, for as long as there is a reason for which it would be open. The next reason opens it again. */
+  const [shut, setShut] = createSignal(new Set<string>()), reason = (k: string) => k === cur() || needs(k) || keys().length === 1, isOpen = (k: string) => !shut().has(k) && (spreadOut().has(k) || reason(k))
+  createEffect(() => { const l = [...shut()].filter(reason); if (l.length < shut().size) setShut(new Set(l)) })
+  const fold = (k: string, on: boolean) => {
+    const l = new Set([...spreadOut()].filter((x) => x !== k && (x === HOME || p.s.projects.some((y) => y.id === x)))), c = new Set(shut()); c.delete(k); if (on) { if (!reason(k)) l.add(k) } else if (reason(k)) c.add(k)
+    batch(() => { setSpreadOut(l); setShut(c) }); local.set('projects', [...l].join(' '))
+  }
+  const letters = createMemo(() => tiles(p.s.projects)), nameOf = (x: ProjectView | null) => x?.name ?? 'No project'
+  /** What goes on in a project, the most urgent first. */
+  const sign = (k: string) => { const l = (within().get(k) ?? []).map((t) => stateOf(t, p.s).dot); return ['wait', 'bad', 'on pulse', 'on ring'].find((d) => l.includes(d)) ?? '' }
+  /** The session that speaks for a folded project: one that needs an answer, or else works, or else is the latest. */
+  const lead = (k: string, l = groups().get(k) ?? []) => { const at = (t: ThreadSummary) => { const k = [t, ...nested(t)]; return k.some((x) => x.waiting) ? 0 : k.some((x) => x.run) ? 1 : 2 }; return [...l].sort((a, b) => at(a) - at(b) || b.updatedAt - a.updatedAt)[0] }
+  const Tile = (g: { x: ProjectView | null; quiet?: boolean }) => { const d = () => g.quiet ? '' : sign(g.x?.id ?? HOME); return <span class="ptile" aria-hidden="true"><Show when={g.x} fallback={<Icon n="home" />}>{letters().get(g.x!.id)}</Show><Show when={d()}><span class={'dot ' + d()} /></Show></span> }
+  const Add = (g: { x: ProjectView | null }) => <A class="btn icon pnew" end href={g.x ? '/p/' + g.x.id : '/new/home'} aria-label={g.x ? `Start a session in ${g.x.name}` : 'Start a session without a project'} title={g.x ? `New session in ${g.x.name}` : 'New session without a project'} onClick={() => setDrawer(false)}><Icon n="plus" /></A>
+  const Project = (g: { x: ProjectView | null }) => {
+    const x = g.x, k = x?.id ?? HOME, first = createMemo(() => lead(k)), /** Its session is open already, so only the project opens. */ again = () => { if (first() && first()!.id === params.id) fold(k, true) }, more = () => (groups().get(k)?.length ?? 0) - 1
+    return <div role="group" aria-label={nameOf(x)} class="project" classList={{ open: isOpen(k), cur: k === cur() && isOpen(k) }}>
+      <Show when={isOpen(k)} fallback={<div class="phead"><button class="tip" aria-expanded="false" aria-label={`Show the sessions of ${nameOf(x)}`} title="Show its sessions" onClick={() => fold(k, true)}><Tile x={x} /></button>
+        <A class="btn lead" end href={first() ? '/s/' + first()!.id : x ? '/p/' + x.id : '/new/home'} onPointerDown={(e: PointerEvent) => { if (e.pointerType === 'mouse' && !e.button) again() }} onClick={() => { again(); setDrawer(false) }}><b class="clip">{nameOf(x)}</b><small class="clip">{first() ? plain(first()!.title) : x?.empty ? 'No sessions yet' : 'Its sessions are pinned'}</small></A>
+        <span class="meta"><Show when={more() > 0} fallback={first() && since(first()!.updatedAt)}><span title={`${more() + 1} sessions`}>+{more()}</span></Show></span><Add x={x} /></div>}>
+        <div class="phead"><button class="tip wide" aria-expanded="true" title={x?.path || undefined} onClick={() => fold(k, false)}><Tile x={x} quiet /><b class="clip">{nameOf(x)}</b></button>
+          <Show when={x}>{(x) => <><Show when={x().place !== 'box'}><A class="btn icon more" href={`/p/${x().id}/branches`} aria-label={`Branches of ${x().name}`} title="Branches" onClick={() => setDrawer(false)}><Icon n="branch" /></A></Show><button class="icon more" aria-label={`Settings of ${x().name}`} title="Project settings" onClick={() => { setDrawer(false); setEdited(x().id) }}><Icon n="cog" /></button></>}</Show><Add x={x} /></div>
+        <Show when={x?.empty}><p class="mut none">No sessions yet.</p></Show><List of={k} /></Show></div>
+  }
+  const online = () => p.s.machines.filter((m) => m.online).length, planned = () => p.s.schedules.filter((x) => x.enabled).length
+  /** What is not about one session, at the bottom of the sidebar and of what is left when it is hidden. */
+  const Tools = () => <><A class="btn icon" href="/worktrees" aria-label="Worktrees" title="Worktrees" onClick={() => setDrawer(false)}><Icon n="branch" /></A>
+    <A class="btn icon" href="/schedules" aria-label={`Schedules, ${planned()} active`} title={`Schedules · ${planned()} active`} onClick={() => setDrawer(false)}><Icon n="clock" /></A>
+    <button class="icon" title={`Machines · ${online()} online`} onClick={() => open('machines')}><Icon n="host" /><span class="sr">Machines, {online()} online</span></button></>
+  const Me = () => <button class="me" aria-label={p.s.me.name} title={p.s.me.name} onClick={() => open('user')}><span>{[...p.s.me.name.trim()][0]?.toUpperCase() ?? '?'}</span></button>
   // With a mouse, a page opens when the button goes down, and resting on a session fetches it. The click that follows has nothing left to do.
   let went: Element | null = null, rest = 0
   const link = (e: Event) => (e.target as Element).closest<HTMLAnchorElement>('a[href]')
@@ -190,22 +229,20 @@ function Sidebar(p: { s: State; many: boolean }) {
     el.addEventListener('pointerover', (e) => { clearTimeout(rest); const id = link(e)?.pathname.match(/^\/s\/(.+)/)?.[1]; if (id) rest = window.setTimeout(() => void preload(id), 50) })
     el.addEventListener('pointerleave', () => clearTimeout(rest)); onCleanup(() => clearTimeout(rest))
   }
-  return <><Show when={drawer()}><div {...box().getBackdropProps()} class="scrim" /></Show><aside {...content()} ref={quick}>
-    <div class="row brand"><img src="/favicon.svg" alt="" width="22" height="22" />JibJarb<button class="icon push desk" aria-label="Hide sidebar" title="Hide sidebar" onClick={() => { setFolded(true); local.set('folded', '1') }}><Icon n="panel" /></button></div>
-    <A class="btn item" href="/new" onClick={() => setDrawer(false)}><Icon n="plus" />New session</A>
-    <A class="btn item" href="/new-project" onClick={() => setDrawer(false)}><Icon n="folder" />New project</A>
-    <button class="item" title={`Search (${KEY.find}, or Shift twice)`} onClick={() => open('find')}><Icon n="search" />Search<kbd class="meta desk">{KEY.find}</kbd></button>
+  return <><Show when={drawer()}><div {...box().getBackdropProps()} class="scrim" /></Show>
+    <Show when={folded()}><nav class="strip desk" aria-label="Projects"><button class="icon logo" aria-label="Show sidebar" title="Show sidebar" onClick={() => hide(false)}><img src="/favicon.svg" alt="" width="24" height="24" /><Icon n="panel" /></button>
+      <button class="icon" aria-label="Search" title={`Search (${KEY.find}, or Shift twice)`} onClick={() => open('find')}><Icon n="search" /></button><A class="btn icon" end href="/new" aria-label="New session" title="New session"><Icon n="plus" /></A>
+      <div class="all"><For each={order()}>{(x) => { const k = x?.id ?? HOME, first = () => lead(k, within().get(k)); return <A class="btn" classList={{ cur: k === cur() }} href={first() ? '/s/' + first()!.id : '/p/' + k} aria-label={nameOf(x)} title={`${nameOf(x)}${first() ? '\n' + plain(first()!.title) : ''}${first() && stateOf(first()!, p.s).word ? '\n' + stateOf(first()!, p.s).word : ''}`}><Tile x={x} /></A> }}</For></div>
+      <Tools /><Show when={accounts().length}><button class="icon" aria-label="Usage" title="Usage" onClick={() => open('usage')}><Icon n="gauge" /></button></Show><Me /></nav></Show>
+    <aside {...content()} ref={quick}>
+    <div class="row brand"><img src="/favicon.svg" alt="" width="22" height="22" />JibJarb<button class="icon push desk" aria-label="Hide sidebar" title="Hide sidebar" onClick={() => hide(true)}><Icon n="panel" /></button></div>
+    <div class="begin"><button class="seek" title={`Search (${KEY.find}, or Shift twice)`} onClick={() => open('find')}><Icon n="search" />Search<kbd class="desk">{KEY.find}</kbd></button><A class="btn primary" end href="/new" aria-label="New session" title="New session" onClick={() => setDrawer(false)}><Icon n="plus" />New</A></div>
     <nav class="list" aria-label="Session list"><Show when={groups().has('Pinned')}><div class="label"><span class="clip">Pinned</span></div><List of="Pinned" /></Show>
-      <For each={order()}>{(x) => !x ? <div role="group" aria-label="No project"><div class="label project"><span class="clip">No project</span><A class="btn icon" end href="/new/home" aria-label="Start a session without a project" title="New session without a project" onClick={() => setDrawer(false)}><Icon n="plus" /></A></div><List of={HOME} /></div> : <div role="group" aria-label={x.name}><div class="label project"><span class="clip" title={x.path || x.name}>{x.name}</span><Show when={x.place !== 'box'}><A class="btn icon more" href={`/p/${x.id}/branches`} aria-label={`Branches of ${x.name}`} title="Branches" onClick={() => setDrawer(false)}><Icon n="branch" /></A></Show><button class="icon more" aria-label={`Settings of ${x.name}`} title="Project settings" onClick={() => { setDrawer(false); setEdited(x.id) }}><Icon n="cog" /></button><A class="btn icon" end href={'/p/' + x.id} aria-label={`Start a session in ${x.name}`} title={`New session in ${x.name}`} onClick={() => setDrawer(false)}><Icon n="plus" /></A></div>
-        <Show when={x.empty}><p class="mut none">No sessions yet.</p></Show><List of={x.id} /></div>}</For>
+      <For each={order()}>{(x) => <Project x={x} />}</For>
       <Show when={groups().has('Archived')}><div class="label"><span class="clip">Archived</span></div><List of="Archived" /></Show>
       <Show when={!groups().size && !order().length}><p class="mut none">No sessions yet.</p></Show>
-      <Show when={p.s.threads.some((t) => t.archived)}><button class="item mut" onClick={() => setOld(!old())}>{old() ? 'Hide archived' : 'Show archived'}</button></Show></nav>
-    <A class="btn item" href="/worktrees" onClick={() => setDrawer(false)}><Icon n="branch" />Worktrees</A>
-    <A class="btn item" href="/schedules" onClick={() => setDrawer(false)}><Icon n="clock" />Schedules<Show when={p.s.schedules.filter((x) => x.enabled).length}>{(n) => <span class="meta">{n()} active</span>}</Show></A>
-    <Show when={accounts().length}><button class="item" onClick={() => open('usage')}><Icon n="gauge" />Usage</button><Gauges onOpen={() => open('usage')} /></Show>
-    <button class="item" onClick={() => open('machines')}><Icon n="host" />Machines<span class="meta">{p.s.machines.filter((m) => m.online).length} online</span></button>
-    <button class="item" onClick={() => open('user')}><Icon n="agent" /><span class="clip">{p.s.me.name}</span></button>
+      <div class="ends"><A class="btn quiet" href="/new-project" onClick={() => setDrawer(false)}><Icon n="plus" />New project</A><Show when={p.s.threads.some((t) => t.archived)}><button class="quiet push" onClick={() => setOld(!old())}>{old() ? 'Hide archived' : 'Show archived'}</button></Show></div></nav>
+    <div class="tools"><Tools /><Show when={accounts().length}><button class="icon" aria-label="Usage" title="Usage" onClick={() => open('usage')}><Icon n="gauge" /></button><Gauges onOpen={() => open('usage')} /></Show><Me /></div>
   </aside></>
 }
 /** How many sub-sessions a session has, which shows and hides them. */
@@ -213,18 +250,32 @@ function Kids(p: { of: ThreadSummary; n: number; children: JSX.Element }) {
   const id = createUniqueId(), service = useMachine(collapsible.machine, () => ({ id, open: spread().has(p.of.id), onOpenChange: (e: { open: boolean }) => spreads(p.of.id, e.open) })), fold = createMemo(() => collapsible.connect(service, normalizeProps))
   return <div {...fold().getRootProps()} class="kids"><button {...fold().getTriggerProps()} class="count" aria-label={`${p.n} sub-session${p.n === 1 ? '' : 's'} of ${p.of.title}`} title={fold().open ? 'Hide sub-sessions' : 'Show sub-sessions'}>{p.n}<Icon n="chev" /></button><div {...fold().getContentProps()}><Show when={fold().visible}>{p.children}</Show></div></div>
 }
+/** A title is often the start of a message, which may be a heading. */
+const plain = (title: string) => title.replace(/^#+\s+/, '')
+const since = (at: number) => ago(at).replace(' ago', '').replace('just now', 'now')
+/** What is worth saying about a session, which is nothing when it rests. `kids` are sub-sessions it speaks for. */
+function stateOf(t: ThreadSummary, s: State, kids: ThreadSummary[] = []): { word: string; dot: string; off: boolean } {
+  const off = !s.machines.find((m) => m.id === t.target.machineId)?.online, working = kids.filter((x) => x.run).length, say = (word: string, dot: string) => ({ word, dot, off })
+  if (t.waiting || kids.some((x) => x.waiting)) return say('Needs your answer', 'wait')
+  if (off && (t.run || working)) return say('Offline', 'bad')
+  if (t.run) return t.run.agents.length ? say(n(t.run.agents.length, 'agent'), 'on pulse') : t.run.background ? say('Background', 'on ring') : say('Running', 'on pulse')
+  if (working) return say(`${working} working`, 'on pulse')
+  if (t.resumes) return say('Continues', 'on ring')
+  return ['failed', 'interrupted', 'rejected', 'quarantined'].includes(t.lastStatus ?? '') ? say('Failed', 'fail') : say('', '')
+}
 /** A session in the sidebar. `up` is the one it is listed under; `kids` are those under it, for which it speaks while they are hidden. */
-function Item(p: { t: ThreadSummary; s: State; many: boolean; up?: ThreadSummary; kids?: ThreadSummary[] }) {
-  const t = p.t, off = () => !p.s.machines.find((m) => m.id === t.target.machineId)?.online, bad = () => ['failed', 'interrupted', 'rejected', 'quarantined'].includes(t.lastStatus ?? '') && !t.run && !t.resumes, params = useParams(), here = () => t.id === params.id
-  const hidden = () => spread().has(t.id) ? [] : p.kids ?? [], waiting = () => t.waiting || hidden().some((x) => x.waiting), working = () => hidden().filter((x) => x.run).length, within = () => hidden().some((x) => x.id === params.id)
-  const st = () => waiting() ? 'Needs you' : t.run ? (off() ? 'Offline' : t.run.agents.length ? n(t.run.agents.length, 'agent') : t.run.background ? 'Background' : 'Running') : working() ? off() ? 'Offline' : `${working()} working` : t.resumes ? 'Continues' : bad() ? 'Failed' : off() ? 'Offline' : p.many ? t.label.machine : ago(t.updatedAt).replace(' ago', '').replace('just now', 'now')
-  const unread = createMemo(() => !here() && t.seq > (Number(local.get(seenKey(t.id))) || Infinity)), dot = () => waiting() ? 'wait' : t.run || working() ? (off() ? 'bad' : t.run?.background ? 'on' : 'on pulse') : unread() && !p.up ? 'on' : ''
+function Item(p: { t: ThreadSummary; s: State; /** More than one login is in use, so each has its color. */ logins: boolean; up?: ThreadSummary; kids?: ThreadSummary[] }) {
+  const t = p.t, params = useParams(), here = () => t.id === params.id, hidden = () => spread().has(t.id) ? [] : p.kids ?? [], within = () => hidden().some((x) => x.id === params.id), st = createMemo(() => stateOf(t, p.s, hidden()))
+  // What it does now is only known of the open one.
+  const word = () => { const d = here() && st().word === 'Running' && doing(log(t.id).events); return d ? cap(d.what) : st().word }, tone = () => st().dot === 'wait' ? ' warn-t' : st().dot === 'fail' ? ' del-t' : ''
+  const unread = createMemo(() => !here() && t.seq > (Number(local.get(seenKey(t.id))) || Infinity))
   const archive = () => { const archived = !t.archived; void api('PATCH', `/api/threads/${t.id}`, { archived }).then(() => tell(!archived ? 'Back in the list.' : 'Archived. “Show archived” brings it back.'), (e) => tell(e.message)) }
-  const Dot = () => <Show when={dot()}><span class={'dot ' + dot()} /></Show>
-  return <div class="entry"><A class={'btn item' + (p.up ? ' sub' : '') + (unread() ? ' unread' : '') + (within() ? ' within' : '')} href={'/s/' + t.id} onClick={() => setDrawer(false)} title={`${t.title}\n${system(t) ? `System session: works directly on ${t.label.machine}\n` : ''}${t.worktree ? `Worktree on ${branchNow(t, p.s.machines.find((m) => m.id === t.target.machineId)) ?? 'no branch'}\n` : ''}${cap(t.label.adapter)} · ${t.label.profile}\n${t.label.machine} · ${ago(t.updatedAt)}${waiting() ? `\n${KEY.waiting} goes to the next one that needs you` : ''}`}>
+  const Dot = () => <Show when={st().dot && st().dot !== 'fail'}><span class={'dot ' + st().dot} /></Show>
+  return <div class="entry"><A class={'btn item' + (p.up ? ' sub' : '') + (unread() ? ' unread' : '') + (within() ? ' within' : '')} href={'/s/' + t.id} onClick={() => setDrawer(false)} title={`${t.title}\n${system(t) ? `System session: works directly on ${t.label.machine}\n` : ''}${t.worktree ? `Worktree on ${branchNow(t, p.s.machines.find((m) => m.id === t.target.machineId)) ?? 'no branch'}\n` : ''}${cap(t.label.adapter)} · ${t.label.profile}\n${t.label.machine} · ${ago(t.updatedAt)}${st().dot === 'wait' ? `\n${KEY.waiting} goes to the next one that needs you` : ''}`}>
       {/* A sub-session only says what is out of the ordinary: another login than its parent, and that it works, waits or failed. */}
-      <Show when={p.up?.target.profileId !== t.target.profileId || p.up?.target.machineId !== t.target.machineId}><Swatch color={loginColor(t.target.machineId, t.target.profileId)} /></Show><Show when={!p.up}><Dot /></Show><Show when={t.scheduled}><Icon n="clock" /></Show><Show when={t.worktree && !p.up}><Icon n="branch" /></Show><Show when={system(t)}><span class="on-host"><Icon n="host" /><span class="sr">System session: </span></span></Show><span class="clip">{t.title}<Show when={unread()}><span class="sr"> (new activity)</span></Show></span>
-      <span class={'meta clip' + (waiting() ? ' warn-t' : bad() && !working() ? ' del-t' : '')}><Show when={p.up && !t.waiting && !bad()} fallback={st()}><Dot /><Show when={t.run}><span class="sr">{st()}</span></Show></Show></span></A>
+      <span class="ln"><Show when={p.logins && (p.up?.target.profileId !== t.target.profileId || p.up?.target.machineId !== t.target.machineId)}><Swatch color={loginColor(t.target.machineId, t.target.profileId)} /></Show><Show when={t.scheduled}><Icon n="clock" /></Show><Show when={system(t)}><span class="on-host"><Icon n="host" /><span class="sr">System session: </span></span></Show><span class="clip">{plain(t.title)}<Show when={unread()}><span class="sr"> (new activity)</span></Show></span>
+        <span class={'meta clip' + (p.up ? tone() : '')}><Show when={p.up && st().word} fallback={st().off && !st().word ? 'Offline' : since(t.run?.startedAt ?? t.updatedAt)}><Show when={st().dot === 'wait' || st().dot === 'fail'} fallback={<><Dot /><span class="sr">{st().word}</span></>}>{st().dot === 'wait' ? 'Needs you' : 'Failed'}</Show></Show></span></span>
+      <Show when={!p.up && st().word}><span class="ln says"><Dot /><span class={'word' + tone()}>{word()}</span><span class="clip">{t.label.machine}</span></span></Show></A>
     {/* Its sub-sessions go along with it. What works stays in sight. On touch screens this is in the menu of the session. */}
     <Show when={!t.run && !p.kids?.some((x) => x.run)}><button class="icon" aria-label={`${t.archived ? 'Unarchive' : 'Archive'} ${t.title}`} title={t.archived ? 'Unarchive' : 'Archive'} onClick={archive}><Icon n={t.archived ? 'unarchive' : 'archive'} /></button></Show></div>
 }
@@ -260,7 +311,7 @@ function Thread(p: { s: State; t: ThreadSummary; nav: JSX.Element }) {
   const up = createMemo(() => t.parentId ? p.s.threads.find((x) => x.id === t.parentId) : undefined)
   let comp: ComposerHandle | undefined
   const last = () => log(t.id).events.at(-1)?.at, reuse = (x: string) => comp?.insert(x, true)
-  return <><header class="top session"><div class="row">{p.nav}<h1 class="clip grow" title={t.title}>{t.title}</h1>
+  return <><header class="top session"><div class="row">{p.nav}<h1 class="clip grow" title={t.title}>{plain(t.title)}</h1>
       <Show when={t.label.simulated}><span class="tag warn-t">Simulated</span></Show>
       <Previews t={t} m={m()} />
       <Show when={t.projectId || t.box}><button class="quiet" aria-label="Show changes" onClick={diff}><span class="phone-only"><Icon n="diff" /></span><span class="desk">Changes</span></button></Show>
