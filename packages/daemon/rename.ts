@@ -1,4 +1,4 @@
-// The app, its command and its service used to be called `sessions`. This moves a machine to the new names after an update. Folders keep theirs: logins, worktrees and running turns depend on them.
+// The app, its command and its service used to be called `sessions`. This moves a machine to the new names after an update. The settings folder is renamed in config.ts. The data folder keeps its name: conversations and worktrees are bound to their paths.
 import { existsSync, readFileSync, rmSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, join } from 'node:path'

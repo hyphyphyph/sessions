@@ -3,7 +3,7 @@
 import { afterAll, beforeAll, expect, test } from 'vitest'
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { until, world, type World } from './fixture.ts'
 const SYSTEMD = '/usr/lib/systemd/systemd', dist = join(import.meta.dirname, '../dist/download'), scope = `jibjarb-rename-${process.pid}.scope`
@@ -34,13 +34,15 @@ beforeAll(async () => {
   if (!able) return
   w = await world({ machines: ['snotrock'] }); const m = w.machines.snotrock!; home = m.dir; units = join(home, '.config/systemd/user'); served = join(w.dir, 'download'); bin = join(home, '.local/bin'); lib = join(home, '.local/lib/sessions/sessions.mjs')
   m.proc!.kill('SIGTERM'); await until('stopped', () => m.proc!.exitCode !== null)
+  // Its settings are where they were then, and nothing says so but the default.
+  const conf = join(home, '.config/sessions'), was = m.env.SESSIONS_CONFIG_DIR!; mkdirSync(join(conf, '..'), { recursive: true }); renameSync(was, conf); writeFileSync(join(conf, 'config.json'), readFileSync(join(conf, 'config.json'), 'utf8').replaceAll(was + '/', conf + '/')); delete m.env.SESSIONS_CONFIG_DIR
   const run = join(w.dir, 'run'), stubs = join(w.dir, 'stubs'), fake = join(w.dir, 'fake'), none = join(w.dir, 'none'); for (const d of [units, run, stubs, fake, none]) mkdirSync(d, { recursive: true, mode: 0o700 })
   for (const t of ['basic', 'default', 'shutdown']) writeFileSync(join(stubs, t + '.target'), `[Unit]\nDescription=${t}\nDefaultDependencies=no\n`)
   writeFileSync(join(fake, 'npm'), '#!/bin/sh\n'); chmodSync(join(fake, 'npm'), 0o755)
   env = { PATH: `${fake}:${process.env.PATH}`, HOME: home, LANG: 'C.UTF-8', XDG_RUNTIME_DIR: run, SYSTEMD_UNIT_PATH: `${units}:${stubs}`, SYSTEMD_ENVIRONMENT_GENERATOR_PATH: none, SYSTEMD_GENERATOR_PATH: none, SYSTEMD_LOG_LEVEL: 'info' }
   own = spawn('systemd-run', ['--user', '--scope', '--quiet', '--collect', '-p', 'Delegate=yes', `--unit=${scope}`, 'env', '-i', ...Object.entries(env).map(([k, v]) => `${k}=${v}`), 'sh', '-c', `dbus-daemon --session --nofork --nopidfile --address=unix:path=${run}/bus & exec ${SYSTEMD} --user --unit=default.target --log-target=console > ${w.dir}/systemd.log 2>&1`], { stdio: 'ignore' })
   await until('a systemd of its own', () => ctl('is-system-running') === 'running'); await until('its bus', () => existsSync(join(run, 'bus')))
-  old = process.env.OLD_CLIENT ?? join(w.dir, 'old.mjs'); if (!process.env.OLD_CLIENT) { cpSync(join(dist, 'sessions.mjs'), old); appendFileSync(old, '\n// old\n') }
+  old = process.env.OLD_CLIENT ?? join(w.dir, 'old.mjs'); if (!process.env.OLD_CLIENT) { cpSync(join(dist, 'sessions.mjs'), old); appendFileSync(old, '\n// old\n') } // that one renames the folder already at its first start
   cpSync(dist, served, { recursive: true }); w.cfg.DOWNLOAD_DIR = served; await publish(old)
 }, 60_000)
 afterAll(async () => {
@@ -50,10 +52,13 @@ afterAll(async () => {
 
 test.skipIf(!able)('an update replaces the service and the command, and a running turn goes on', async () => {
   before(); ctl('enable', '--now', 'sessions'); await on(hash(old)); expect(ctl('is-enabled', 'sessions')).toBe('enabled')
-  const id = await w.admin.start(await w.target('snotrock'), '!sleep 15000\n!say survived'); await until('running', async () => (await w.admin.thread(id)).run?.status === 'running')
+  const id = await w.admin.start(await w.target('snotrock'), '!sleep 15000\n!say survived\n!env'); await until('running', async () => (await w.admin.thread(id)).run?.status === 'running'); const conf = join(home, '.config'); if (process.env.OLD_CLIENT) expect(existsSync(join(conf, 'jibjarb'))).toBe(false)
   await publish(join(dist, 'sessions.mjs')); await on(hash(join(dist, 'sessions.mjs'))); await until('replaced', () => !existsSync(join(bin, 'sessions')))
   moved(); expect(ctl('is-enabled', 'jibjarb')).toBe('enabled'); expect((await machine()).update).toBeFalsy(); expect((await w.admin.thread(id)).run?.status).toBe('running')
   expect(await w.admin.idle(id).catch(() => w.admin.idle(id))).toBe('completed'); expect(await w.admin.text(id)).toContain('survived'); expect((await w.admin.events(id)).filter((e) => e.body.type === 'user_message')).toHaveLength(1)
+  // The settings have the new name too. The turn went on with the old path, the next one has the new path and the same conversation.
+  expect(readlinkSync(join(conf, 'sessions'))).toBe('jibjarb'); expect(JSON.parse(readFileSync(join(conf, 'jibjarb/config.json'), 'utf8')).profiles.map((p: any) => p.configDir)).toEqual(['personal', 'work', 'codex'].map((x) => join(conf, 'jibjarb/profiles', x)))
+  if (process.env.OLD_CLIENT) expect(await w.admin.text(id)).toContain(join(conf, 'sessions/profiles/personal')); await w.admin.say(id, '!env'); await until('second turn', async () => (await w.admin.text(id)).includes('turn 2')); await w.admin.idle(id); expect(await w.admin.text(id)).toContain(join(conf, 'jibjarb/profiles/personal'))
   // It starts again by itself, also with a release from before, should the hub go back to one.
   const pid = ctl('show', '-p', 'MainPID', '--value', 'jibjarb'); await publish(old); await on(hash(old)); expect(ctl('is-active', 'jibjarb')).toBe('active'); expect(ctl('show', '-p', 'MainPID', '--value', 'jibjarb')).not.toBe(pid)
   const two = await w.admin.start(await w.target('snotrock'), '!say still here'); expect(await w.admin.idle(two)).toBe('completed')

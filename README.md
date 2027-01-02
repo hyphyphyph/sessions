@@ -4,7 +4,7 @@ Run Claude Code and Codex on your own Linux machines and pick the conversation u
 
 At every prompt you see the machine, provider and login that will receive it. JibJarb never switches login by itself.
 
-The app used to be called Sessions. With the update to the new name, each machine replaces the `sessions` command and service by `jibjarb` on its own. Folders and branches keep `sessions` in their names, and so do the `SESSIONS_` variables.
+The app used to be called Sessions. With the update to the new name, each machine replaces the `sessions` command and service by `jibjarb` on its own. The settings folder becomes `~/.config/jibjarb`; `~/.config/sessions` stays as a link to it, because turns that are running and older versions use that path. The data folder `~/.local/share/sessions` and branches keep their names, since conversations and worktrees are bound to them, and so do the `SESSIONS_` variables.
 
 ## Try it locally
 

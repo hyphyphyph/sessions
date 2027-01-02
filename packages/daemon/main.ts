@@ -7,7 +7,7 @@ import { basename, join } from 'node:path'
 import { parseArgs } from 'node:util'
 import { AdapterName, Id } from '../protocol/index.ts'
 import { sweep } from './branches.ts'
-import { CONFIG_DIR, DATA_DIR, expand, loadConfig, loadCredential, LocalProfile, saveConfig, saveCredential, VERSION, watchConfig } from './config.ts'
+import { CONFIG_DIR, DATA_DIR, expand, loadConfig, loadCredential, LocalProfile, moveConfig, saveConfig, saveCredential, VERSION, watchConfig } from './config.ts'
 import { baseEnv, exec, profileEnv, quiesce } from './env.ts'
 import { branch, identity, toplevel } from './git.ts'
 import { Link } from './link.ts'
@@ -33,6 +33,7 @@ const HELP = `jibjarb ${VERSION} - connect this machine to a JibJarb hub
 const die = (m: string): never => { console.error(m); process.exit(1) }
 
 const { values: o, positionals: [cmd, a1, a2] } = parseArgs({ allowPositionals: true, options: { name: { type: 'string' }, adapter: { type: 'string' }, label: { type: 'string' }, dir: { type: 'string' }, command: { type: 'string' }, permission: { type: 'string' }, 'api-key': { type: 'boolean' }, simulated: { type: 'boolean' }, live: { type: 'boolean' }, help: { type: 'boolean', short: 'h' } } })
+if (cmd === 'run') moveConfig()
 const cfg = loadConfig()
 
 async function post(hub: string, path: string, body: unknown) {
