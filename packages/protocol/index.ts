@@ -148,6 +148,7 @@ const Build = z.string().regex(/^[0-9a-f]{64}$/)
 export const Inventory = z.object({ hostname: z.string().max(255), osUser: z.string().max(64), daemonVersion: z.string().max(40), profiles: z.array(Profile).max(50), checkouts: z.array(Checkout).max(500),
   /** Where new projects are created. Absent when the folder is missing and on daemons that predate finding projects. */
   folder: z.string().max(4096).optional(),
+  /** Asks for `access`, and can send and receive boxes. */ access: z.boolean().optional(), moves: z.boolean().optional(),
   /** The home directory. Absent on daemons that cannot run sessions without a project. */
   home: z.string().max(4096).optional(),
   /** SHA-256 of the running client, and whether it can update itself. Absent on daemons that predate updates. */
@@ -219,9 +220,21 @@ export type SubMerge = { status: 'merged' | 'empty' | 'conflict' | 'left'; head:
 export const SubAsk = z.discriminatedUnion('tool', [
   z.object({ tool: z.literal('start_subsessions'), input: z.object({ tasks: z.array(z.object({ name: z.string().trim().min(1).max(80), prompt: z.string().trim().min(1).max(50_000) })).min(1).max(20), ignore_uncommitted: z.boolean().optional() }) }),
   z.object({ tool: z.literal('list_subsessions'), input: z.object({}) }),
+  /** Not a tool of the agent: the process of a turn in a box asks for it by itself. The answer is an `Access` as JSON. */
+  z.object({ tool: z.literal('access'), input: z.object({}) }),
   z.object({ tool: z.literal('message_subsession'), input: z.object({ name: z.string().trim().min(1).max(200), text: z.string().trim().min(1).max(50_000) }) }),
 ])
 export type SubAsk = z.infer<typeof SubAsk>
+/** What Git in a box may use, as the hub gives it to the process of a turn. It is kept in memory there, never written to a disk or a log, except for the tokens, which end by themselves. */
+export const Access = z.object({
+  /** ed25519 keys as PKCS#8 in base64. The box can only have something signed with them. */
+  keys: z.array(z.object({ name: z.string().max(100), key: z.string().max(1000) })).max(10),
+  /** One token can be for several repositories, but only of one account. */
+  github: z.array(z.object({ /** owner/name, in lower case. */ repos: z.array(z.string().max(300)).max(500), token: z.string().max(10_000), until: z.number() })).max(30),
+  /** What the user should know, such as a repository that GitHub access does not include. */
+  notes: z.array(z.string().max(500)).max(30),
+})
+export type Access = z.infer<typeof Access>
 
 /** Attached files that are not images, in base64. */
 const Files = z.array(z.object({ name: z.string().max(200), data: z.string() })).max(LIMITS.images)
@@ -279,6 +292,12 @@ export const Rpc = {
   'box.stop': z.object({ thread: Id }),
   /** Deletes the boxes of all other sessions that are not running and would lose nothing. */
   'box.keep': z.object({ threads: z.array(Id).max(100_000) }),
+  /** What `box.send` would send, about. */
+  'box.look': z.object({ thread: Id }),
+  /** Packs the box of a session and sends it to the hub: `PUT /api/daemon/moves/<move>`. The box stays as it is. */
+  'box.send': z.object({ thread: Id, move: Id }),
+  /** Fetches it with `GET` from there into a new box, in place of one that is left here from before. */
+  'box.receive': z.object({ thread: Id, move: Id, box: BoxSpec }),
   'profiles.check': z.object({}),
   'daemon.update': z.object({}),
 } as const
@@ -318,6 +337,9 @@ export type RpcResult = {
   'box.delete': { gone: boolean; /** What would be lost. */ repos: BoxRepo[] }
   'box.stop': { ok: true }
   'box.keep': { ok: true }
+  'box.look': { bytes: number; /** Folders that stay behind because they can be made again, such as node_modules. */ left: string[] }
+  'box.send': { bytes: number; sha256: string }
+  'box.receive': { bytes: number; sha256: string }
   'profiles.check': { ok: true }
   'daemon.update': { ok: true }
 }
@@ -345,7 +367,7 @@ export const ToHub = z.discriminatedUnion('t', [
 export type ToHub = z.infer<typeof ToHub>
 export const ToDaemon = z.discriminatedUnion('t', [
   PipeOpen, PipeData, PipeSeen, PipeEnd,
-  z.object({ t: z.literal('welcome'), protocol: z.number(), machineId: Id, build: Build.optional(), /** This hub accepts image events. */ images: z.boolean().optional(), /** This hub knows sub-sessions. */ subs: z.boolean().optional(), /** And `background`. */ background: z.boolean().optional(), /** And `agents`. */ agents: z.boolean().optional() }),
+  z.object({ t: z.literal('welcome'), protocol: z.number(), machineId: Id, build: Build.optional(), /** This hub accepts image events. */ images: z.boolean().optional(), /** This hub knows sub-sessions. */ subs: z.boolean().optional(), /** And `background`. */ background: z.boolean().optional(), /** And `agents`. */ agents: z.boolean().optional(), /** And the ask `access`. */ access: z.boolean().optional() }),
   z.object({ t: z.literal('answer'), id: Id, ok: z.boolean(), text: z.string().max(200_000) }),
   z.object({ t: z.literal('ack'), upTo: z.number() }),
   z.object({ t: z.literal('term_in'), owner: Id, data: TermIn }),
@@ -382,10 +404,17 @@ export type RunStatus = 'dispatching' | 'running' | 'unknown' | 'rejected' | 'qu
 export const Place = z.enum(['box', 'machine'])
 export type Place = z.infer<typeof Place>
 /** What new sessions in a project start with. A session may use something else and still belong to it. */
+/** How a user's boxes reach Git repositories. */
+export type GitView = {
+  /** The key of the user, for any host. The same on all machines. */ publicKey: string
+  github: { /** Whether an administrator has set JibJarb up at GitHub. */ app: boolean; /** The name there. Null is not connected. */ login: string | null; /** Where to choose repositories, null without an app. */ installUrl: string | null; /** Why it does not work at the moment. */ problem: string | null }
+}
+export type GitHubRepo = { /** owner/name */ name: string; url: string; private: boolean; /** Whether the user may push to it. */ push: boolean; updatedAt: number }
+
 export type ProjectView = {
   id: string; name: string; /** Shared by all clones of the repository. */ key: string; createdAt: number; machineId: string; checkoutId: string; path: string
   /** Null leaves the choice to the session. */ profileId: string | null; model: string | null; permission: Permission | null; /** New sessions get a worktree of their own. */ worktree: boolean; /** Run in a new worktree. */ setup: string; /** Ignored files a new worktree gets, one on each line. */ copy: string; /** How many sub-sessions of one session work at a time. */ parallel: number; /** Has no sessions, so it can be removed. */ empty: boolean
-  /** Where its sessions run: each in a box of its own, or directly on the machine. */ place: Place; /** Cloned into each box. */ repos: string[]; /** Null is the one that comes with JibJarb. */ image: string | null; /** The logins its boxes get. Null is all of the machine. */ logins: string[] | null
+  /** Where its sessions run: each in a box of its own, or directly on the machine. */ place: Place; /** Cloned into each box. */ repos: string[]; /** Null is the one that comes with JibJarb. */ image: string | null; /** The logins its boxes get. Null is all of the machine. */ logins: string[] | null; /** Has an SSH key of its own, which its boxes get instead of the one of the user. */ ownKey: boolean
 }
 /** One task of a session that was split up. `left`: done, but not merged. Without a session it has not started, or the session was deleted. */
 export type Pending = { id: string; text: string; attachments: Attachment[]; /** Why it was not sent. */ paused: string | null; /** The agent has it and reads it at its next step. */ given: boolean }
@@ -401,7 +430,7 @@ export type MachineView = { id: string; name: string; online: boolean; revoked: 
   update: { state: UpdateState['state'] | 'manual'; error?: string } | null }
 export type HandoffPreview = {
   id: string; mode: 'native' | 'portable'; sameHost: boolean; from: TargetLabel; to: TargetLabel; blockers: string[]; context: string; omitted: string[]
-  inspection: Inspection | null; destination: string; crosses: string[]
+  inspection: Inspection | null; destination: string; crosses: string[]; /** Of a box that moves to another machine: its size, and the folders that stay behind because they can be made again. */ box?: { bytes: number; left: string[] }
 }
 export type ToBrowser =
   | { t: 'events'; threadId: string; events: ThreadEvent[]; caughtUp?: boolean; /** Only the recent part was asked for, and there is more before it. */ more?: boolean }

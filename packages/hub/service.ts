@@ -3,6 +3,7 @@ import type { WebSocket } from 'ws'
 import { BOX, BOX_HOME, boxOf, effortsOf, HOME, ImageName, imageType, inBox, isImage, LIMITS, RepoUrl, type Attachment, type BoxRepo, type BoxSpec, type ImageType, type Pending, type Checkout, type Mode, type Permission, type Profile } from '../protocol/index.ts'
 import type { BranchDelete, DaemonEvent, EventBody, FromBrowser, HandoffPreview, Inspection, Inventory, MachineView, Made, ProjectView, RunOutcome, ScheduleEdit, ScheduleRun, ScheduleTarget, ScheduleView, Target, TargetLabel, ThreadEvent, ThreadSummary, ToBrowser, ToHub, WorktreeDelete, WorktreeList } from '../protocol/index.ts'
 import type { Config } from './config.ts'
+import { GitAccess } from './access.ts'
 import { Previews } from './previews.ts'
 import type { Db, Q } from './db.ts'
 import { Links, RemoteError, UncertainError } from './links.ts'
@@ -56,9 +57,10 @@ export class Service {
   subs: Subs
   restarts: Restarts
   previews: Previews
+  access: GitAccess
   clients = new Set<Client>()
   constructor(private cfg: Config, public db: Db) {
-    this.previews = new Previews(cfg, db, () => this.links)
+    this.previews = new Previews(cfg, db, () => this.links); this.access = new GitAccess(cfg, db)
     this.subs = new Subs(this, db); this.restarts = new Restarts(this, db)
     this.links = new Links({
       inventory: async (id, inv, back) => {
@@ -74,7 +76,7 @@ export class Service {
       },
       terminal: (id, m) => this.fromTerminal(id, m),
       pipe: (id, m) => this.previews.fromMachine(id, m),
-      ask: (id, m) => void this.subs.ask(id, m.runId, m.ask).then((text) => ({ ok: true, text }), (e) => { if (!e.status) console.error('sub-sessions:', e.message); return { ok: false, text: e.status ? e.message : 'Something went wrong on the hub.' } }).then((a) => this.links.tell(id, { t: 'answer', id: m.id, ...a })),
+      ask: (id, m) => void (m.ask.tool === 'access' ? this.access.ask(id, m.runId) : this.subs.ask(id, m.runId, m.ask)).then((text) => ({ ok: true, text }), (e) => { if (!e.status) console.error('sub-sessions:', e.message); return { ok: false, text: e.status ? e.message : 'Something went wrong on the hub.' } }).then((a) => this.links.tell(id, { t: 'answer', id: m.id, ...a })),
       events: (id, ev) => this.ingest(id, ev),
     }, cfg.RPC_TIMEOUT_MS)
   }
@@ -362,7 +364,7 @@ export class Service {
   async projects(user: string): Promise<ProjectView[]> {
     const rows = await this.db.rows(`select * from (select p.*, exists(select 1 from machine_access a where a.user_id=$1 and a.machine_id=p.machine_id) as granted,
         exists(select 1 from threads t where t.parent=p.id and ${VISIBLE}) as seen, not exists(select 1 from threads t where t.parent=p.id) as empty from projects p where p.owner=$1) x where granted or seen order by name`, [user])
-    return rows.map((p) => ({ id: p.id, name: p.name, key: p.key, createdAt: p.created_at, machineId: p.machine_id, checkoutId: p.checkout_id, path: p.granted ? p.path : '', profileId: p.profile_id, model: p.model, permission: p.permission, worktree: p.worktree, setup: p.setup, copy: p.copy, parallel: p.parallel, empty: p.empty, place: p.place, repos: p.repos, image: p.image, logins: p.logins }))
+    return rows.map((p) => ({ id: p.id, name: p.name, key: p.key, createdAt: p.created_at, machineId: p.machine_id, checkoutId: p.checkout_id, path: p.granted ? p.path : '', profileId: p.profile_id, model: p.model, permission: p.permission, worktree: p.worktree, setup: p.setup, copy: p.copy, parallel: p.parallel, empty: p.empty, place: p.place, repos: p.repos, image: p.image, ownKey: false, logins: p.logins }))
   }
   private async project(user: string, id: string) { return (await this.projects(user)).find((p) => p.id === id) ?? fail(404, 'This project does not exist or is no longer available to you.') }
   /** The project a folder belongs to: the one that has it as its default, or one for the same repository on another machine. Otherwise a new one. Without `start` the user asked for a project in this very folder. */

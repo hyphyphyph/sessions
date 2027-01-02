@@ -22,7 +22,7 @@ Before it exists, the checkout in `Target` is `BOX`. The hub stores `boxOf(threa
 - `keep-id` makes files in the home belong to the daemon's user, and processes in the box have that user's id on the host. So the scan of `/proc` in `env.ts` (`quiesce`) finds and ends them, if `SESSIONS_RUN_ID` is given to them with `exec -e`. Killing the `podman exec` client does NOT end the process in the box.
 - All logins allowed by `logins` are in every box, and each turn says which one it uses. Each login's folder is mounted as a folder, never only its file: programs replace that file when a login renews itself. Over `projects` in each Claude login the one `talk` folder of the session is mounted, so a login can be changed without copying, and no box sees the conversation of another. Claude needs `--allow-account-switch` for that (the `carried` flag). Codex needs the same for its own folders.
 - Never mounted: the daemon's settings and credential, its database, the Podman socket, the user's home.
-- Git in the box uses an SSH key of the project, `DATA_DIR/keys/<key>`, mounted read-only, by `GIT_SSH_COMMAND`. Name and email come from the Git settings of the daemon's user. Repositories are cloned inside the box, never on the host. What is in a box is not trusted: the daemon must not run Git of the host in a folder a box can write to, because its config and hooks can run commands. It runs Git inside the box.
+- How Git in the box reaches repositories is in [access.md](access.md). Name and email come from the Git settings of the daemon's user. Repositories are cloned inside the box, never on the host. What is in a box is not trusted: the daemon must not run Git of the host in a folder a box can write to, because its config and hooks can run commands. It runs Git inside the box.
 
 ## Previews
 
@@ -44,4 +44,4 @@ Types are in `packages/protocol/index.ts`. Inventory has `boxes`, with the repos
 
 ## Not in the first version
 
-Sub-sessions from within a box (Claude's own subagents work), moving a box to another machine, and containers inside a box. Each is refused with a plain sentence, never silently ignored.
+Sub-sessions from within a box (Claude's own subagents work), and containers inside a box. Each is refused with a plain sentence, never silently ignored.

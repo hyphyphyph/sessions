@@ -18,7 +18,7 @@ beforeAll(async () => {
 afterAll(async () => { await b?.close(); await w?.close() })
 
 const repo = (name: string, x: Partial<BoxRepo> = {}): BoxRepo => ({ path: '/home/agent/' + name, branch: 'main', changed: 0, ahead: 0, ...x })
-const shop = (): ProjectView => ({ id: SHOP, name: 'Shop', key: 'box:' + SHOP, createdAt: Date.now(), machineId: w.machines.snotrock!.id, checkoutId: 'box:' + SHOP, path: '', profileId: null, model: null, permission: null, worktree: false, setup: 'pnpm install', copy: '', parallel: 4, empty: false, place: 'box', repos: ['git@github.com:acme/storefront.git', 'https://github.com/acme/api'], image: null, logins: null })
+const shop = (): ProjectView => ({ id: SHOP, name: 'Shop', key: 'box:' + SHOP, createdAt: Date.now(), machineId: w.machines.snotrock!.id, checkoutId: 'box:' + SHOP, path: '', profileId: null, model: null, permission: null, worktree: false, setup: 'pnpm install', copy: '', parallel: 4, empty: false, place: 'box', ownKey: false, repos: ['git@github.com:acme/storefront.git', 'https://github.com/acme/api'], image: null, logins: null })
 /** What a test can change about the made-up answers. */
 const fresh = () => ({ ready: true as boolean | null, why: WHY, direct: true, running: true, project: shop(), repos: [repo('storefront', { branch: 'sessions/checkout-page', changed: 3, ahead: 2 }), repo('api', { changed: 1 }), repo('design-tokens')], ports: [] as number[], agents: [] as string[], calls: [] as { method: string; path: string; body: any }[] })
 type Fake = ReturnType<typeof fresh>
