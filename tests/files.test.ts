@@ -40,9 +40,10 @@ test('sizes are limited, and a daemon that would drop files is not given any', a
   expect((await upload('big.bin', Buffer.alloc(10_000_001))).status).toBe(413); const big = await Promise.all([1, 2].map((n) => upload(`${n}.bin`, Buffer.alloc(7_000_000, n)))), target = await w.target('snotrock')
   const r = await w.admin.req('POST', '/api/threads', { target, ...msg('Both', big.map((x) => x.body.id)) }); expect(r.status).toBe(413)
   const one = await w.admin.ok('POST', '/api/threads', { target, ...msg('One', [big[0]!.body.id]) }); await w.admin.idle(one.id); expect(readFileSync(join(kept(one.id), '1.bin')).length).toBe(7_000_000)
-  const m = w.machines.snotrock!.id; await w.hub.db.rows(`update machines set inventory=inventory-'files' where id=$1`, [m])
+  const m = w.machines.snotrock!.id; await w.hub.db.rows(`create function old() returns trigger language plpgsql as $$ begin new.inventory = new.inventory - 'files'; return new; end $$`); await w.hub.db.rows('create trigger old before update on machines for each row execute function old()') // also what it reports meanwhile
+  await w.hub.db.rows('update machines set name=name where id=$1', [m])
   const old = await w.admin.req('POST', '/api/threads', { target, ...msg('Old', [big[1]!.body.id]) }); expect(old.status).toBe(409); expect(JSON.stringify(old.body)).toContain('Update the daemon on snotrock')
-  await w.hub.db.rows(`update machines set inventory=inventory||'{"files":true}' where id=$1`, [m])
+  await w.hub.db.rows('drop trigger old on machines'); await w.hub.db.rows(`update machines set inventory=inventory||'{"files":true}' where id=$1`, [m])
 })
 test('files are attached, shown and downloaded in the browser', async () => {
   const p = await (await b.newContext({ viewport: { width: 1100, height: 800 }, colorScheme: 'dark' })).newPage(), errors: string[] = []; p.on('pageerror', (e) => errors.push(e.message)); p.setDefaultTimeout(8000)

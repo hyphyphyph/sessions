@@ -11,7 +11,9 @@ const errors: string[] = [], shots = join(import.meta.dirname, '../test-results'
 beforeAll(async () => { w = await world({ machines: ['snotrock', 'brainrock'] }); b = await chromium.launch(); mkdirSync(shots, { recursive: true }); const t = await w.target('snotrock'); project = (await w.admin.ok('POST', '/api/projects', { machineId: t.machineId, checkoutId: t.checkoutId })).id }, 60_000)
 afterAll(async () => { await b?.close(); await w?.close() })
 const S = () => w.machines.snotrock!, B = () => w.machines.brainrock!, at = (machineId: string, x: object = {}) => ({ machineId, profileId: null, model: null, ...x })
-const make = (x: object = {}) => ({ projectId: project, name: 'Check', prompt: '!say hello', rule: { kind: 'days', days: [0, 1, 2, 3, 4, 5, 6], time: '09:00' }, zone: 'Europe/Berlin', targets: [at(S().id)], permission: null, tidy: true, enabled: true, ...x })
+/** Half a day away, so that nothing is ever due by itself while this runs. */
+const FAR = `${String((Number(new Date().toLocaleString('en-GB', { timeZone: 'Europe/Berlin', hour: '2-digit' })) + 12) % 24).padStart(2, '0')}:00`
+const make = (x: object = {}) => ({ projectId: project, name: 'Check', prompt: '!say hello', rule: { kind: 'days', days: [0, 1, 2, 3, 4, 5, 6], time: FAR }, zone: 'Europe/Berlin', targets: [at(S().id)], permission: null, tidy: true, enabled: true, ...x })
 const add = async (x: object = {}) => (await w.admin.ok('POST', '/api/schedules', make(x))).id as string, get = async (id: string) => (await w.admin.state()).schedules.find((s: any) => s.id === id), due = (id: string, ago = 0) => w.hub.db.rows(`update schedules set next_at=now()-$2*interval '1 minute' where id=$1`, [id, ago])
 const ran = (id: string, n = 1) => until('ran', async () => { const s = await get(id); return s.runs.length >= n && s.runs.every((r: any) => r.status !== 'pending' && !['dispatching', 'running'].includes(r.outcome)) && s }), drop = (id: string) => w.admin.ok('DELETE', `/api/schedules/${id}`)
 

@@ -30,7 +30,7 @@ describe.skipIf(!able)('boxes', { concurrent: true }, () => {
     expect(m.inv!.boxes!.ready).toBe(true)
     const t = id(), spec = { repos: REPOS, setup: 'echo hi > made.txt; pwd; git config user.name; git config user.email' }
     const a = await m.turn(t, '!run pwd; id -u; ls; cat made.txt; env\n!env\n!write one/new.txt hello\n!tool list_subsessions', { spec, tools: true })
-    expect(a.end.status).toBe('completed'); expect(a.notices).toEqual([])
+    expect(a.end).toMatchObject({ status: 'completed' }); expect(a.notices).toEqual([])
     expect(a.steps.slice(0, 4).sort()).toEqual([`Clone: ${REPOS[0]}`, `Clone: ${REPOS[1]}`, `Clone: ${REPOS[2]}`, `Setup: ${spec.setup}`]); expect(a.ran[3]).toBe('/home/agent\nDerek "D" McTavish\nderek@example.invalid')
     const out = a.ran.find((x) => x.includes('PATH='))!; expect(out).toMatch(new RegExp(`^/home/agent\n${process.getuid!()}\nAGENTS.md\nCLAUDE.md\nmade.txt\none\none-2\ntwo\nhi\n`)); expect(out).toContain('CLAUDE_CONFIG_DIR=/jibjarb/logins/personal'); expect(out).toContain('HOME=/home/agent\n'); expect(out).not.toMatch(/sk-ant|ANTHROPIC/)
     expect(a.text).toContain('`/jibjarb/logins/personal` keys:none'); expect(a.text).toContain('Tool: none')
@@ -48,7 +48,7 @@ describe.skipIf(!able)('boxes', { concurrent: true }, () => {
 
   test('what cannot be cloned or set up is told, tried again, and the agent still starts', async () => {
     const t = id(), a = await m.turn(t, '!say here', { spec: { repos: [REPOS[0]!, 'https://git.test/missing.git'], setup: 'echo no; exit 3' } })
-    expect(a.end.status).toBe('completed'); expect(a.text).toContain('here'); expect(a.notices).toEqual([expect.stringContaining('https://git.test/missing.git could not be cloned')]); expect(a.steps).toHaveLength(2)
+    expect(a.end).toMatchObject({ status: 'completed' }); expect(a.text).toContain('here'); expect(a.notices).toEqual([expect.stringContaining('https://git.test/missing.git could not be cloned')]); expect(a.steps).toHaveLength(2)
     const b = await m.turn(t, '!say again', { spec: { repos: [REPOS[0]!], setup: 'echo no; exit 3' } }); expect(b.steps).toEqual(['Setup: echo no; exit 3']); expect(b.notices).toEqual([expect.stringContaining('exit code 3')]); expect((await m.turn(t, '!say x', { spec: { repos: [REPOS[0]!], setup: 'exit 3' } })).steps).toEqual([])
   }, 60_000)
 
@@ -67,7 +67,7 @@ describe.skipIf(!able)('boxes', { concurrent: true }, () => {
     const t = id(), run = await m.start(t, '!run (setsid sleep 300 &); trap "" TERM; sleep 300'); await sleeping(run, 2)
     await m.cancel(run); expect((await m.end(run)).status).toBe('cancelled'); expect(runProcesses(run)).toEqual([]); expect(podman('exec', `jibjarb-${t}`, 'sh', '-c', 'cat /proc/[0-9]*/comm').split('\n').filter((x) => x === 'sleep')).toHaveLength(1) // its own
     // One that ends normally leaves nothing either.
-    const b = await m.turn(t, '!run (setsid sleep 300 &) ; echo done'); expect(b.ran).toEqual(['done\n']); expect(b.end.status).toBe('completed'); expect(runProcesses(b.run)).toEqual([])
+    const b = await m.turn(t, '!run (setsid sleep 300 &) ; echo done'); expect(b.ran).toEqual(['done\n']); expect(b.end).toMatchObject({ status: 'completed' }); expect(runProcesses(b.run)).toEqual([])
     // While the box is being set up.
     const u = id(), slow = await m.start(u, '!say never', { spec: { setup: 'sleep 200' } }); await sleeping(slow); await m.cancel(slow); expect((await m.end(slow)).status).toBe('cancelled'); expect(m.of(slow, 'text')).toEqual([]); expect(runProcesses(slow)).toEqual([])
   }, 90_000)
