@@ -1,6 +1,7 @@
 import type { ChildProcess } from 'node:child_process'
 import { PIPE_WINDOW, type PipeToDaemon, type PipeToHub } from '../protocol/index.ts'
-import { nameOf, podman, spawnPodman } from './podman.ts'
+import { DATA_DIR } from './config.ts'
+import { nameOf, OWNER, podman, spawnPodman } from './podman.ts'
 
 /** Frames between the daemon and the program in the box: what it is, the number of the connection, the length, and the data. */
 const HELLO = 0, OPEN = 1, READY = 2, DATA = 3, SEEN = 4, END = 5, HEAD = 9, CHUNK = 65_536
@@ -82,9 +83,9 @@ export class Pipes {
     return b
   }
   private async run(b: Box) {
-    const r = await podman(['container', 'inspect', '--format', '{{.State.Status}}', nameOf(b.thread)], START)
+    const r = await podman(['container', 'inspect', '--format', `{{.State.Status}}\t{{index .Config.Labels "${OWNER}"}}`, nameOf(b.thread)], START)
     if (b.over) return
-    if (r.code || r.out.trim() !== 'running') return this.close(b, 'The box of this session is not running.')
+    if (r.code || r.out.trim() !== `running\t${DATA_DIR}`) return this.close(b, 'The box of this session is not running.')
     const p = b.p = spawnPodman(['exec', '-i', nameOf(b.thread), 'node', '-e', PROGRAM], { stdio: ['pipe', 'pipe', 'ignore'] })
     p.stdin!.on('error', () => {})
     p.on('error', () => this.close(b, 'Podman could not be started.'))

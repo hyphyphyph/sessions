@@ -4,13 +4,15 @@ Last run: 2027-01-01 on one Arch Linux host with Node 26.15, Claude Code 2.1.358
 
 ## Automated: `pnpm test`
 
-159 tests against real PostgreSQL, a real OIDC provider library, the real hub and separate daemon processes. **Providers are simulated here**; commands, Git transfers and process handling are real. Includes the opening demo in Chromium at desktop and phone sizes; screenshots go to `test-results/`. The test of the daemon as a systemd service is skipped where systemd has no session for the user.
+239 tests against real PostgreSQL, a real OIDC provider library, the real hub and separate daemon processes. **Providers are simulated here**; commands, Git transfers and process handling are real. Includes the opening demo in Chromium at desktop and phone sizes; screenshots go to `test-results/`. The test of the daemon as a systemd service is skipped where systemd has no session for the user.
 
 The image of the boxes is tested with the real Podman, and skipped where its socket is not there: it is built, a container is started as [boxes.md](boxes.md) says, and in it the tools run, a repository is cloned, committed to and pushed, npm, pnpm, uv and pip install packages without root, a sandbox like the one of Codex can be made, and Chromium takes a screenshot. It also works with a user id other than the one of the machine. The installer and uninstaller are tested with stand-ins for Podman, systemd and the files in `/etc`.
 
 Measured on 2027-01-02, amd64, Podman 6.2.1: the image has 1.24 GB (470 MB compressed) and takes 2 minutes 28 seconds to build, without the base image, which was there already.
 
 ## Automated: CI
+
+`pnpm check:live-boxes` runs real Claude Code in real boxes on two logins: a private repository with the key of the project, two sessions at once, a preview in Chromium, changing the login and back, a deleted container, approval, Stop and deletion. `pnpm check:upgrade` begins sessions of every kind with an older version (`OLD`), replaces the hub and then the daemon, and goes on with all of them.
 
 Every pull request and push to `main` runs the tests, with Podman for those that need it, builds the Docker image and starts the compose stack with it (`deploy/smoke.sh`): health, web app, daemon downloads, `backup.sh` and `restore.sh`. Sign-in and a connected daemon are not part of that check, and the arm64 image is built but not run.
 

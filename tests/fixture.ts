@@ -82,7 +82,7 @@ export class Client {
   }
 }
 
-export async function world(opts: { machines?: string[]; approvalTtl?: number; hub?: Record<string, string>; proxy?: boolean; idp?: Record<string, string> } = {}) {
+export async function world(opts: { machines?: string[]; approvalTtl?: number; hub?: Record<string, string>; proxy?: boolean; idp?: Record<string, string>; /** The folder of an older, built version, which is used until `upgradeHub` and `upgrade`. */ old?: string } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'sessions-test-')), [pgPort, hubPort, idpPort] = [await freePort(), await freePort(), await freePort()]
   const pg = new EmbeddedPostgres({ databaseDir: join(dir, 'pg'), user: 'postgres', password: 'test', port: pgPort, persistent: false, onLog() {}, onError() {}, postgresFlags: ['-c', 'fsync=off', '-c', 'listen_addresses=127.0.0.1'] })
   await pg.initialise(); await pg.start(); await pg.createDatabase('sessions')
@@ -90,10 +90,12 @@ export async function world(opts: { machines?: string[]; approvalTtl?: number; h
   const accounts: Record<string, Account> = { derek: { name: 'Derek McTavish', email: 'derek@example.invalid', groups: [] }, alex: { name: 'Alex Rowan', email: 'alex@example.invalid', groups: ['devs'] }, sam: { name: 'Sam Ito', email: 'sam@example.invalid', groups: [] } }
   const idp = opts.idp ? undefined : await startIdp(idpPort, origin, accounts)
   const cfg = loadConfig({ DATABASE_URL: `postgres://postgres:test@127.0.0.1:${pgPort}/sessions`, PUBLIC_URL: origin, PORT: String(hubPort), HOST: '127.0.0.1', SESSION_SECRET: 'test-secret-test-secret-test-secret-0', OIDC_ISSUER: `http://localhost:${idpPort}`, OIDC_CLIENT_ID: 'sessions', OIDC_CLIENT_SECRET: 'local-test-secret-not-for-production', OIDC_ALLOW_HTTP: '1', INITIAL_ADMIN_SUBJECT: 'derek', SWEEP_SECONDS: '1', WEB_DIR: join(import.meta.dirname, '../dist/web'), DOWNLOAD_DIR: join(import.meta.dirname, '../dist/download'), ADMIN_CONTACT: 'Derek (ext. 12)', ...opts.idp, ...opts.hub })
-  let hub = await startHub(cfg)
+  const place = (root: string) => { cfg.WEB_DIR = join(root, 'dist/web'); cfg.DOWNLOAD_DIR = join(root, 'dist/download') }; let begin: typeof startHub = startHub
+  if (opts.old) { begin = (await import(join(opts.old, 'packages/hub/server.ts'))).startHub; place(opts.old) }
+  let hub = await begin(cfg)
   const proxy = opts.proxy ? await faultProxy(hubPort) : undefined, admin = new Client(origin)
   const machines: Record<string, { id: string; repo: string; env: NodeJS.ProcessEnv; proc?: ChildProcess; dir: string; log: string }> = {}
-  const cli = join(import.meta.dirname, '../dist/download/sessions.mjs')
+  let cli = join(opts.old ?? join(import.meta.dirname, '..'), 'dist/download/sessions.mjs')
 
   const seed = join(dir, 'seed'); makeRepo(seed)
   const w = {
@@ -126,7 +128,9 @@ export async function world(opts: { machines?: string[]; approvalTtl?: number; h
       await until(name + ' ready', async () => (await admin.state()).machines.find((x: any) => x.id === m.id && x.online && x.inventory.profiles.every((q: any) => q.status !== 'checking')))
     },
     target(name: string, profileId = 'personal') { return admin.state().then((s) => { const m = s.machines.find((x: any) => x.id === machines[name]!.id); return { machineId: m.id, checkoutId: m.inventory.checkouts.find((c: any) => !c.worktree).id, profileId } }) },
-    async restartHub(during?: () => Promise<void>) { await hub.close(); await during?.(); hub = await startHub(cfg) },
+    async restartHub(during?: () => Promise<void>) { await hub.close(); await during?.(); hub = await begin(cfg) },
+    async upgradeHub() { await hub.close(); begin = startHub; place(join(import.meta.dirname, '..')); hub = await begin(cfg) },
+    async upgrade(name: string) { cli = join(import.meta.dirname, '../dist/download/sessions.mjs'); const p = machines[name]!.proc!; p.kill('SIGTERM'); await until('daemon ended', () => p.exitCode !== null || p.signalCode !== null); await w.run(name) },
     async close() {
       for (const m of Object.values(machines)) m.proc?.kill('SIGINT') // also ends its turns, which SIGTERM does not
       await Promise.all(Object.values(machines).map((m) => m.proc && m.proc.exitCode === null && m.proc.signalCode === null ? Promise.race([new Promise((r) => m.proc!.once('exit', r)), sleep(6000).then(() => m.proc!.kill('SIGKILL'))]) : null))

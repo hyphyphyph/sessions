@@ -10,7 +10,7 @@ import { baseEnv, exec, OWNED } from './env.ts'
 import { readInside } from './files.ts'
 import { CONTAINERFILE, imageTag } from './image.ts'
 import { sniff } from './images.ts'
-import { dirOf, nameOf, podman, spawnPodman, trouble } from './podman.ts'
+import { dirOf, nameOf, OWNER, podman, spawnPodman, trouble } from './podman.ts'
 import { clean } from './redact.ts'
 import type { Store } from './store.ts'
 import { result } from './worktrees.ts'
@@ -117,7 +117,6 @@ export class Box {
 }
 
 // ---------- making it ----------
-export const OWNER = 'jibjarb.owner'
 type Container = { running: boolean; spec: string; pid: number }
 /** The container of a box, or null. Never one of somebody else. */
 export async function container(name: string): Promise<Container | null> {
@@ -137,7 +136,7 @@ export async function getImage(store: Store, name: string, o: { runId: string; s
     try {
       if (await there()) return { code: 0, out: 'Another session has got it meanwhile.' }
       if (file) writeFileSync(join(dir, 'Containerfile'), file)
-      return await result(spawnPodman(file ? ['build', '-t', name, '-f', join(dir, 'Containerfile'), dir] : ['pull', name], { env: { ...baseEnv(), ...OWNED, SESSIONS_RUN_ID: o.runId }, stdio: ['ignore', 'pipe', 'pipe'] }), o.runId, HOUR)
+      return await result(spawnPodman(file ? ['build', '-t', name, '--label', `${OWNER}=${DATA_DIR}`, '-f', join(dir, 'Containerfile'), dir] : ['pull', name], { env: { ...baseEnv(), ...OWNED, SESSIONS_RUN_ID: o.runId }, stdio: ['ignore', 'pipe', 'pipe'] }), o.runId, HOUR)
     } finally { store.built(); rmSync(dir, { recursive: true, force: true }) }
   })
   if (r.code && !o.over?.()) throw new Error(file ? 'The image for boxes could not be built.' : `The image ${name} could not be downloaded.`)

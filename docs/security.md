@@ -13,7 +13,7 @@ A session runs in a box, a Podman container of its own without root, or directly
 
 **What it does not protect.**
 
-- **The logins in it.** All logins of the machine are in every box, unless the project names the ones it may have. Every program in the box can read and use them, and send them elsewhere. Name only the needed ones for repositories you do not fully trust.
+- **The logins in it.** All logins of the machine are in every box, unless the project names the ones it may have. Every program in the box can read and use them, and send them elsewhere. Name only the needed ones for repositories you do not fully trust. The settings files that name commands are read-only in a box, but the rest of a login's folder is not, because the programs renew their sign-in there. Something hostile could leave a plugin, skill or MCP server in it, for when you use the same login outside of a box.
 - **The SSH key of the project.** It can be read in the box, so it can be copied. It reaches what you added it to, for as long as it is there. Give it write access only where agents should push.
 - **The network.** A box reaches the internet and the network of the machine, including other computers there, and services of the machine that listen on all addresses, such as a database without a password. Bind those to `127.0.0.1`, or protect them with a firewall or password.
 - **The kernel.** It is shared with the machine. A box is not a virtual machine, and a flaw in the kernel or Podman can lead out of it, to the daemon's OS user.

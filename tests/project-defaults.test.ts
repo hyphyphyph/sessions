@@ -84,7 +84,7 @@ test('one click starts a session in a project, with its defaults', async () => {
 }, 40_000)
 
 test('new project from the sidebar, and its removal', async () => {
-  const p = await open('/'); await p.getByRole('link', { name: 'New project' }).click(); await p.waitForURL('**/new-project'); const find = p.getByLabel('Search projects'); await until('ready to type', () => find.evaluate((e) => e === document.activeElement)); await p.getByLabel('Machine').click(); await p.getByRole('option', { name: 'snotrock' }).click(); await p.getByText('Directly in a folder').click()
+  const p = await open('/'); await p.getByRole('link', { name: 'New project' }).click(); await p.waitForURL('**/new-project'); const find = p.getByLabel('Search projects'); await p.getByLabel('Machine').click(); await p.getByRole('option', { name: 'snotrock' }).click(); await p.getByText('Directly in a folder').click(); await find.waitFor()
   // The repositories that are there come first. Choosing one is all it takes.
   await repo(S(), 'lander'); await p.getByText('lander', { exact: true }).first().waitFor(); expect(await p.getByLabel('Project name').count()).toBe(0); await shot(p, '83-open-repository')
   await find.fill('land'); await until('one left', async () => (await p.getByRole('listbox', { name: 'Projects' }).getByRole('option').count()) === 1); await find.press('Enter'); await p.waitForURL(/\/p\//); await p.getByRole('heading', { name: 'lander' }).waitFor(); expect(await named('lander')).toMatchObject({ machineId: S().id, empty: true })

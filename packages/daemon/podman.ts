@@ -16,6 +16,8 @@ export async function trouble(): Promise<string | null> {
   const r = await podman(['info', '--format', '{{.Host.Security.Rootless}}'], 15_000)
   return r.code ? 'Podman does not answer. On the machine, run: podman info' : r.out.trim() === 'true' ? null : 'Podman runs as root there. JibJarb only uses it without root.'
 }
+/** The label on everything made here. It names the data folder, so that installations on one machine leave each other alone. The uninstaller looks for it too. */
+export const OWNER = 'jibjarb.data'
 /** The container of a session. */
 export const nameOf = (thread: string) => `jibjarb-${thread}`
 /** What stays when the container goes: `home` with the repositories, and `talk` with the conversations. */

@@ -100,7 +100,7 @@ describe.skipIf(!able)('boxes', { concurrent: true }, () => {
     const run = await m.start(t, '!sleep 60000', { spec }); await expect(del(true)).rejects.toThrow('still running'); await m.cancel(run); await m.end(run)
     // Pushed and committed, nothing is lost. Stopped, it is started for the question.
     await m.turn(t, `!run ${at('one')} push -q; rm ~/two/x ~/notes.md; ${at('one-2')} worktree remove --force .trees/w; mkdir -p ~/.cache/ro/x; chmod 500 ~/.cache/ro`, { spec }); await m.call('box.stop', { thread: t }); expect(m.box(t)?.running).toBe(false)
-    podman('run', '--rm', '--label', `jibjarb.owner=${m.data}`, '--userns', 'keep-id', '--user', '0:0', '-v', `${m.home(t)}:/h`, IMAGE, 'sh', '-c', 'mkdir -m 700 /h/.cache/other; touch /h/.cache/other/f; chown -R 33:33 /h/.cache/other'); expect(() => readdirSync(join(m.home(t), '.cache/other'))).toThrow()
+    podman('run', '--rm', '--label', `jibjarb.data=${m.data}`, '--userns', 'keep-id', '--user', '0:0', '-v', `${m.home(t)}:/h`, IMAGE, 'sh', '-c', 'mkdir -m 700 /h/.cache/other; touch /h/.cache/other/f; chown -R 33:33 /h/.cache/other'); expect(() => readdirSync(join(m.home(t), '.cache/other'))).toThrow()
     expect(await del(false)).toEqual({ gone: true, repos: [] }); expect(existsSync(join(m.data, 'boxes', t))).toBe(false); expect(podman('ps', '-aq', '--filter', `name=jibjarb-${t}`)).toBe(''); await until('gone from the list', () => !m.box(t)); expect(await del(false)).toEqual({ gone: true, repos: [] })
   }, 120_000)
 })

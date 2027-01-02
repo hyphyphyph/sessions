@@ -58,7 +58,7 @@ export class Machine {
   home(thread: string) { return join(this.data, 'boxes', thread, 'home') }
   async close() {
     if (this.proc && this.proc.exitCode === null && this.proc.signalCode === null) { this.proc.kill('SIGINT'); await until('ended', () => this.proc!.exitCode !== null || this.proc!.signalCode !== null).catch(() => this.proc!.kill('SIGKILL')) }
-    this.wss?.close(); for (const id of podman('ps', '-aq', '--filter', `label=jibjarb.owner=${this.data}`).split('\n').filter(Boolean)) podman('rm', '-f', '-t', '0', id)
+    this.wss?.close(); for (const id of podman('ps', '-aq', '--filter', `label=jibjarb.data=${this.data}`).split('\n').filter(Boolean)) podman('rm', '-f', '-t', '0', id)
     try { rmSync(this.dir, { recursive: true, force: true }) } catch { podman('run', '--rm', '--userns', 'keep-id', '--user', '0:0', '-v', `${this.dir}:/d`, IMAGE, 'rm', '-rf', '/d/data'); rmSync(this.dir, { recursive: true, force: true }) }
   }
 }

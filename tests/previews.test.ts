@@ -8,7 +8,7 @@ import { Readable } from 'node:stream'
 import WebSocket from 'ws'
 import { loadConfig } from '../packages/hub/config.ts'
 import { Previews } from '../packages/hub/previews.ts'
-import { nameOf, podman, trouble } from '../packages/daemon/podman.ts'
+import { nameOf, OWNER, podman, trouble } from '../packages/daemon/podman.ts'
 import { Client, sleep, until, world, type World } from './fixture.ts'
 
 const IMAGE = 'docker.io/library/node:26-slim', HOST = 'preview.localhost'
@@ -74,7 +74,7 @@ describe.skipIf(!ready)('with a box', () => {
   }
   const box = async (t: string) => {
     made.push(nameOf(t))
-    const r = await podman(['run', '-d', '--init', '--userns', 'keep-id', '--cap-drop', 'ALL', '--name', nameOf(t), '-v', `${realpathSync(join(import.meta.dirname, '../node_modules/ws'))}:/ws:ro`, IMAGE, 'node', '-e', APP])
+    const r = await podman(['run', '-d', '--init', '--userns', 'keep-id', '--cap-drop', 'ALL', '--name', nameOf(t), '--label', `${OWNER}=${w.machines.snotrock!.env.SESSIONS_DATA_DIR}`, '-v', `${realpathSync(join(import.meta.dirname, '../node_modules/ws'))}:/ws:ro`, IMAGE, 'node', '-e', APP])
     expect(r.code, r.out).toBe(0)
   }
   /** The programs for previews that run in the box. */
@@ -245,7 +245,7 @@ describe.skipIf(!ready)('with a box', () => {
   test('a stopped box and a lost machine end connections and leave nothing in the box', async () => {
     const s = socket(host(other), await opened(other)); await until('open', () => s.got.length)
     await podman(['stop', '-t', '1', nameOf(other)]); await until('closed', () => s.closed)
-    const a = await visit(host(other), '/', w.admin); expect(a.status).toBe(502); expect(a.text).toContain('is not running')
+    await until('told', async () => { const a = await visit(host(other), '/', w.admin); expect(a.status).toBe(502); return a.text.includes('is not running') }) // the old connection may take a moment to end
     const t = socket(host(), w.admin); await until('open', () => t.got.length); expect(await helpers()).toBe(1)
     await w.restartHub(); await until('closed', () => t.closed); await until('nothing left in the box', async () => await helpers() === 0)
     await until('works again', async () => (await ask(host(), '/', { as: w.admin })).status === 200, 20_000); expect(await helpers()).toBe(1)
