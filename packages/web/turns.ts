@@ -43,6 +43,18 @@ export function kind(name: string): Kind {
   if (/^(WebFetch|WebSearch|Web search)$/.test(name)) return 'web'
   return /^(Task|Agent)$/.test(name) ? 'agent' : 'other'
 }
+const DOING: Record<Kind, string> = { command: 'running a command', read: 'reading a file', edit: 'editing a file', search: 'searching', web: 'on the web', agent: 'waiting for a subagent', other: 'using a tool' }
+/** What the agent itself is doing since when, as far as it has said. Nothing comes while a tool runs, and little while it thinks. */
+export function doing(events: ThreadEvent[]): { what: string; since: number } | null {
+  const over = new Set<string>()
+  for (let i = events.length - 1; i >= 0; i--) {
+    const { body: b, at } = events[i]!
+    if (b.type === 'run_started' || b.type === 'run_finished') return null
+    if (b.type === 'tool_finished') over.add(b.item)
+    else if (b.type === 'tool_started' && !b.parent && !over.has(b.item)) return { what: DOING[kind(b.name)], since: at }
+  }
+  return null
+}
 const WORDS: Record<Kind, [string, string, string]> = { command: ['Ran', 'command', 'commands'], read: ['read', 'file', 'files'], edit: ['edited', 'file', 'files'], search: ['ran', 'search', 'searches'], web: ['made', 'web request', 'web requests'], agent: ['used', 'subagent', 'subagents'], other: ['used', 'other tool', 'other tools'] }
 export function summarize(tools: Tool[]) {
   const n = new Map<Kind, number>()

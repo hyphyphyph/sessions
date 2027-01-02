@@ -21,6 +21,7 @@ import { Schedules } from './schedules.tsx'
 import { accounts, Gauges, loginColor, Swatch, tightest, UsageSheet } from './usage.tsx'
 import { DiffSheet, Enroll, ImageField, Machines, MoveSheet, ProjectSheet, tilde } from './sheets.tsx'
 import { RunStatus, seek, seenKey, Transcript } from './thread.tsx'
+import { doing } from './turns.ts'
 import { cap, Check, Err, Fold, Icon, Radios, Select, Sheet, sheetOpen, tell, Told, UpdateNote, type Choice } from './ui.tsx'
 
 const themes = ['system', 'light', 'dark'] as const
@@ -267,7 +268,7 @@ function Thread(p: { s: State; t: ThreadSummary; nav: JSX.Element }) {
       <button class="icon" aria-label="Session options" onClick={() => setSheet('thread')}><Icon n="more" /></button></div>
       <div class="row at" classList={{ boxed: t.box }}><small class="clip"><Show when={up()}>{(u) => <><A href={'/s/' + u().id} title="The session that started this one">{u().title}</A> › </>}</Show>{t.project ?? 'No project'}<span classList={{ desk: t.box }}> · {t.label.machine}</span></small><Where t={t} m={m()} /></div></header>
     <Transcript t={t} online={online() && linked()} onMove={move} onReuse={reuse} onQuote={(x) => comp?.insert(x)} onDiff={diff} />
-    <footer><UpdateNote m={m()} /><Show when={t.subs.length}><SubSessions t={t} /></Show><RunStatus t={t} online={online()} linked={linked()} lastSeen={m()?.lastSeen ?? null} lastEvent={last()} onStop={() => void api('POST', `/api/threads/${t.id}/stop`, {}).catch((e) => tell(e.message))} /><Queued t={t} onEdit={reuse} />
+    <footer><UpdateNote m={m()} /><SubSessions t={t} /><RunStatus t={t} online={online()} linked={linked()} lastSeen={m()?.lastSeen ?? null} lastEvent={last()} doing={t.run ? doing(log(t.id).events) : null} onStop={() => void api('POST', `/api/threads/${t.id}/stop`, {}).catch((e) => tell(e.message))} /><Queued t={t} onEdit={reuse} />
       {/* Another login or machine has other models and defaults, so it gets a new composer. */}
       <Show when={t.target.profileId + ' ' + t.target.machineId} keyed>{(_) => <ThreadComposer handle={(h) => { comp = h; if (arriving === t.id) { arriving = ''; setTimeout(h.focus) } }} t={t} m={m()} onMove={move} onDiff={diff} />}</Show></footer></>
 }

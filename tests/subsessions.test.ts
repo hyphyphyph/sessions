@@ -87,8 +87,8 @@ await page.goto(w.origin); await page.getByRole('link', { name: /Sign in/ }).cli
   await first.getByText('Needs you').waitFor(); expect(await subs.count()).toBe(0); expect(await panel.getByRole('listitem').count()).toBe(0); expect(await first.getByRole('button', { name: /^Archive/ }).count()).toBe(0); await shot('closed')
   await count.click(); await expect.poll(() => subs.count()).toBe(3); await panel.getByText('of 3 finished').click(); await panel.getByRole('listitem').first().waitFor(); await page.locator('.asked').getByText('Lexer asks:').waitFor(); await shot('working'); await page.locator('.asked').getByText('Fast', { exact: true }).click(); await page.locator('.asked').getByRole('button', { name: 'Answer' }).click()
   await until('merged', async () => (await kids(id)).subs.every((s) => s.told), 20_000); await results(id)
-  await page.getByText('Results of the sub-sessions').click(); await panel.getByText('3 of 3 finished').waitFor(); await panel.getByText('Merged').first().waitFor(); await shot('done')
-  await panel.getByRole('link', { name: 'Parser' }).click(); await page.locator('header.top small a').waitFor(); await shot('child'); expect(await page.getByText('was deleted, so it cannot go on').count()).toBe(0)
+  await page.getByText('Results of the sub-sessions').click(); await panel.waitFor({ state: 'detached' }); await shot('done') // it has the results, so the line goes
+  await subs.filter({ hasText: 'Parser' }).click(); await page.locator('header.top small a').waitFor(); await shot('child'); expect(await page.getByText('was deleted, so it cannot go on').count()).toBe(0)
   // All or none, wherever one is, and remembered. One can be archived by itself.
   await page.locator('.subs').waitFor({ state: 'detached' }); expect(await subs.count()).toBe(3); await count.click(); await expect.poll(() => subs.count()).toBe(0); expect(await side.locator('.item.within').count()).toBe(1); await shot('within')
   await page.goto(`${w.origin}/new`); await count.waitFor(); expect(await subs.count()).toBe(0); await count.click(); await expect.poll(() => subs.count()).toBe(3); await page.reload(); await expect.poll(() => subs.count()).toBe(3)

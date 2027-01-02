@@ -262,7 +262,7 @@ function Boundary(p: { b: NonNullable<Turn['boundary']> }) {
     <p class="mut">{p.b.provenance}{p.b.files ? ` ${p.b.files} changed file(s) moved.` : ''}</p><Show when={p.b.context}><pre tabIndex={0} style={{ 'margin-top': '8px' }}>{p.b.context}</pre></Show></Fold>
 }
 
-export function RunStatus(p: { t: ThreadSummary; online: boolean; linked: boolean; lastSeen: number | null; lastEvent?: number; onStop: () => void }) {
+export function RunStatus(p: { t: ThreadSummary; online: boolean; linked: boolean; lastSeen: number | null; lastEvent?: number; doing?: { what: string; since: number } | null; onStop: () => void }) {
   const [clock, tick] = createSignal(Date.now()), t = p.t, time = () => t.run ? duration(clock() - t.run.startedAt) : ''
   createEffect(() => { if (!t.run && p.linked && p.online) return; tick(Date.now()); const i = setInterval(() => tick(Date.now()), 1000); onCleanup(() => clearInterval(i)) })
   const line = createMemo((): [string, string] => {
@@ -272,7 +272,7 @@ export function RunStatus(p: { t: ThreadSummary; online: boolean; linked: boolea
     if (t.resumes) return ['wait', 'A restart cut this turn short. It goes on by itself in a moment.']
     if (t.waiting) return ['wait', `Waiting for you · ${time()}`]
     if (t.run?.background) return ['on', `Running in the background: ${t.run.background.join(' · ')}. You can write meanwhile.`]
-    if (t.run) return ['on pulse', `${cap(t.label.adapter)} is working · ${time()}${p.lastEvent && clock() - p.lastEvent > 10_000 ? ` · last activity ${duration(clock() - p.lastEvent)} ago` : ''}`]
+    if (t.run) return ['on pulse', `${cap(t.label.adapter)} is working · ${time()}${p.doing ? ` · ${p.doing.what}${clock() - p.doing.since > 5000 ? ` for ${duration(clock() - p.doing.since)}` : ''}` : p.lastEvent && clock() - p.lastEvent > 60_000 ? ` · nothing new for ${duration(clock() - p.lastEvent)}` : ''}`]
     return t.contextPending ? ['on', 'The reviewed context goes with your next message.'] : ['', '']
   })
   return <Show when={line()[1]}><div class="status row" role="status"><span class={'dot ' + line()[0]} /><span class="clip" title={line()[1]}>{line()[1]}</span><Show when={p.online && t.run?.background}><button class="quiet push" title="Ends what runs in the background" onClick={p.onStop}>Stop it</button></Show></div></Show>
