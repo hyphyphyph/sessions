@@ -70,7 +70,7 @@ test('a project for boxes: made, checked, changed, with its key', async () => {
   expect(await bad({ image: '--privileged' })).toEqual([400, expect.stringContaining('not the name of a container image')]); expect((await bad({ name: undefined }))[0]).toBe(400)
   const id = await make({ repos: ['https://github.com/acme/boat.git', ' git@github.com:acme/oars.git '], image: 'docker.io/library/node:26' })
   expect(await project(id)).toMatchObject({ name: 'Boat', place: 'box', checkoutId: 'box:' + id, key: 'box:' + id, path: '', repos: ['https://github.com/acme/boat.git', 'git@github.com:acme/oars.git'], image: 'docker.io/library/node:26', logins: null, empty: true })
-  expect(await w.admin.ok('GET', `/api/projects/${id}/key`)).toEqual({ publicKey: 'ssh-ed25519 AAAA box:' + id }); expect((await sam.req('GET', `/api/projects/${id}/key`)).status).toBe(404)
+  expect(await w.admin.ok('GET', `/api/projects/${id}/key`)).toEqual({ publicKey: 'ssh-ed25519 AAAA box:' + id, own: true }); expect((await sam.req('GET', `/api/projects/${id}/key`)).status).toBe(404)
   expect((await put(id, { repos: ['x'] })).status).toBe(400); expect((await put(id, { logins: [] })).status).toBe(400); expect((await put(id, { logins: ['nobody'] })).status).toBe(409); expect((await put(id, { logins: ['work'], profileId: 'personal' })).body.error).toContain('not among the logins')
   expect((await put(id, { repos: [], image: null, logins: ['work'], setup: 'make' })).status).toBe(200); expect(await project(id)).toMatchObject({ repos: [], image: null, logins: ['work'], setup: 'make' })
   expect((await put(id, { name: 'Ship' })).status).toBe(200); expect(await project(id)).toMatchObject({ name: 'Ship', place: 'box', logins: ['work'] }) // a page that does not know the rest

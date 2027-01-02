@@ -53,7 +53,7 @@ export class Links {
           if (m.protocol !== PROTOCOL_VERSION) return ws.close(4426, `hub speaks protocol ${PROTOCOL_VERSION}${this.build ? `, build ${this.build}` : ''}`)
           await this.h.inventory(machineId, m.inventory, true)
           link.ready = true
-          send({ t: 'welcome', protocol: PROTOCOL_VERSION, machineId, build: this.build, images: true, subs: true, background: true, agents: true })
+          send({ t: 'welcome', protocol: PROTOCOL_VERSION, machineId, build: this.build, images: true, subs: true, background: true, agents: true, access: true })
           void this.h.connected(machineId).catch((e) => console.error('reconcile:', e.message))
         } else if (!link.ready) ws.close(4400, 'hello expected')
         else if (m.t === 'inventory') await this.h.inventory(machineId, m.inventory, false)

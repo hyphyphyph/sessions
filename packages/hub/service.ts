@@ -363,8 +363,8 @@ export class Service {
   /** Listed while its machine, or a session in it, is available to the user. */
   async projects(user: string): Promise<ProjectView[]> {
     const rows = await this.db.rows(`select * from (select p.*, exists(select 1 from machine_access a where a.user_id=$1 and a.machine_id=p.machine_id) as granted,
-        exists(select 1 from threads t where t.parent=p.id and ${VISIBLE}) as seen, not exists(select 1 from threads t where t.parent=p.id) as empty from projects p where p.owner=$1) x where granted or seen order by name`, [user])
-    return rows.map((p) => ({ id: p.id, name: p.name, key: p.key, createdAt: p.created_at, machineId: p.machine_id, checkoutId: p.checkout_id, path: p.granted ? p.path : '', profileId: p.profile_id, model: p.model, permission: p.permission, worktree: p.worktree, setup: p.setup, copy: p.copy, parallel: p.parallel, empty: p.empty, place: p.place, repos: p.repos, image: p.image, ownKey: false, logins: p.logins }))
+        exists(select 1 from threads t where t.parent=p.id and ${VISIBLE}) as seen, not exists(select 1 from threads t where t.parent=p.id) as empty, exists(select 1 from ssh_keys k where k.project_id=p.id) as own_key from projects p where p.owner=$1) x where granted or seen order by name`, [user])
+    return rows.map((p) => ({ id: p.id, name: p.name, key: p.key, createdAt: p.created_at, machineId: p.machine_id, checkoutId: p.checkout_id, path: p.granted ? p.path : '', profileId: p.profile_id, model: p.model, permission: p.permission, worktree: p.worktree, setup: p.setup, copy: p.copy, parallel: p.parallel, empty: p.empty, place: p.place, repos: p.repos, image: p.image, ownKey: p.own_key, logins: p.logins }))
   }
   private async project(user: string, id: string) { return (await this.projects(user)).find((p) => p.id === id) ?? fail(404, 'This project does not exist or is no longer available to you.') }
   /** The project a folder belongs to: the one that has it as its default, or one for the same repository on another machine. Otherwise a new one. Without `start` the user asked for a project in this very folder. */
@@ -421,15 +421,20 @@ export class Service {
     }).catch((e) => e.code === '23505' ? fail(409, 'Another project already has that folder.') : Promise.reject(e))
     this.poke(user.id)
   }
-  /** The public half of the SSH key with which its boxes get the repositories. Each machine has its own. */
-  async projectKey(user: User, id: string) {
-    const p = await this.project(user.id, id), m = await this.machine(user.id, p.machineId)
+  /** The public half of the SSH key with which its boxes get the repositories. `own`: only for this project. */
+  async projectKey(user: User, id: string): Promise<{ publicKey: string; own: boolean }> {
+    const p = await this.project(user.id, id), m = await this.db.one('select m.* from machines m join machine_access a on a.machine_id=m.id where a.user_id=$1 and m.id=$2 and m.revoked_at is null', [user.id, p.machineId]), inv = m?.inventory as Inventory | null | undefined
+    if (!inv || inv.access) return this.access.projectKey(user.id, p.id)
+    // A daemon from before keys were on the hub only uses those it makes itself, one for each project.
     if (!this.links.online(m.id)) return fail(409, `${m.name} is offline. The key is made there.`)
     const why = noBoxes(m as any); if (why) return fail(409, why)
     const r = await this.remote(this.links.call(m.id, 'box.key', { key: boxOf(p.id) }, 60_000))
     await this.machine(user.id, p.machineId) // access can be removed while the machine is answering
-    return r
+    return { publicKey: r.publicKey, own: true }
   }
+  /** Gives a project a key of its own, a new one each time. Its boxes then do not get the one of the user. */
+  async ownKey(user: User, id: string) { await this.project(user.id, id); const publicKey = await this.access.newKey(user.id, id); this.poke(user.id); return { publicKey, own: true } }
+  async dropKey(user: User, id: string) { await this.project(user.id, id); await this.access.dropKey(user.id, id); this.poke(user.id) }
   /** Only the entry on the hub. The folder on the machine stays. */
   async removeProject(user: User, id: string) {
     await this.project(user.id, id)
