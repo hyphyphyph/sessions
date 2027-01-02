@@ -25,10 +25,10 @@ test('the hub gives the recent part, then the parts before it, without gaps', as
 
 test('reading back through all of it in the browser', async () => {
   const p = await (await b.newContext({ viewport: { width: 1000, height: 700 }, reducedMotion: 'reduce' })).newPage(); p.setDefaultTimeout(6000); p.on('pageerror', (e) => errors.push(e.message))
-  await p.goto(w.origin); await p.getByRole('link', { name: /Sign in/ }).click(); await p.getByRole('link', { name: 'Derek McTavish' }).click(); await p.waitForURL(/\/s\//); await p.getByText(`Answer ${TURNS}.19`, { exact: true }).waitFor(); await sleep(400)
-  const users = () => p.locator('.user .bubble').allTextContents(), box = p.locator('.scroll'), atEnd = () => box.evaluate((e) => e.scrollHeight - e.scrollTop - e.clientHeight < 2); expect((await users()).length).toBeLessThan(20); expect(await atEnd()).toBe(true)
+  await p.goto(w.origin); await p.getByRole('link', { name: /Sign in/ }).click(); await p.getByRole('link', { name: 'Derek McTavish' }).click(); await p.getByRole('link', { name: 'New session' }).first().waitFor(); await p.goto(`${w.origin}/s/${id}`); await p.getByText(`Answer ${TURNS}.19`, { exact: true }).waitFor(); await sleep(400)
+  const users = () => p.locator('.request').allTextContents(), box = p.locator('.scroll'), atEnd = () => box.evaluate((e) => e.scrollHeight - e.scrollTop - e.clientHeight < 2); expect((await users()).length).toBeLessThan(20); expect(await atEnd()).toBe(true)
   // What the reader looks at stays where it is while older turns are added above.
-  const moved = await box.evaluate(async (e) => { let worst = 0; for (let i = 0; i < 1500 && !(e.querySelector('.user .bubble')?.textContent === 'Message 0' && e.scrollTop < 5); i++) {
+  const moved = await box.evaluate(async (e) => { let worst = 0; for (let i = 0; i < 1500 && !(e.querySelector('.request')?.textContent === 'Message 0' && e.scrollTop < 5); i++) {
     e.scrollTop -= 250; const top = e.getBoundingClientRect().top, seen = [...e.querySelectorAll<HTMLElement>('.user')].find((u) => u.getBoundingClientRect().bottom > top); await new Promise((r) => requestAnimationFrame(r)); const y = seen?.getBoundingClientRect().top; await new Promise((r) => setTimeout(r, 25)); if (seen && y !== undefined) worst = Math.max(worst, Math.abs(seen.getBoundingClientRect().top - y)) } return worst })
   expect(await users()).toEqual(Array.from({ length: TURNS + 1 }, (_, n) => `Message ${n}`)); expect(moved).toBeLessThan(5); expect(await p.getByRole('button', { name: 'Show earlier turns' }).count()).toBe(0)
   // A new message arrives while reading further up: the page stays. Then back to the end.
@@ -42,10 +42,10 @@ test('resting on a session fetches it, and pressing opens it before the button i
   await p.goto(w.origin); await p.getByRole('link', { name: /Sign in/ }).click(); await p.getByRole('link', { name: 'Derek McTavish' }).click(); const fetched = p.waitForResponse((r) => r.url().includes(`/api/threads/${id}/events`)) // by resting on it, or ahead of time if this machine is slow
   await p.goto(w.origin + '/new'); const item = p.locator(`aside a[href="/s/${id}"]`); await item.waitFor()
   const length = await p.evaluate(() => history.length); await item.hover(); await fetched
-  await p.mouse.down(); await p.waitForURL('**/s/' + id); await p.locator('.md').last().waitFor(); await p.mouse.up(); await sleep(100); expect(await p.evaluate(() => history.length)).toBe(length + 1); expect(await p.locator('.user .bubble').allTextContents()).toContain('!say brand new')
+  await p.mouse.down(); await p.waitForURL('**/s/' + id); await p.locator('.md').last().waitFor(); await p.mouse.up(); await sleep(100); expect(await p.evaluate(() => history.length)).toBe(length + 1); expect(await p.locator('.request').allTextContents()).toContain('!say brand new')
   // What happens after that still arrives, and the keyboard works as before.
   await w.admin.say(id, '!say after the fetch'); await p.locator('.md').getByText('after the fetch').waitFor()
-  await p.locator(`aside a[href="/s/${other}"]`).focus(); await p.keyboard.press('Enter'); await p.waitForURL('**/s/' + other); await p.locator('.bubble').getByText('Another one').waitFor(); await p.goBack(); await p.waitForURL('**/s/' + id); expect(errors).toEqual([])
+  await p.locator(`aside a[href="/s/${other}"]`).focus(); await p.keyboard.press('Enter'); await p.waitForURL('**/s/' + other); await p.locator('.request').getByText('Another one').waitFor(); await p.goBack(); await p.waitForURL('**/s/' + id); expect(errors).toEqual([])
 }, 30_000)
 
 test('one very long turn: only its end is drawn at first, and all of it is there when scrolling up', async () => {
@@ -54,23 +54,23 @@ test('one very long turn: only its end is drawn at first, and all of it is there
   await w.hub.db.rows(`insert into events(thread_id,seq,id,run_id,at,body) select $1, (x->>'seq')::int, x->>'id', $3, now(), x->'body' from jsonb_array_elements($2::jsonb) x`, [one, JSON.stringify(ev), run]); await w.hub.db.rows('update threads set seq=$2 where id=$1', [one, last + ev.length])
   const p = await (await b.newContext({ viewport: { width: 1000, height: 700 }, reducedMotion: 'reduce' })).newPage(); p.setDefaultTimeout(6000); p.on('pageerror', (e) => errors.push(e.message)); await p.goto(w.origin); await p.getByRole('link', { name: /Sign in/ }).click(); await p.getByRole('link', { name: 'Derek McTavish' }).click(); await p.getByRole('link', { name: 'New session' }).first().waitFor(); await p.goto(`${w.origin}/s/${one}`)
   const steps = () => p.locator('.turn .md').allTextContents().then((l) => l.flatMap((x) => x.match(/^Step (\d+)/)?.[1] ?? []).map(Number)); await p.getByText(`Step ${N - 1}.`).waitFor(); await sleep(400)
-  const box = p.locator('.scroll'), first = await steps(); expect(first.length).toBeLessThan(60); expect(first.at(-1)).toBe(N - 1); expect(await p.locator('.bubble').getByText('Do all of it').count()).toBe(0); expect(await box.evaluate((e) => e.scrollHeight - e.scrollTop - e.clientHeight < 2)).toBe(true)
+  const box = p.locator('.scroll'), first = await steps(); expect(first.length).toBeLessThan(60); expect(first.at(-1)).toBe(N - 1); expect(await p.locator('.request').getByText('Do all of it').count()).toBe(0); expect(await box.evaluate((e) => e.scrollHeight - e.scrollTop - e.clientHeight < 2)).toBe(true)
   const moved = await box.evaluate(async (e) => { let worst = 0; for (let i = 0; i < 1500 && !(e.querySelector('.user') && e.scrollTop < 5 && [...e.querySelectorAll('.user')].some((u) => u.textContent!.includes('Long work'))); i++) {
     e.scrollTop -= 250; const top = e.getBoundingClientRect().top, seen = [...e.querySelectorAll<HTMLElement>('.md')].find((u) => u.getBoundingClientRect().top > top); await new Promise((r) => requestAnimationFrame(r)); const y = seen?.getBoundingClientRect().top; await new Promise((r) => setTimeout(r, 25)); if (seen && y !== undefined) worst = Math.max(worst, Math.abs(seen.getBoundingClientRect().top - y)) } return worst })
-  expect(await steps()).toEqual(Array.from({ length: N }, (_, i) => i)); expect(await p.locator('.bubble').getByText('Do all of it').count()).toBe(1); expect(moved).toBeLessThan(5); expect(errors).toEqual([])
+  expect(await steps()).toEqual(Array.from({ length: N }, (_, i) => i)); expect(await p.locator('.request').getByText('Do all of it').count()).toBe(1); expect(moved).toBeLessThan(5); expect(errors).toEqual([])
 }, 120_000)
 
 test('the message that is being answered stays in sight, and one click goes to it', async () => {
   const one = (await w.hub.db.rows(`select id from threads where title='Long work'`))[0]!.id, p = await (await b.newContext({ viewport: { width: 1000, height: 700 } })).newPage(); p.setDefaultTimeout(6000); p.on('pageerror', (e) => errors.push(e.message))
   await p.goto(w.origin); await p.getByRole('link', { name: /Sign in/ }).click(); await p.getByRole('link', { name: 'Derek McTavish' }).click(); await p.getByRole('link', { name: 'New session' }).first().waitFor(); await p.goto(`${w.origin}/s/${one}`); await p.getByText('Step 199.').waitFor()
-  const bar = p.locator('.about'), bubble = p.locator('.bubble').getByText('Do all of it'), off = () => bubble.evaluate((e) => e.closest('.bubble')!.getBoundingClientRect().top - e.closest('.scroll')!.getBoundingClientRect().top), shot = (n: string) => p.screenshot({ path: `test-results/${n}.png` })
+  const bar = p.locator('.about'), bubble = p.locator('.request').getByText('Do all of it'), off = () => bubble.evaluate((e) => e.closest('.request')!.getBoundingClientRect().top - e.closest('.scroll')!.getBoundingClientRect().top), shot = (n: string) => p.screenshot({ path: `test-results/${n}.png` })
   await bar.getByText('Do all of it').waitFor(); expect(await bubble.count()).toBe(0); await shot('200-asked'); await bar.click(); await bubble.waitFor(); await sleep(500); expect(Math.abs(await off() - 14)).toBeLessThan(3); expect(await bar.count()).toBe(0); await shot('201-asked-there')
   await p.getByRole('button', { name: 'Jump to latest' }).click(); await bar.waitFor()
   // The same from the keyboard, and with the arrow.
   await p.keyboard.press('Alt+Enter'); await p.getByText('Go to your message').click(); await bar.waitFor({ state: 'detached' }); expect(Math.abs(await off() - 14)).toBeLessThan(3)
   await p.reload(); await p.getByText('Step 199.').waitFor(); await bar.waitFor(); await p.locator('.scroll').evaluate((e) => { e.scrollTop -= 300 }); await p.getByRole('button', { name: 'Previous message' }).click(); await bubble.waitFor(); await sleep(300); expect(Math.abs(await off() - 14)).toBeLessThan(3)
   // A short answer leaves the message in view, so nothing is repeated. On a phone it works the same.
-  await w.admin.say(one, '!say short'); await w.admin.idle(one); await p.getByRole('button', { name: 'Jump to latest' }).click(); await p.locator('.bubble').getByText('!say short').waitFor(); await sleep(200); expect(await bar.count()).toBe(0)
+  await w.admin.say(one, '!say short'); await w.admin.idle(one); await p.getByRole('button', { name: 'Jump to latest' }).click(); await p.locator('.request').getByText('!say short').waitFor(); await sleep(200); expect(await bar.count()).toBe(0)
   await p.setViewportSize({ width: 390, height: 780 }); await p.locator('.scroll').evaluate((e) => { e.scrollTop -= 1500 }); await bar.getByText('Do all of it').waitFor(); await shot('202-asked-phone'); expect(errors).toEqual([])
 }, 40_000)
 

@@ -16,6 +16,7 @@ import { Branches, n } from './branches.tsx'
 import { FirstAccess, GIT, GitAccess, Repos } from './access.tsx'
 import { BoxAt, BoxSheet, BoxTrouble, Lost, Previews, stopBox } from './boxes.tsx'
 import { boxState, noBoxes, repoName, reposIn, reposWrong } from './repos.ts'
+import { Desk } from './home.tsx'
 import { treeName, Worktrees } from './worktrees.tsx'
 import { Schedules } from './schedules.tsx'
 import { accounts, Gauges, loginColor, Swatch, tightest, UsageSheet } from './usage.tsx'
@@ -23,7 +24,7 @@ import { DiffSheet, Enroll, ImageField, Machines, MoveSheet, ProjectSheet, tilde
 import { RunStatus, seek, seenKey, Transcript } from './thread.tsx'
 import { tiles } from './tiles.ts'
 import { doing } from './turns.ts'
-import { cap, Check, Err, Fold, Icon, Radios, Select, Sheet, sheetOpen, tell, Told, UpdateNote, type Choice } from './ui.tsx'
+import { broad, cap, Check, Err, Fold, Icon, measure, Radios, Select, Sheet, sheetOpen, tell, Told, UpdateNote, type Choice } from './ui.tsx'
 
 const themes = ['system', 'light', 'dark'] as const
 const applyTheme = (t: string) => { if (t && t !== 'system') document.documentElement.dataset.theme = t; else delete document.documentElement.dataset.theme }
@@ -101,6 +102,7 @@ const usable = () => hub.state?.machines.filter((m) => m.granted && !m.revoked) 
 function Main(p: { s: State; t?: ThreadSummary; children: JSX.Element }) {
   const go = useGo(), visit = useOpen()
   const actions = (): Action[] => [
+    { id: 'home', label: 'Home', icon: 'home', run: () => go('/') },
     { id: 'recent', label: 'Recent sessions', icon: 'clock', key: KEY.recent, run: () => setSheet('recent') }, ...(offered().length ? [{ id: 'here', label: 'What you can do here', icon: 'bolt' as const, key: KEY.here, run: () => setSheet('here') }] : []),
     { id: 'new', label: 'New session', icon: 'plus', run: () => go('/new') }, { id: 'project', label: 'New project', icon: 'folder', run: () => go('/new-project') }, { id: 'free', label: 'New session without a project', icon: 'host', quiet: true, run: () => go('/new/home') },
     ...projects().map((x) => ({ id: 'in:' + x.id, label: `New session in ${x.name}`, icon: 'plus' as const, quiet: true, run: () => go('/p/' + x.id) })),
@@ -111,7 +113,7 @@ function Main(p: { s: State; t?: ThreadSummary; children: JSX.Element }) {
   ]
   return <div class={'app' + (drawer() ? ' drawer' : '') + (folded() ? ' folded' : '')}>
     <Sidebar s={p.s} />
-    <section class="main">{p.children}</section><Told />
+    <section class="main" classList={{ broad: broad() }} ref={(e) => onMount(() => measure(e))}>{p.children}</section><Told />
     <Switch>
       <Match when={sheet() === 'machines'}><Machines s={p.s} onBack={close} onAdd={() => setSheet('enroll')} onTerminal={(id) => { close(); go(`/m/${id}/terminal`) }} /></Match>
       <Match when={sheet() === 'usage'}><UsageSheet onClose={close} /></Match>
@@ -133,11 +135,16 @@ function Main(p: { s: State; t?: ThreadSummary; children: JSX.Element }) {
 
 // ---- pages
 const Nav = () => <><button class="icon phone-only" aria-label="Open sessions" onClick={() => setDrawer(true)}><Icon n="menu" /></button></>
-/** Returning users land in the conversation they had open, or the most recent one. */
+/** Where everything begins. Without any session or project there is nothing to show yet, so the first one is started. */
 function Home() {
-  const go = useGo()
-  createEffect(() => { const l = threads(); if (l.length) { const last = local.get('last'); go('/s/' + (l.find((t) => t.id === last) ?? l.find((t) => !t.archived) ?? l[0]!).id, true) } })
-  return <Show when={!threads().length}><New /></Show>
+  return <Show when={threads().length || projects().length} fallback={<New />}><Desk s={hub.state!} nav={<Nav />}><Show when={usable().length}><Begin /></Show></Desk></Show>
+}
+/** Starts a session from the home page, in the project used last unless another is chosen. */
+function Begin() {
+  const latest = [...threads()].filter((t) => !t.archived).sort((a, b) => b.updatedAt - a.updatedAt)[0], [at, setAt] = createSignal(projects().find((x) => x.id === latest?.projectId)?.id ?? (latest ? HOME : projects()[0]?.id ?? HOME)), x = createMemo(() => projects().find((x) => x.id === at()))
+  // Made once, as the composer is replaced with each choice and the menu has to stay open.
+  const pick = <Destination of="Project" parts={[x()?.name ?? 'No project']} places={[{ name: 'Project', value: x()?.id ?? HOME, items: [...projects().map((x) => ({ value: x.id, label: x.name })), { value: HOME, label: 'No project' }], onChange: setAt }]} />
+  return <Show when={x()} keyed fallback={<NewSession free pick={pick} />}>{(x) => <NewSession project={x} pick={pick} />}</Show>
 }
 /** What starting something needs: a machine. */
 function Usable(p: { children: JSX.Element }) {
@@ -230,12 +237,12 @@ function Sidebar(p: { s: State }) {
     el.addEventListener('pointerleave', () => clearTimeout(rest)); onCleanup(() => clearTimeout(rest))
   }
   return <><Show when={drawer()}><div {...box().getBackdropProps()} class="scrim" /></Show>
-    <Show when={folded()}><nav class="strip desk" aria-label="Projects"><button class="icon logo" aria-label="Show sidebar" title="Show sidebar" onClick={() => hide(false)}><img src="/favicon.svg" alt="" width="24" height="24" /><Icon n="panel" /></button>
+    <Show when={folded()}><nav class="strip desk" aria-label="Projects"><A class="btn icon logo" end href="/" aria-label="Home" title="Home"><img src="/favicon.svg" alt="" width="24" height="24" /></A><button class="icon" aria-label="Show sidebar" title="Show sidebar" onClick={() => hide(false)}><Icon n="panel" /></button>
       <button class="icon" aria-label="Search" title={`Search (${KEY.find}, or Shift twice)`} onClick={() => open('find')}><Icon n="search" /></button><A class="btn icon" end href="/new" aria-label="New session" title="New session"><Icon n="plus" /></A>
       <div class="all"><For each={order()}>{(x) => { const k = x?.id ?? HOME, first = () => lead(k, within().get(k)); return <A class="btn" classList={{ cur: k === cur() }} href={first() ? '/s/' + first()!.id : '/p/' + k} aria-label={nameOf(x)} title={`${nameOf(x)}${first() ? '\n' + plain(first()!.title) : ''}${first() && stateOf(first()!, p.s).word ? '\n' + stateOf(first()!, p.s).word : ''}`}><Tile x={x} /></A> }}</For></div>
       <Tools /><Show when={accounts().length}><button class="icon" aria-label="Usage" title="Usage" onClick={() => open('usage')}><Icon n="gauge" /></button></Show><Me /></nav></Show>
     <aside {...content()} ref={quick}>
-    <div class="row brand"><img src="/favicon.svg" alt="" width="22" height="22" />JibJarb<button class="icon push desk" aria-label="Hide sidebar" title="Hide sidebar" onClick={() => hide(true)}><Icon n="panel" /></button></div>
+    <div class="row brand"><A class="home" end href="/" title="Home" onClick={() => setDrawer(false)}><img src="/favicon.svg" alt="" width="22" height="22" />JibJarb</A><button class="icon push desk" aria-label="Hide sidebar" title="Hide sidebar" onClick={() => hide(true)}><Icon n="panel" /></button></div>
     <div class="begin"><button class="seek" title={`Search (${KEY.find}, or Shift twice)`} onClick={() => open('find')}><Icon n="search" />Search<kbd class="desk">{KEY.find}</kbd></button><A class="btn primary" end href="/new" aria-label="New session" title="New session" onClick={() => setDrawer(false)}><Icon n="plus" />New</A></div>
     <nav class="list" aria-label="Session list"><Show when={groups().has('Pinned')}><div class="label"><span class="clip">Pinned</span></div><List of="Pinned" /></Show>
       <For each={order()}>{(x) => <Project x={x} />}</For>
@@ -319,7 +326,7 @@ function Thread(p: { s: State; t: ThreadSummary; nav: JSX.Element }) {
       <button class="icon" aria-label="Session options" onClick={() => setSheet('thread')}><Icon n="more" /></button></div>
       <div class="row at" classList={{ boxed: t.box }}><small class="clip"><Show when={up()}>{(u) => <><A href={'/s/' + u().id} title="The session that started this one">{u().title}</A> › </>}</Show>{t.project ?? 'No project'}<span classList={{ desk: t.box }}> · {t.label.machine}</span></small><Where t={t} m={m()} /></div></header>
     <Transcript t={t} online={online() && linked()} onMove={move} onReuse={reuse} onQuote={(x) => comp?.insert(x)} onDiff={diff} />
-    <footer><UpdateNote m={m()} /><SubSessions t={t} /><RunStatus t={t} online={online()} linked={linked()} lastSeen={m()?.lastSeen ?? null} lastEvent={last()} doing={t.run ? doing(log(t.id).events) : null} onStop={() => void api('POST', `/api/threads/${t.id}/stop`, {}).catch((e) => tell(e.message))} /><Queued t={t} onEdit={reuse} />
+    <footer class="beside"><UpdateNote m={m()} /><SubSessions t={t} /><RunStatus t={t} online={online()} linked={linked()} lastSeen={m()?.lastSeen ?? null} lastEvent={last()} doing={t.run ? doing(log(t.id).events) : null} onStop={() => void api('POST', `/api/threads/${t.id}/stop`, {}).catch((e) => tell(e.message))} /><Queued t={t} onEdit={reuse} />
       {/* Another login or machine has other models and defaults, so it gets a new composer. */}
       <Show when={t.target.profileId + ' ' + t.target.machineId} keyed>{(_) => <ThreadComposer handle={(h) => { comp = h; if (arriving === t.id) { arriving = ''; setTimeout(h.focus) } }} t={t} m={m()} onMove={move} onDiff={diff} />}</Show></footer></>
 }
@@ -354,7 +361,7 @@ const Title = (p: { children: JSX.Element }) => <header class="top row"><Nav /><
 
 const WORKS_IN = [{ value: 'folder', name: 'Project folder' }, { value: 'tree', name: 'New worktree' }] as const
 /** A session that has not started: where it works above, write below as in any session. In a project its defaults are filled in, and changes count for this session only. */
-function NewSession(p: { project?: ProjectView; /** Starts without a project. Another can still be chosen. */ free?: boolean }) {
+function NewSession(p: { project?: ProjectView; /** Starts without a project. Another can still be chosen. */ free?: boolean; /** Chooses the project on the home page, where only the composer is shown. */ pick?: JSX.Element }) {
   const go = useGo(), home = p.project, last = before(), own = home && usable().find((m) => m.id === home.machineId), loose = (id?: string | null) => id === HOME || id === BOX
   const [mid, setMid] = createSignal(own?.id ?? likely(last.machineId)), [cid, setCid] = createSignal(p.free && !loose(last.checkoutId) ? '' : (home ?? last).checkoutId ?? ''), [pid, setPid] = createSignal(''), /** As it was when this page opened: a choice on another device must not change the login under a message. */ [chose, setChose] = createSignal([...hub.state?.me.logins ?? []]), [browse, setBrowse] = createSignal(false)
   const m = () => usable().find((x) => x.id === mid()) ?? usable()[0]!, folders = useFolders(m), used = folders.used
@@ -391,7 +398,7 @@ function NewSession(p: { project?: ProjectView; /** Starts without a project. An
   let comp: ComposerHandle | undefined
   // Not on phones, where it would raise the keyboard over the list, and not from under an open dialog.
   const write = () => { if (matchMedia('(pointer:fine)').matches && !sheetOpen()) comp?.focus() }
-  onMount(write)
+  if (!p.pick) onMount(write)
   const pick = (id: string) => { setCid(id); setBrowse(false); write() }
   const send = async (b: Payload) => {
     const target: Target = { machineId: m().id, checkoutId: inABox() ? BOX : c()!.id, profileId: x()!.id, model: b.model }, r = await api('POST', '/api/threads', { ...b, target, permission: permission(), projectId: home?.id ?? (inABox() ? defaults()?.id ?? null : undefined), worktree: tree() ? { from: from() || null, name: called().trim() || undefined } : null })
@@ -402,14 +409,16 @@ function NewSession(p: { project?: ProjectView; /** Starts without a project. An
     { name: 'Machine', value: m().id, items: (home?.place === 'box' ? [m()] : usable()).map((x) => ({ value: x.id, label: x.name, note: x.online ? undefined : 'offline' })), onChange: (v) => batch(() => { setMid(v); setPid('') }) },
     { name: 'Login', value: x()?.id ?? '', items: ps().map((x) => ({ value: x.id, label: `${cap(x.adapter)} · ${x.label}`, color: loginColor(m().id, x.id), used: x.status === 'ready' ? tightest(x.limits)?.percent : undefined, note: x.status === 'ready' ? x.simulated ? 'simulated' : undefined : x.status.replace('_', ' ') })), onChange: login }]} />
   const list = () => <Projects list={cs()} value={cid()} used={used} machine={m()} onPick={pick} home={root()} box={!home} />
+  const Write = () => <Show when={`${cid()} ${x()?.id} ${m().id}`} keyed>{(_) => <Composer id={home && !p.pick ? 'new:' + home.id : 'new'} once handle={(h) => { comp = h }} placeholder={p.pick ? 'Start something new' : free() ? `What should be done on ${m().name}?` : cid() === BOX ? 'What should be done in the box?' : c() ? `What should be done in ${home?.name ?? c()!.project}?` : 'What should be done?'} profile={x()} initialModel={usual()?.model} files={c() && !free() && !inABox() ? { machineId: m().id, checkoutId: c()!.id } : null} ready={ready()} blocked={problem()} target={<>{p.pick}{where}</>}
+        permission={permission()} onPermission={(permission) => setChosen({ at: at(), permission })} onSend={send} />}</Show>
+  if (p.pick) return <><Show when={free() && root()}><small class="warn-t">A system session: there is no box around it, so the agent can change {m().name} itself.</small></Show><Write /></>
   return <><Title>New session</Title>
     <div class="scroll"><div class="content start"><Show when={home} fallback={<><h2>What are we working on?</h2><p class="mut">Choose a project on {m().name}, start a new one, or go without.</p>{list()}<Show when={inABox()}><div class="below"><BoxTrouble m={m()} /></div></Show><Show when={free() && root()}><div class="notice warn below" role="note"><Icon n="host" /><div><b>This is a system session.</b> There is no box around it. The agent works in {tilde(root()!) === '~' ? 'the home directory' : root()} and can change {m().name} itself.</div></div></Show><Place /></>}>
       <div class="row"><h2 class="clip">{home!.name}</h2><button class="quiet push" aria-label="Project settings" onClick={() => setEdited(home!.id)}><Icon n="cog" />Project settings</button></div><p class="mut">Starts with the project’s defaults. What you change here is for this session only.</p>
       <Show when={home!.place !== 'box'} fallback={<InBoxes p={home!} m={m()} />}><Show when={browse()} fallback={<div class="projects"><div class="place"><span class="tile"><Icon n="folder" /></span><div class="grow"><b class="clip">{c() ? tilde(c()!.path) : 'No folder chosen'}</b><small class="clip">{[moved() ? 'Only for this session' : '', c()?.branch, m().name].filter(Boolean).join(' · ')}</small></div>
         <Show when={moved()}><button class="quiet" onClick={() => batch(() => { setPid(''); if (own) setMid(own.id); setCid(home!.checkoutId) })}>Reset</button></Show><button class="line" onClick={() => setBrowse(true)}>Change folder</button></div></div>}>{list()}</Show><Place /></Show></Show></div></div>
     <footer><UpdateNote m={m()} />
-      <Show when={`${cid()} ${x()?.id} ${m().id}`} keyed>{(_) => <Composer id={home ? 'new:' + home.id : 'new'} once handle={(h) => { comp = h }} placeholder={free() ? `What should be done on ${m().name}?` : cid() === BOX ? 'What should be done in the box?' : c() ? `What should be done in ${home?.name ?? c()!.project}?` : 'What should be done?'} profile={x()} initialModel={usual()?.model} files={c() && !free() && !inABox() ? { machineId: m().id, checkoutId: c()!.id } : null} ready={ready()} blocked={problem()} target={where}
-        permission={permission()} onPermission={(permission) => setChosen({ at: at(), permission })} onSend={send} />}</Show></footer></>
+      <Write /></footer></>
 }
 /** What each new session of a project for boxes begins with. */
 function InBoxes(p: { p: ProjectView; m: MachineView }) {

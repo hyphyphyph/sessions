@@ -13,6 +13,7 @@ import { BranchDelete, BranchName, ScheduleEdit, Effort, FolderPath, FromBrowser
 import type { Config } from './config.ts'
 import { Db } from './db.ts'
 import { Auth, type Env } from './auth.ts'
+import { glances } from './home.ts'
 import { Service, type Client } from './service.ts'
 import { toMarkdown } from './context.ts'
 import { fail, limiter, sha, token } from './util.ts'
@@ -96,6 +97,7 @@ export async function startHub(cfg: Config) {
     const u = c.get('user')
     return c.json({ me: { id: u.id, name: u.name ?? u.email ?? 'You', email: u.email, isAdmin: u.isAdmin, csrf: u.csrf, logins: await svc.chosenLogins(u.id) }, contact: cfg.ADMIN_CONTACT, threads: await svc.threads(u.id, (c.req.query('q') ?? '').slice(0, 200)), projects: await svc.projects(u.id), schedules: await svc.schedules(u.id), machines: await svc.machines(u) })
   })
+  api.get('/home', async (c) => c.json({ glances: await glances(svc.db, await svc.threads(c.get('user').id)) }))
   api.put('/me/login', async (c) => { await svc.choseLogin(c.get('user').id, (await body(c, z.object({ profileId: Id }))).profileId); return c.json({ ok: true }) })
   api.post('/threads', async (c) => {
     const b = await body(c, z.object({ target: Target, permission: Permission.nullish(), projectId: Uuid.nullish(), worktree: z.object({ from: BranchName.nullable(), name: TreeName.optional() }).nullish() }).and(Message))

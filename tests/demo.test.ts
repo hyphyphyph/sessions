@@ -32,6 +32,8 @@ test('the demo that defines done (simulated providers)', async () => {
   await p.close() // the laptop is closed; the run goes on
   // Same URL on a phone: one sign-in, everything is there.
   phone = await b.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true, colorScheme: 'dark', reducedMotion: 'reduce' }); const m = watch(await phone.newPage()); await signIn(m)
+  // The home page shows that it waits, and leads there.
+  await m.getByText('1 waits for you').waitFor(); await m.getByText('sh run-tests.sh').waitFor(); await shot(m, '04-phone-home'); await fits(m); await m.getByRole('link', { name: 'Open the session' }).tap()
   await m.getByRole('group', { name: 'Approval needed' }).waitFor(); expect(m.url()).toBe(url)
   const card = m.getByRole('group', { name: 'Approval needed' }); await card.getByText('snotrock', { exact: true }).waitFor(); await card.getByText('sh run-tests.sh').waitFor(); await shot(m, '04-phone-approval'); await fits(m); expect(await m.getByRole('button', { name: /^Destination/ }).locator('.clip').evaluate((e) => e.scrollWidth <= e.clientWidth)).toBe(true)
   const allow = (await card.getByRole('button', { name: 'Allow once' }).boundingBox())!; expect(allow.height).toBeGreaterThanOrEqual(44); expect(allow.y + allow.height).toBeLessThan(844)

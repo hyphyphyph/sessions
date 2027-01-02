@@ -5,7 +5,7 @@ import * as dialog from '@zag-js/dialog'
 import * as radio from '@zag-js/radio-group'
 import * as select from '@zag-js/select'
 import { normalizeProps, useMachine } from '@zag-js/solid'
-import { createEffect, createMemo, createSignal, createUniqueId, For, Match, on, Show, Switch, type JSX } from 'solid-js'
+import { createEffect, createMemo, createSignal, createUniqueId, For, Match, on, onCleanup, Show, Switch, type JSX } from 'solid-js'
 import { Portal } from 'solid-js/web'
 import type { FileDiff, MachineView, Profile, TargetLabel } from '../protocol/index.ts'
 import { api, hub } from './api.ts'
@@ -114,6 +114,10 @@ export function Sheet(p: { title: string; onClose: () => void; children: JSX.Ele
     <div {...box().getContentProps()} class="sheet"><Show when={!p.bare}><div class="row head"><h2 class="clip">{p.title}</h2><button {...box().getCloseTriggerProps()} class="push icon" aria-label="Close"><Icon n="x" /></button></div></Show>{p.children}</div>
   </div></Portal>
 }
+/** Whether the page has room for something beside the text. */
+export const [broad, setBroad] = createSignal(false)
+/** Watches how wide the page is, which also depends on the sidebar. */
+export const measure = (e: HTMLElement) => { const o = new ResizeObserver(() => setBroad(e.clientWidth >= 960)); setBroad(e.clientWidth >= 960); o.observe(e); onCleanup(() => o.disconnect()) }
 const [said, setSaid] = createSignal(''); let fade = 0
 /** Says something for a moment at the bottom of the page. */
 export const tell = (s: string) => { clearTimeout(fade); setSaid(s); fade = window.setTimeout(() => setSaid(''), 2500) }

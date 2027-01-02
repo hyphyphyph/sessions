@@ -114,7 +114,8 @@ test('new project from the sidebar, and its removal', async () => {
 
 test('a session is archived and brought back from the sidebar', async () => {
   const start = async (text: string) => w.admin.start({ machineId: S().id, checkoutId: await folder(S().id, '/orbit'), profileId: 'work' }, text), id = await start('!say put away'); await w.admin.idle(id)
-  const p = await open('/new'), side = p.locator('aside'), row = side.locator('.entry').filter({ hasText: 'put away' }), box = row.getByRole('button'), seen = () => box.evaluate((e) => getComputedStyle(e).opacity), gone = async () => (await w.admin.thread(id)).archived
+  const p = await open('/s/' + id); await p.locator('.request').first().waitFor(); await p.goto(w.origin + '/new') // its project stays open in the sidebar
+  const side = p.locator('aside'), row = side.locator('.entry').filter({ hasText: 'put away' }), box = row.getByRole('button'), seen = () => box.evaluate((e) => getComputedStyle(e).opacity), gone = async () => (await w.admin.thread(id)).archived
   await row.waitFor(); await p.mouse.move(900, 400); expect(await seen()).toBe('0'); await row.hover(); expect(await seen()).toBe('1'); expect(await row.locator('.meta').evaluate((e) => getComputedStyle(e).visibility)).toBe('hidden'); await shot(p, '89-archive')
   await box.click(); await p.getByText('Archived. “Show archived”').waitFor(); await row.waitFor({ state: 'detached' }); expect(await gone()).toBe(true); expect(p.url()).toMatch(/\/new$/)
   await side.getByRole('button', { name: 'Show archived' }).click(); await row.hover(); await row.getByRole('button', { name: /^Unarchive/ }).click(); await until('back', async () => !(await gone())); await p.getByText('Back in the list.').waitFor()

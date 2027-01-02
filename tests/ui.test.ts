@@ -20,7 +20,7 @@ const focused = (p: Page) => p.evaluate(() => document.activeElement?.getAttribu
 test('live updates change only what is new: opened rows, selections and typed answers stay', async () => {
   const id = await w.admin.start(await w.target('snotrock'), `!plan > one|two\n!read notes.txt\n!run true\n!sleep 300\n!plan x one|> two\n!say ${'word '.repeat(120)}\n!ask Which one?|Arena|Heap`), p = await open('/s/' + id)
   const row = p.locator('.tool').first(); await row.getByRole('button').first().click(); await row.getByText('contents').waitFor()
-  const steps = p.locator('.steps'); await steps.getByText('two').waitFor(); await steps.getByRole('button').click(); await steps.getByText('two').waitFor({ state: 'detached' })
+  const steps = p.getByRole('region', { name: 'Steps' }); await steps.getByText('two').waitFor(); await steps.getByText('two').evaluate((e) => { (window as any).step = e })
   await row.evaluate((e) => { (window as any).kept = e })
   await w.admin.ok('POST', `/api/approvals/${(await w.admin.ask(id)).approvalId}`, { decision: 'allow' })
   // While the text grows: the paragraph is the same node, and a selection in it survives.
@@ -28,7 +28,7 @@ test('live updates change only what is new: opened rows, selections and typed an
   const before = await text.evaluate((e) => { (window as any).para = e; getSelection()!.setBaseAndExtent(e.firstChild!, 0, e.firstChild!, 4); return e.textContent!.length })
   await until('more text', async () => await text.evaluate((e) => e.textContent!.length) > before + 50)
   expect(await p.evaluate(() => [(window as any).para.isConnected, getSelection()!.toString()])).toEqual([true, 'word'])
-  await steps.getByText('1 of 2 done').waitFor(); expect(await steps.locator('li').count()).toBe(0) // closed by the user, so it stays closed
+  await steps.getByText('Step 2 of 2').waitFor(); expect(await p.evaluate(() => (window as any).step.isConnected)).toBe(true)
   // An answer that is being typed is not lost when the session's state changes.
   const q = p.getByRole('group', { name: 'Question' }), other = q.getByLabel(/^Other answer/); await other.fill('Neither'); await w.admin.ok('PUT', `/api/threads/${id}/permission`, { permission: 'edits' })
   await p.getByRole('button', { name: 'Permissions: Allow edits' }).waitFor(); expect(await other.inputValue()).toBe('Neither'); expect(await focused(p)).toMatch(/^Other answer/)
@@ -95,11 +95,11 @@ test('dropped and pasted files are attached, dragged text is not swallowed', asy
 
 test('phones get bottom sheets, and history moves between sessions', async () => {
   const one = await w.admin.start(await w.target('snotrock'), 'First thread'); await w.admin.idle(one); const two = await w.admin.start(await w.target('snotrock'), 'Second thread'); await w.admin.idle(two)
-  const p = await open('/s/' + one, { viewport: { width: 380, height: 760 }, isMobile: true, hasTouch: true }), title = (t: string) => p.getByRole('heading', { name: t }).waitFor(); await title('First thread')
+  const p = await open('/s/' + one, { viewport: { width: 380, height: 760 }, isMobile: true, hasTouch: true }), title = (t: string) => p.getByRole('heading', { name: t }).first().waitFor(); await title('First thread')
   await p.getByRole('button', { name: 'Open sessions' }).tap(); const drawer = p.getByRole('dialog', { name: 'Sessions' }); await drawer.waitFor(); await drawer.getByRole('link', { name: /^Second thread/ }).tap(); await title('Second thread'); await drawer.waitFor({ state: 'detached' })
   await p.goBack(); await title('First thread'); await p.goForward(); await title('Second thread')
-  // Every page has an address that survives a reload; the bare one leads to the last session, and unknown sessions say so.
-  await p.goto(w.origin + '/new'); await title('New session'); await p.reload(); await title('New session'); await p.goto(w.origin); await title('Second thread'); expect(p.url()).toBe(`${w.origin}/s/${two}`)
+  // Every page has an address that survives a reload; the bare one is the home page, and unknown sessions say so.
+  await p.goto(w.origin + '/new'); await title('New session'); await p.reload(); await title('New session'); await p.goto(w.origin); await title('Home'); expect(p.url()).toBe(`${w.origin}/`)
   await p.goto(w.origin + '/s/00000000-0000-0000-0000-000000000000'); await title('This session is not available'); await p.getByRole('link', { name: 'Return to sessions' }).tap(); await title('Second thread')
   const file = p.waitForEvent('download'); await p.getByRole('button', { name: 'Session options' }).tap(); await p.getByRole('link', { name: 'Export as Markdown' }).tap(); await file; await p.getByRole('button', { name: 'Close' }).tap()
   await p.getByRole('button', { name: /^Permissions/ }).tap(); const menu = p.getByRole('menu'); await menu.waitFor(); await sleep(250); expect(await menu.evaluate((e) => { const r = e.getBoundingClientRect(); return [r.left, r.right - innerWidth, Math.round(r.bottom - innerHeight)] })).toEqual([0, 0, 0])

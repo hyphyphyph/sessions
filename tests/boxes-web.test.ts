@@ -32,7 +32,7 @@ async function open(path: string, phone = false, f: Fake = fresh()) {
     s.threads = s.threads.map((t: ThreadSummary) => t.id === ids.system ? t : { ...t, box: true, path: '/home/agent', preview: `https://{port}-brisk-otter.preview.example`, target: { ...t.target, checkoutId: 'box:' + t.id }, ...(t.id === ids.box ? { project: 'Shop', projectId: SHOP, ...(f.agents.length ? { run: { id: 'r1', status: 'running', startedAt: Date.now(), background: null, agents: f.agents.map((name) => ({ id: name, name })) } } : {}) } : {}) })
     return r.fulfill({ response: a, json: s })
   })
-  await p.goto(w.origin); await p.getByRole('link', { name: /Sign in/ }).click(); await p.getByRole('link', { name: 'Derek McTavish' }).click(); await p.waitForURL(/\/s\//); await p.goto(w.origin + path); return p
+  await p.goto(w.origin); await p.getByRole('link', { name: /Sign in/ }).click(); await p.getByRole('link', { name: 'Derek McTavish' }).click(); await p.locator('.app .main').waitFor(); await p.goto(w.origin + path); return p
 }
 /** Answers a request with what `f` gives back, and remembers it. */
 const answer = (p: Page, f: Fake, path: string | RegExp, give: (body: any, method: string, url: URL) => { status?: number; json: unknown } | null) => p.route((u) => typeof path === 'string' ? u.pathname === path : path.test(u.pathname), async (r) => { const q = r.request(), u = new URL(q.url()), body = q.postDataJSON(), a = give(body, q.method(), u); if (!a) return r.fallback(); f.calls.push({ method: q.method(), path: u.pathname + u.search, body }); await r.fulfill({ status: a.status ?? 200, json: a.json }) })

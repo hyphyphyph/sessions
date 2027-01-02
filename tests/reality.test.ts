@@ -45,7 +45,7 @@ test('on the page', async () => {
   await until('agents', async () => (await w.admin.thread(id)).run?.agents.length === 3); await until('made', async () => (await made(id)).length === 3); writeFileSync(join(side, 'parser.txt'), 'x\n')
   const visit = async (phone: boolean) => {
     const p = await (await b.newContext({ viewport: phone ? { width: 390, height: 844 } : { width: 1280, height: 900 }, colorScheme: phone ? 'light' : 'dark', hasTouch: phone, isMobile: phone, reducedMotion: 'reduce' })).newPage(); p.setDefaultTimeout(8000); p.on('pageerror', (e) => errors.push(e.message))
-    await p.goto(w.origin); await p.getByRole('link', { name: /Sign in/ }).click(); await p.getByRole('link', { name: 'Derek McTavish' }).click(); await p.waitForURL((u) => u.origin === w.origin); await p.goto(`${w.origin}/s/${id}`); await p.getByRole('button', { name: '3 agents · +1 worktree · +1 branch' }).waitFor()
+    await p.goto(w.origin); await p.getByRole('link', { name: /Sign in/ }).click(); await p.getByRole('link', { name: 'Derek McTavish' }).click(); await p.locator('.app .main').waitFor(); await p.goto(`${w.origin}/s/${id}`); await p.getByRole('button', { name: '3 agents · +1 worktree · +1 branch' }).waitFor()
     await p.screenshot({ path: join(shots, phone ? '191-reality-phone.png' : '190-reality.png') }); expect(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
     await p.getByRole('button', { name: '3 agents · +1 worktree · +1 branch' }).click(); await p.getByRole('dialog').getByText('Write the parser').waitFor(); await p.getByText('Began on main').waitFor(); await p.waitForTimeout(200); await p.screenshot({ path: join(shots, phone ? '193-reality-sheet-phone.png' : '192-reality-sheet.png') }); return p
   }

@@ -10,7 +10,7 @@ beforeAll(async () => {
   mkdirSync(shots, { recursive: true }); w = await world({ machines: ['snotrock', 'brainrock'] }); b = await chromium.launch(); const t = await w.target('snotrock'), other = await w.target('brainrock') // sessions in one folder take turns, so the second is elsewhere
   for (const [n, set] of [['First one', (x: string) => { one = x }], ['Second one', (x: string) => { two = x }], ['Third one', (x: string) => { three = x }]] as const) { const id = await w.admin.start(n === 'Second one' ? other : t, n); await w.admin.idle(id); set(id) }
   const c = await b.newContext({ viewport: { width: 1280, height: 860 }, colorScheme: 'dark', permissions: ['clipboard-read', 'clipboard-write'] }); p = await c.newPage(); p.setDefaultTimeout(5000); p.on('pageerror', (e) => errors.push(e.message))
-  await p.goto(w.origin); await p.getByRole('link', { name: /Sign in/ }).click(); await p.getByRole('link', { name: 'Derek McTavish' }).click(); await p.goto(`${w.origin}/s/${one}`); await p.locator('.bubble').getByText('First one').waitFor()
+  await p.goto(w.origin); await p.getByRole('link', { name: /Sign in/ }).click(); await p.getByRole('link', { name: 'Derek McTavish' }).click(); await p.goto(`${w.origin}/s/${one}`); await p.locator('.request').getByText('First one').waitFor()
 }, 120_000)
 afterAll(async () => { await b?.close(); await w?.close() })
 const at = (id: string) => p.waitForURL('**/s/' + id), key = (k: string) => p.keyboard.press(k), dialog = (name: string) => p.getByRole('dialog', { name, exact: true }), lit = () => p.locator('.found [data-highlighted]').innerText()
@@ -18,7 +18,7 @@ const writing = () => until('the message box has the focus', () => p.evaluate(()
 
 test('Ctrl+E goes back to the previous session, and on from there', async () => {
   await key('Alt+ArrowDown'); await until('another one', () => !p.url().endsWith(one) ? true : key('Alt+ArrowUp').then(() => !p.url().endsWith(one))); await writing()
-  await p.goto(`${w.origin}/s/${two}`); await p.locator('.bubble').getByText('Second one').waitFor(); await p.goto(`${w.origin}/s/${three}`); await p.locator('.bubble').getByText('Third one').waitFor()
+  await p.goto(`${w.origin}/s/${two}`); await p.locator('.request').getByText('Second one').waitFor(); await p.goto(`${w.origin}/s/${three}`); await p.locator('.request').getByText('Third one').waitFor()
   await key('Control+e'); await dialog('Recent sessions').waitFor(); expect(await lit()).toMatch(/^Second one/); await p.screenshot({ path: join(shots, '130-recent.png') }); await key('Enter'); await at(two); await gone('Recent sessions'); await writing()
   await key('Control+e'); await dialog('Recent sessions').waitFor(); expect(await lit()).toMatch(/^Third one/); await key('Enter'); await at(three); await writing()
   await key('Control+e'); await dialog('Recent sessions').waitFor(); await key('Control+e'); expect(await lit()).toMatch(/^First one/); await key('Escape'); await gone('Recent sessions'); await writing(); expect(p.url()).toContain(three)
@@ -60,7 +60,7 @@ test('Alt+Enter: deny with a note, copy, and a draft is not sent by it', async (
 
 test('recent sessions are under their projects, and the previous one is picked also in another', async () => {
   const home = { ...(await w.target('snotrock')), checkoutId: 'home' }, free = await w.admin.start(home, 'Without a project'); await w.admin.idle(free)
-  for (const [id, text] of [[one, 'First one'], [free, 'Without a project'], [three, 'Third one']] as const) { await p.goto(`${w.origin}/s/${id}`); await p.locator('.bubble').getByText(text, { exact: true }).first().waitFor() }
+  for (const [id, text] of [[one, 'First one'], [free, 'Without a project'], [three, 'Third one']] as const) { await p.goto(`${w.origin}/s/${id}`); await p.locator('.request').getByText(text, { exact: true }).first().waitFor() }
   const names = () => p.locator('.found .label').allInnerTexts(), group = (name: string) => p.locator('.found').getByRole('group', { name, exact: true })
   await key('Control+e'); await dialog('Recent sessions').waitFor(); expect(await names()).toEqual(['Outboard', 'No project']); expect(await lit()).toMatch(/^Without a project/); await p.screenshot({ path: join(shots, '133-recent-projects.png') })
   expect(await group('Outboard').getByRole('option').allInnerTexts()).toEqual([expect.stringMatching(/^Third one/), expect.stringMatching(/^First one/), expect.stringMatching(/^Second one/)]); expect(await group('No project').getByRole('option').count()).toBe(1)

@@ -31,7 +31,7 @@ async function open(path: string, phone = false, f: Fake = fresh(), light = phon
   })
   await answer(p, f, '/api/git', () => ({ json: f.git }))
   await answer(p, f, '/api/git/github/repos', (_b, _m, u) => ({ json: { repos: f.repos.filter((r) => r.name.includes(u.searchParams.get('q') ?? '')) } }))
-  await p.goto(w.origin); await p.getByRole('link', { name: /Sign in/ }).click(); await p.getByRole('link', { name: 'Derek McTavish' }).click(); await p.waitForURL(/\/s\//); await p.goto(w.origin + path); return p
+  await p.goto(w.origin); await p.getByRole('link', { name: /Sign in/ }).click(); await p.getByRole('link', { name: 'Derek McTavish' }).click(); await p.locator('.app .main').waitFor(); await p.goto(w.origin + path); return p
 }
 const shot = async (p: Page, n: string) => { await sleep(200); await p.screenshot({ path: join(shots, n + '.png') }); expect(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth), n + ' scrolls sideways').toBe(true) }
 const leave = async (p: Page) => { await p.unrouteAll({ behavior: 'ignoreErrors' }); await p.context().close() }, back = async (p: Page) => { await sleep(350); await p.evaluate(() => dispatchEvent(new Event('focus'))) }

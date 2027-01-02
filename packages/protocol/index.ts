@@ -110,9 +110,9 @@ export const Profile = z.object({
   permission: Permission.optional(),
 })
 export type Profile = z.infer<typeof Profile>
-/** The effort levels of one model, or of the default when none is chosen. */
 /** The login chosen last, of those that are here. `chosen` has their ids, the last one first. */
 export const lastLogin = <T extends { id: string }>(here: T[], chosen: string[]) => { for (const id of chosen) { const l = here.find((x) => x.id === id); if (l) return l } }
+/** The effort levels of one model, or of the default when none is chosen. */
 export const effortsOf = (p: Profile, model?: string | null) => (model ? p.modelInfo?.find((m) => m.id === model) : p.defaultModel)?.efforts ?? p.efforts
 /** One folder name, nothing that could lead elsewhere. */
 export const ProjectName = z.string().trim().max(100).regex(/^[\p{L}\p{N}_][\p{L}\p{N} ._-]*$/u, 'Use letters, numbers, spaces, dots, dashes and underscores.')
@@ -441,6 +441,8 @@ export type ThreadSummary = {
   run: { id: string; status: RunStatus; startedAt: number; /** It has answered, and waits for these. */ background: string[] | null; /** Subagents that work now. */ agents: { id: string; name: string; kind?: string }[] } | null; waiting: boolean; lastStatus: RunStatus | null; contextPending: boolean; seq: number; /** The last turn was cut short by a restart and goes on by itself. */ resumes: boolean; /** Started by a schedule. */ scheduled: boolean; /** The session that started this one. */ parentId: string | null; subs: SubView[]; /** Its worktree was deleted after merging, and comes back with the next message. */ tidied: boolean
   /** Follow-ups the agent has not read. */ pending: Pending[]
 }
+/** What the home page says about a session: what it asks, what it said last, what it does now, and what its last turn changed. */
+export type Glance = { id: string; ask: Extract<EventBody, { type: 'approval_requested' }> | null; said: string; now: { name: string; summary: string; at: number } | null; step: { n: number; of: number; text: string } | null; files: number; additions: number; deletions: number }
 export type MachineView = { id: string; name: string; online: boolean; revoked: boolean; lastSeen: number | null; fingerprint: string; inventory: Inventory | null; granted: boolean; /** The user may run sessions directly on it, and not only in boxes. */ direct: boolean
   /** Set while the machine runs another version than the hub serves. manual: it cannot update itself. */
   update: { state: UpdateState['state'] | 'manual'; error?: string } | null }

@@ -18,7 +18,7 @@ test('projects open and close, and say what goes on in them', async () => {
   const rak = await start('piton', '# Build RakYak in the new engine\n!sleep 60000')
   for (const phone of [false, true]) {
     const p = await (await b.newContext({ viewport: phone ? { width: 390, height: 844 } : { width: 1280, height: 800 }, colorScheme: phone ? 'light' : 'dark', hasTouch: phone, isMobile: phone, reducedMotion: 'reduce' })).newPage(); p.setDefaultTimeout(6000); p.on('pageerror', (e) => errors.push(e.message))
-    await p.goto(w.origin); await p.getByRole('link', { name: /Sign in/ }).click(); await p.getByRole('link', { name: 'Derek McTavish' }).click(); await p.waitForURL(/\/(s\/|new)/); await p.goto(`${w.origin}/s/${rak}`)
+    await p.goto(w.origin); await p.getByRole('link', { name: /Sign in/ }).click(); await p.getByRole('link', { name: 'Derek McTavish' }).click(); await p.locator('.app .main').waitFor(); await p.goto(`${w.origin}/s/${rak}`)
     const side = p.locator('aside'), group = (name: string) => side.getByRole('group', { name, exact: true }), items = (name: string) => group(name).locator('.item'), shot = async (n: string) => { await sleep(150); await p.screenshot({ path: join(shots, `180-sidebar-${n}${phone ? '-phone' : ''}.png`) }) }, menu = async () => { if (phone) await p.getByRole('button', { name: 'Open sessions' }).tap() }
     await p.getByText('Heard:').first().waitFor().catch(() => {}); await menu()
     // Only the project one is in is open. A heading is shown without its sign.
