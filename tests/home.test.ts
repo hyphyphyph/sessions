@@ -20,10 +20,12 @@ const open = async (path = '/', o: BrowserContextOptions = {}) => {
 
 test('every request stays open, and beside the current one is what the agent does and has done for it', async () => {
   const id = await start('What would it take to use one engine everywhere?\n!read a.c\n!read b.c\n!md Three parts still use the **old** one. The tokenizer goes first.'); await w.admin.idle(id)
-  await w.admin.say(id, 'Move the tokenizer to the new engine, and keep the old one until both agree\n!write src/new.c one\\ntwo\n!md Both run side by side.'); await w.admin.idle(id)
-  const p = await open('/s/' + id), did = p.getByRole('region', { name: 'What it did' }), what = () => did.locator('.what').allInnerTexts(); await p.locator('.request h2').getByText('Move the tokenizer').waitFor()
+  await w.admin.say(id, 'Move the tokenizer to the new engine, and keep the old one until both agree\n!write src/new.c one\\ntwo\n!md Both run side by side.'); await w.admin.idle(id); await tidy(id)
+  const p = await open('/s/' + id), did = p.getByRole('region', { name: 'What it did' }), what = () => did.locator('.what').allInnerTexts(); await p.locator('.request').getByText('Move the tokenizer').waitFor()
+  // What was asked is on the right in text of the usual size, the answer on the left.
+  const asked = p.locator('.request').last(), box = (await asked.boundingBox())!, flow = (await p.locator('.flow').boundingBox())!; expect(Math.abs(box.x + box.width - flow.x - flow.width)).toBeLessThan(3); expect(box.x).toBeGreaterThan(flow.x + 60); expect(await asked.evaluate((e) => parseFloat(getComputedStyle(e).fontSize))).toBeLessThan(18); await p.screenshot({ path: img('home-chat') })
   // Past messages are never folded.
-  expect(await p.locator('.request h2').allInnerTexts()).toEqual(['What would it take to use one engine everywhere?', 'Move the tokenizer to the new engine, and keep the old one until both agree']); expect(await p.locator('.md').getByText('Three parts still use the').count()).toBe(1); expect(await p.locator('.tool').getByText('a.c').count()).toBe(1)
+  expect(await p.locator('.request').allInnerTexts()).toEqual(['What would it take to use one engine everywhere?', 'Move the tokenizer to the new engine, and keep the old one until both agree']); expect(await p.locator('.md').getByText('Three parts still use the').count()).toBe(1); expect(await p.locator('.tool').getByText('a.c').count()).toBe(1)
   // The inventory is about the current request only.
   expect(await what()).toEqual(['Changed 1 file']); expect(await did.getByText('src/new.c').count()).toBe(1); expect(await did.locator('.doing').count()).toBe(0)
   await w.admin.say(id, `Fix those three, then switch the parser over\n!plan x Write the new tokenizer|x Compare both on the samples|> Fix the three expected results|Switch the parser over|Remove the comparison|Update the notes\n!read src/new.c\n!write src/new.c one\\nthree\n!run make test\n!run printf 'test:\\n\\t@echo 2 passed\\nbuild:\\n\\t@sleep 9\\n' > Makefile\n!run make test\n!plan x Write the new tokenizer|x Compare both on the samples|x Fix the three expected results|> Switch the parser over|Remove the comparison|Update the notes\n!md The old tokenizer treats the backslash as an escape, even in a raw string. That is the bug, so the new one is right.\n!run make build\n!md ${'A long answer goes on. '.repeat(20)}\\n\\n${'More of it.\\n\\n'.repeat(40)}`)
@@ -33,7 +35,7 @@ test('every request stays open, and beside the current one is what the agent doe
   await did.getByText('Changed 2 files').waitFor(); expect(await what()).toEqual(['Plan: 3 of 6 done', 'Changed 2 files', 'Ran the tests twice', 'Read 1 file']); await did.getByText('Makefile', { exact: true }).waitFor()
   await did.getByText('Failed first, then passed').waitFor(); await did.getByText('Switch the parser over').waitFor()
   await tidy(id); await p.reload(); await p.getByText('That is the bug').waitFor(); await did.getByText('Building the code').waitFor(); await sleep(300); await p.screenshot({ path: img('home-session') })
-  const a = (await p.locator('.request h2').last().boundingBox())!, c = (await did.boundingBox())!, m = (await p.locator('.main').boundingBox())!; expect(c.x).toBeGreaterThan(a.x + 500); expect(c.y + c.height).toBeLessThanOrEqual(m.y + m.height)
+  const a = (await p.locator('.flow').boundingBox())!, c = (await did.boundingBox())!, m = (await p.locator('.main').boundingBox())!; expect(c.x).toBeGreaterThan(a.x + a.width); expect(c.y + c.height).toBeLessThanOrEqual(m.y + m.height)
   await p.emulateMedia({ colorScheme: 'light' }); await p.screenshot({ path: img('home-session-light') }); await p.emulateMedia({ colorScheme: 'dark' })
   // On a narrow page a bar says what it does now, and opens the rest.
   await p.setViewportSize({ width: 390, height: 844 }); const peek = p.getByRole('button', { name: /Show what it did/ }); await peek.waitFor(); expect(await did.count()).toBe(0); await p.screenshot({ path: img('home-session-phone') }); await peek.click(); const sheet = p.getByRole('dialog', { name: 'What it did' }); await sheet.getByText('Ran the tests twice').waitFor(); await p.screenshot({ path: img('home-did-phone') }); await p.keyboard.press('Escape'); await sheet.waitFor({ state: 'detached' })
@@ -41,7 +43,7 @@ test('every request stays open, and beside the current one is what the agent doe
   // It stays in sight at the end of a long answer.
   await until('at the end', () => p.locator('.scroll').evaluate((e) => e.scrollTop > 300 && e.scrollHeight - e.scrollTop - e.clientHeight < 3)); const s = (await did.boundingBox())!; expect(s.y).toBeGreaterThan(40); expect(s.y).toBeLessThan(200); await p.screenshot({ path: img('home-session-end') })
   // Someone who reads an answer keeps it when the next request begins.
-  await p.locator('.scroll').evaluate((e) => { e.scrollTop -= 400 }); await sleep(150); const at = () => p.getByText('More of it.').first().evaluate((e) => e.getBoundingClientRect().top), was = await at(); await w.admin.say(id, '!say next one'); await w.admin.idle(id); await p.locator('.request h2').nth(3).waitFor({ state: 'attached' }); expect(Math.abs(await at() - was)).toBeLessThan(3)
+  await p.locator('.scroll').evaluate((e) => { e.scrollTop -= 400 }); await sleep(150); const at = () => p.getByText('More of it.').first().evaluate((e) => e.getBoundingClientRect().top), was = await at(); await w.admin.say(id, '!say next one'); await w.admin.idle(id); await p.locator('.request').nth(3).waitFor({ state: 'attached' }); expect(Math.abs(await at() - was)).toBeLessThan(3)
   expect(errors).toEqual([]); await p.context().close()
 }, 90_000)
 

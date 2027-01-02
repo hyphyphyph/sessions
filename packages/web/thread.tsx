@@ -89,15 +89,9 @@ export function Ask(p: { thread: string; a: AskItem; machine: string; live: bool
 function UserMessage(p: { t: Row; onReuse: (s: string) => void; onImage: OnImage }) {
   const u = p.t.user!, long = u.text.length > 1400 || u.text.split('\n').length > 18, [all, setAll] = createSignal(false), at = new Date(p.t.at)
   if (u.from === 'subs' || u.from === 'restart') return <Fold class="box results" summary={<><Icon n={u.from === 'subs' ? 'branch' : 'retry'} /><b>{u.from === 'subs' ? 'Results of the sub-sessions' : 'Continued after a restart'}</b><span class="amt">{at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span></>}><div class="pad"><Md text={u.text} /></div></Fold>
-  const [head, rest] = heading(u.text)
-  return <div class="user"><div class="request"><Show when={head}><h2>{head}</h2></Show><Show when={rest}><div class={'rest' + (long && !all() ? ' clamp' : '')}>{rest}</div></Show><Show when={long}><button class="more" aria-expanded={all()} onClick={() => setAll(!all())}>{all() ? 'Show less' : 'Show all'}</button></Show>
+  return <div class="user"><div class="request"><Show when={u.text}><div class={long && !all() ? 'clamp' : ''}>{u.text}</div></Show><Show when={long}><button class="more" aria-expanded={all()} onClick={() => setAll(!all())}>{all() ? 'Show less' : 'Show all'}</button></Show>
     <Show when={u.attachments?.length}><div class="thumbs"><For each={u.attachments}>{(a) => <Show when={isImage(a)} fallback={<a class="file" href={`/api/attachments/${a.id}`} download={a.name} title={`Download ${a.name}`}><FileLabel a={a} /></a>}><button aria-label={`Open ${a.name}`} onClick={() => p.onImage(a)}><img src={`/api/attachments/${a.id}`} alt={a.name} loading="lazy" /></button></Show>}</For></div></Show></div>
     <div class="meta-row"><time dateTime={at.toISOString()} title={at.toLocaleString()}>{at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time><Show when={u.from === 'parent'}><span class="tag">From the parent session</span></Show><Show when={u.mode === 'plan'}><span class="tag">Plan</span></Show><Show when={u.effort}><span class="tag">{cap(u.effort!)} effort</span></Show><Show when={u.text}><Copy text={u.text} label="Copy message" /><button class="copy" aria-label="Edit and send again" title="Edit and send again" onClick={() => p.onReuse(u.text)}><Icon n="edit" /></button></Show></div></div>
-}
-/** The first line of a request is its heading, or the first sentence if that line is long. The rest is the text below it. */
-function heading(text: string): [string, string] {
-  const line = text.split('\n')[0]!, h = line.length <= 110 ? line : line.match(/^.{12,110}?[.?!](?=\s)/)?.[0] ?? ''
-  return [h.replace(/^#+\s+/, '').trim(), text.slice(h.length).trim()]
 }
 function Steps(p: { p: NonNullable<Turn['plan']> }) {
   return <Fold class="box steps" summary={<><Icon n="list" /><b>Steps</b><span class="amt">{p.p.steps.filter((s) => s.status === 'done').length} of {p.p.steps.length} done</span></>}><ol><Index each={p.p.steps}>{(s) => <li class={s().status}><Icon n={s().status === 'done' ? 'check' : s().status === 'active' ? 'chev' : 'circle'} /><span>{s().text}<span class="sr"> ({s().status})</span></span></li>}</Index></ol></Fold>
