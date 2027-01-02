@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { WebSocket } from 'ws'
 import { BOX, BOX_HOME, boxOf, effortsOf, HOME, ImageName, imageType, inBox, isImage, LIMITS, RepoUrl, type Attachment, type BoxRepo, type BoxSpec, type ImageType, type Pending, type Checkout, type Mode, type Permission, type Profile } from '../protocol/index.ts'
-import type { BranchDelete, DaemonEvent, EventBody, FromBrowser, HandoffPreview, Inspection, Inventory, MachineView, Made, ProjectView, RunOutcome, ScheduleEdit, ScheduleRun, ScheduleTarget, ScheduleView, Target, TargetLabel, ThreadEvent, ThreadSummary, ToBrowser, ToHub, WorktreeDelete, WorktreeList } from '../protocol/index.ts'
+import type { BranchDelete, DaemonEvent, EventBody, FromBrowser, HandoffPreview, Inspection, Inventory, MachineView, Made, ProjectView, RunOutcome, ScheduleEdit, ScheduleRun, ScheduleTarget, ScheduleView, Target, TargetLabel, ThreadEvent, ThreadSummary, ToBrowser, ToHub, WorktreeDelete, WorktreeList, WorktreeView } from '../protocol/index.ts'
 import type { Config } from './config.ts'
 import { GitAccess } from './access.ts'
 import { Previews } from './previews.ts'
@@ -474,15 +474,23 @@ export class Service {
   }
   /** The projects that start their sessions in one of these folders, whoever they belong to. */
   private async startsIn(machineId: string, paths: string[]) { return new Set((await this.db.rows('select path from projects where machine_id=$1 and path=any($2)', [machineId, paths])).map((p) => p.path as string)) }
-  /** All worktrees on a machine, with the sessions that work in them. */
+  /** The worktrees on a machine that JibJarb or its agents made, that sessions work in or that projects start in. What else there is, is only counted. */
   async worktrees(user: User, id: string, fetch: boolean): Promise<WorktreeList> {
-    await this.withTrees(user, id); const r = await this.remote(this.links.call(id, 'worktrees.list', { fetch }, 180_000))
+    await this.withTrees(user, id)
+    const known = (await this.db.rows('select path from segments where machine_id=$1 and path is not null union select path from projects where machine_id=$1 and path is not null limit 20000', [id])).map((x) => x.path as string)
+    const r = await this.remote(this.links.call(id, 'worktrees.list', { fetch, known }, 180_000))
     await this.withTrees(user, id) // access can be removed while the machine is answering
     const paths = r.trees.map((t) => t.path), fixed = await this.startsIn(id, paths)
-    const made = ((await this.db.one('select inventory from machines where id=$1', [id]))?.inventory as Inventory | null)?.made?.filter((m) => m.path) ?? []
-    const makers = made.length ? await this.db.rows(`select t.id, t.title, t.archived, (${VISIBLE}) as mine from threads t join segments s on s.id=t.segment_id where t.id::text=any($2)`, [user.id, made.map((m) => m.thread)]) : []
-    const rows = await this.db.rows(`select t.id, t.title, t.archived, s.path, (${VISIBLE}) as mine from threads t join segments s on s.id=t.segment_id where s.machine_id=$2 and s.path=any($3) order by t.updated_at desc`, [user.id, id, paths]), at = Map.groupBy(rows, (x) => x.path as string)
-    return { ...r, trees: r.trees.map((t) => { const l = at.get(t.path) ?? [], by = made.filter((m) => m.path === t.path).flatMap((m) => makers.filter((x) => x.id === m.thread && !l.some((y) => y.id === x.id)).map((x) => ({ ...x, made: true }))); l.push(...by); return { ...t, why: t.why ?? (fixed.has(t.path) ? FIXED : null), sessions: l.filter((x) => x.mine).map((x) => ({ id: x.id, title: x.title, archived: x.archived, made: x.made })), others: l.filter((x) => !x.mine && !x.archived).length } }) }
+    const inv = (await this.db.one('select inventory from machines where id=$1', [id]))?.inventory as Inventory | null, made = inv?.made?.filter((m) => m.path) ?? [], projects = await this.projects(user.id)
+    const makers = made.length ? await this.db.rows(`select t.id, t.title, t.archived, t.parent, (${VISIBLE}) as mine from threads t join segments s on s.id=t.segment_id where t.id::text=any($2)`, [user.id, made.map((m) => m.thread)]) : []
+    const rows = await this.db.rows(`select t.id, t.title, t.archived, t.parent, s.path, (${VISIBLE}) as mine from threads t join segments s on s.id=t.segment_id where s.machine_id=$2 and s.path=any($3) order by t.updated_at desc`, [user.id, id, paths]), at = Map.groupBy(rows, (x) => x.path as string)
+    const trees = r.trees.flatMap((t): WorktreeView[] => {
+      const l = at.get(t.path) ?? [], by = made.filter((m) => m.path === t.path); l.push(...by.flatMap((m) => makers.filter((x) => x.id === m.thread && !l.some((y) => y.id === x.id)).map((x) => ({ ...x, made: true }))))
+      if (!t.name && !l.length && !by.length && !fixed.has(t.path)) return [] // from an older daemon, which lists all
+      const mine = l.filter((x) => x.mine), key = inv?.checkouts.find((c) => c.path === t.path)?.projectId, of = projects.find((p) => mine.some((x) => x.parent === p.id)) ?? projects.find((p) => key && p.key === key)
+      return [{ ...t, why: t.why ?? (fixed.has(t.path) ? FIXED : null), sessions: mine.map((x) => ({ id: x.id, title: x.title, archived: x.archived, made: x.made })), others: l.filter((x) => !x.mine && !x.archived).length, of: of && { id: of.id, name: of.name } }]
+    })
+    return { ...r, trees, hidden: (r.hidden ?? 0) + r.trees.length - trees.length }
   }
   async deleteWorktree(user: User, id: string, b: WorktreeDelete) {
     await this.withTrees(user, id); if ((await this.startsIn(id, [b.path])).size) return fail(409, `This worktree cannot be deleted: ${FIXED}.`)

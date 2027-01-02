@@ -166,7 +166,7 @@ export class Runner {
       if (!tree) return deleteBranch(cwd, p, this.busy)
       return this.remove(tree, () => deleteBranch(cwd, p, this.busy))
     },
-    'worktrees.list': async (p) => { const l = await listTrees(this.places(), p.fetch, this.busy), ids = new Map(this.store.worktrees().map((w) => [w.path, w.id])); return { ...l, trees: l.trees.map((t) => { const id = ids.get(t.path); return { ...t, name: id && this.store.named(id)?.name } }) } },
+    'worktrees.list': async (p) => { const ids = new Map(this.store.worktrees().map((w) => [w.path, w.id])), known = p.known && new Set([...p.known, ...ids.keys(), ...this.store.made().filter((m) => m.kind === 'tree').map((m) => m.name)]), l = await listTrees(this.places(), p.fetch, this.busy, known && ((path) => known.has(path))); return { ...l, trees: l.trees.map((t) => { const id = ids.get(t.path); return { ...t, name: id && this.store.named(id)?.name } }) } },
     'worktrees.rename': async (p) => {
       const w = this.store.worktrees().find((w) => w.path === p.path); if (!w) throw new Error('This worktree was not made by JibJarb, or it was deleted.')
       this.store.rename(w.id, p.name); this.onInventory(await this.inventory()); return { ok: true }

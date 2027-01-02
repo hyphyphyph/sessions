@@ -201,9 +201,9 @@ export type TreeInfo = {
   merged: BranchCopy['merged']; /** Against the default branch. */ ahead: number; behind: number; /** Commits that are nowhere else once it is deleted, with its branch if it has one. */ loses: boolean
   /** Uncommitted files. */ changed: number; /** Why it cannot be deleted. */ why: string | null; /** The folder was deleted by hand, and only Git still lists it. */ missing: boolean; /** Commits were made in it. Without any, being merged says nothing about whether the work is done. Missing from older daemons. */ worked?: boolean
 }
-export type TreeList = { trees: TreeInfo[]; /** Left out, because there are too many. */ more: number; /** What could not be read or asked. */ errors: string[] }
+export type TreeList = { trees: TreeInfo[]; /** Left out, because there are too many. */ more: number; /** Left out, because JibJarb has nothing to do with them. Missing from older daemons, which list them. */ hidden?: number; /** What could not be read or asked. */ errors: string[] }
 /** With the sessions that work in it. `others` counts those of other people which are not archived. */
-export type WorktreeView = TreeInfo & { sessions: { id: string; title: string; archived: boolean; /** Its agent made this worktree, but the session itself is somewhere else. */ made?: boolean }[]; others: number }
+export type WorktreeView = TreeInfo & { sessions: { id: string; title: string; archived: boolean; /** Its agent made this worktree, but the session itself is somewhere else. */ made?: boolean }[]; others: number; /** The user's project it belongs to. */ of?: { id: string; name: string } }
 export type WorktreeList = Omit<TreeList, 'trees'> & { trees: WorktreeView[] }
 
 /** How a new worktree is made ready: ignored files to bring along, and a command to run. */
@@ -268,7 +268,7 @@ export const Rpc = {
   'branches.delete': BranchDelete.extend({ checkoutId: Id }),
   'worktree.look': z.object({ checkoutId: Id }),
   /** All worktrees on the machine. `fetch` asks the remotes first. */
-  'worktrees.list': z.object({ fetch: z.boolean() }),
+  'worktrees.list': z.object({ fetch: z.boolean(), /** Folders sessions work in or projects start in. With it, only these and the worktrees made by JibJarb or its agents are listed. */ known: z.array(z.string().max(4096)).max(20_000).optional() }),
   'worktrees.delete': WorktreeDelete,
   /** Only what it is called: its folder and branch stay, because the agent finds its conversation by the folder. */
   'worktrees.rename': z.object({ path: z.string().min(1).max(4096), name: TreeName }),

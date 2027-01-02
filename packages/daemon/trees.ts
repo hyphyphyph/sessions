@@ -42,19 +42,19 @@ const apart = async (repo: string, r: Repo, head: string) => r.bases[0] ? count(
 /** From the log Git keeps for each worktree. */
 const worked = async (path: string) => /^(commit|cherry-pick|rebase)/m.test((await maybe(path, ['reflog', 'show', '--format=%gs', 'HEAD', '--'])) ?? '')
 
-/** Every worktree of these repositories, except the folders of the repositories themselves. */
-export async function listTrees(places: Place[], fetch: boolean, busy: Busy): Promise<TreeList> {
+/** The worktrees of these repositories that are known, without the folders of the repositories themselves. */
+export async function listTrees(places: Place[], fetch: boolean, busy: Busy, known: (path: string) => boolean = () => true): Promise<TreeList> {
   const errors: string[] = [], start = Date.now()
   const repos = (await each(await repositories(places), async ([repo, project]) => {
     try {
       let r = await read(repo)
-      if (fetch && r.remote && r.trees.length > 1 && Date.now() - start < ASKING) { const e = await refresh(repo, r.remote); if (e) errors.push(`${r.remote} of ${project} could not be reached: ${e}`); r = await read(repo) }
+      if (fetch && r.remote && r.trees.some((t) => !t.main && known(t.path)) && Date.now() - start < ASKING) { const e = await refresh(repo, r.remote); if (e) errors.push(`${r.remote} of ${project} could not be reached: ${e}`); r = await read(repo) }
       return { repo, project, r }
     } catch (e: any) { errors.push(`${project} could not be read: ${e.message}`); return null }
   })).filter((x) => x !== null)
-  const all = repos.flatMap((x) => x.r.trees.filter((t) => !t.main).map((t) => ({ ...x, t }))), end = Date.now() + PATIENCE
+  const every = repos.flatMap((x) => x.r.trees.filter((t) => !t.main).map((t) => ({ ...x, t }))), all = every.filter((x) => known(x.t.path)), end = Date.now() + PATIENCE
   const trees = await each(all.slice(0, MAX), (x) => info(x.repo, x.project, x.r, x.t, () => Date.now() > end, busy).catch((e) => { errors.push(`${basename(x.t.path)} in ${x.project} could not be read: ${e.message}`); return null }))
-  return { trees: trees.filter((t) => t !== null), more: Math.max(0, all.length - MAX), errors: errors.map((e) => e.slice(0, 500)).slice(0, 20) }
+  return { trees: trees.filter((t) => t !== null), more: Math.max(0, all.length - MAX), hidden: every.length - all.length, errors: errors.map((e) => e.slice(0, 500)).slice(0, 20) }
 }
 
 /** Deletes a worktree as it was shown, with its branch or without. */
