@@ -23,6 +23,8 @@ This starts a throwaway hub, sign-in page and two daemons with **simulated** pro
 
 CI publishes the hub image for amd64 and arm64. To use it instead of building, set `HUB_IMAGE=ghcr.io/hyphyphyph/sessions:main` in `deploy/.env`, then run `docker compose -f deploy/compose.yaml pull hub` and step 4 without `--build`. While the package is private, `docker login ghcr.io` first with a token that has `read:packages`.
 
+**Previews** are optional. They show what listens on a port in a box, each at an address of its own, `https://<port>-<name>.preview.example.com`. Set `PREVIEW_HOST=preview.example.com` in `deploy/.env`, add a DNS record for `*.preview.example.com` that leads to the same proxy, and the second part of `deploy/Caddyfile.example` for the certificates. The names are not below the address of the app, because a page there could act as you. Without `PREVIEW_HOST` there are no previews.
+
 Migrations run at start. Back up with `deploy/backup.sh`, restore with `deploy/restore.sh FILE --yes`. Upgrade by pulling, then repeating step 4. Machines follow by themselves: each daemon installs the version its hub serves and restarts by itself. Running turns go on meanwhile, on the version they started with; only a terminal in use is waited for. Where systemd cannot give each turn a group of its own, the restart waits until no turn is running. The app shows a message meanwhile, with instructions for daemons that cannot (older ones, or those not run by the installed systemd service).
 
 ## Add a machine
@@ -39,13 +41,29 @@ As the unprivileged user that should run the agents (Node 24+, npm, git, and the
     systemctl --user enable --now jibjarb
     loginctl enable-linger
 
-Enter the code from `enroll` under Machines, Add machine. An existing login directory can be reused with `--dir ~/.claude`. Codex works the same way with `--adapter codex`. Remove the daemon with `curl -fsSL https://YOUR_HOST/download/uninstall.sh | sh`. Git repositories in the home directory, or one folder deeper such as `~/code/outboard`, show up as projects by themselves. Hidden folders and links are skipped. Use `jibjarb project folder ~/code` to look, and create new projects, somewhere else, and `jibjarb project add PATH` for a single project outside that folder. New project, on the new-session page, asks for a name, makes the folder and runs `git init`. The location is where the last one went, or else where most projects are; Change lets you go to another folder or make one.
+For [boxes](#boxes) the machine also needs Podman, without root, and the service `podman.socket` of that user. Boxes were tried with Podman 6.2; a much older one, as in Debian 12 or Ubuntu 24.04, may not be enough. The installer turns the socket on if Podman is there, and otherwise says which commands to run on Debian, Ubuntu, Fedora or Arch. Only those need root. Without Podman everything else works, and sessions run directly on the machine. An update turns the socket on again; to keep it off, run `systemctl --user mask podman.socket`.
+
+Enter the code from `enroll` under Machines, Add machine. An existing login directory can be reused with `--dir ~/.claude`. Codex works the same way with `--adapter codex`. Remove the daemon with `curl -fsSL https://YOUR_HOST/download/uninstall.sh | sh`. It also removes the containers and the image of its boxes, but not what is in their homes: it says where they are. Git repositories in the home directory, or one folder deeper such as `~/code/outboard`, show up as projects by themselves. Hidden folders and links are skipped. Use `jibjarb project folder ~/code` to look, and create new projects, somewhere else, and `jibjarb project add PATH` for a single project outside that folder. New project, on the new-session page, asks for a name, makes the folder and runs `git init`. The location is where the last one went, or else where most projects are; Change lets you go to another folder or make one.
 
 **Add a login** under Machines writes the commands for another account. Logins and projects can be added or removed while the daemon runs; it picks up the change within a few seconds.
 
 The menu beside the message box sets what a session may do without asking: Ask, Allow edits or Allow everything. The last one runs every command as the daemon's user without a prompt. See [the trust model](docs/security.md).
 
-Access to a machine means shell access as that user. For people who do not trust each other, use a separate OS account or container per person, each with its own daemon.
+Access to a machine means shell access as that user, for those who may run things directly on it. A box holds an agent back from the rest of the machine, but not from the logins in it. For people who do not trust each other, use a separate OS account or container per person, each with its own daemon.
+
+## Boxes
+
+A session of a new project runs in a **box**: a Podman container of its own, with its own copy of the repositories. Agents in different boxes do not get in each other's way, and an agent sees only what is in its box, not your home directory or other sessions. Projects from before boxes stay directly on the machine.
+
+- **What is in it.** Debian with Git, Node, pnpm, Python, uv, compilers, the usual tools, and all that Chromium needs for screenshots. An agent can install more without root: `npm install -g`, `pnpm add -g`, `pip install` and `uv tool install` put it in its home. There is no `sudo`, so packages of Debian cannot be added; for those, name an image of your own in the project. It needs at least Node, Git, an SSH client and bash, and has to work for any user without root. Browsers are not in the image, because each version of Playwright wants its own: `npx playwright install chromium` gets it, without `--with-deps`.
+- **What stays.** The container can be deleted and made again at any time. The home stays, in `~/.local/share/sessions/boxes`, with the repositories and the conversations. Deleting a session deletes its box. If that has work that is nowhere else, such as commits that were not pushed, you are asked first.
+- **Several repositories.** A project can have more than one. Each box gets a clone of all of them, next to each other, so one session can change a program and its library together.
+- **Private repositories.** Each project has an SSH key of its own on the machine. Add the public half, shown in the project, at GitHub or elsewhere, with write access if agents should push, and use the SSH address of the repository, such as `git@github.com:you/app.git`. GitHub takes a deploy key for one repository only. For a project with several private ones, add the key to an account that can reach them all, best one made for that. Your own SSH keys are not in the box.
+- **Logins.** All logins of the machine are in every box, so that a session can change between them, unless the project names the ones it may have.
+- **Previews.** When a program in a box listens on a port, such as a development server, you can open it in the browser. Only the owner of the session can. This needs `PREVIEW_HOST`, see above.
+- **Directly on the machine.** A project can also work in a folder of the machine, as all did before, and a session without a project can work in the home directory. Administrators with access to the machine may always do that. Others only if an administrator allows it for that machine, because it is the same as a shell there.
+- **The first box takes a few minutes**, because each machine builds the image itself: about two and a half minutes and 1.2 GB where we measured. An update that changes the image builds it again.
+- **Not possible yet:** sub-sessions from within a box (the subagents of Claude work), moving a box to another machine, and containers inside a box.
 
 ## Writing a message
 

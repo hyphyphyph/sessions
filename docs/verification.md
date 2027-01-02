@@ -6,9 +6,13 @@ Last run: 2027-01-01 on one Arch Linux host with Node 26.15, Claude Code 2.1.358
 
 159 tests against real PostgreSQL, a real OIDC provider library, the real hub and separate daemon processes. **Providers are simulated here**; commands, Git transfers and process handling are real. Includes the opening demo in Chromium at desktop and phone sizes; screenshots go to `test-results/`. The test of the daemon as a systemd service is skipped where systemd has no session for the user.
 
+The image of the boxes is tested with the real Podman, and skipped where its socket is not there: it is built, a container is started as [boxes.md](boxes.md) says, and in it the tools run, a repository is cloned, committed to and pushed, npm, pnpm, uv and pip install packages without root, a sandbox like the one of Codex can be made, and Chromium takes a screenshot. It also works with a user id other than the one of the machine. The installer and uninstaller are tested with stand-ins for Podman, systemd and the files in `/etc`.
+
+Measured on 2027-01-02, amd64, Podman 6.2.1: the image has 1.24 GB (470 MB compressed) and takes 2 minutes 28 seconds to build, without the base image, which was there already.
+
 ## Automated: CI
 
-Every pull request and push to `main` runs the tests, builds the Docker image and starts the compose stack with it (`deploy/smoke.sh`): health, web app, daemon downloads, `backup.sh` and `restore.sh`. Sign-in and a connected daemon are not part of that check, and the arm64 image is built but not run.
+Every pull request and push to `main` runs the tests, with Podman for those that need it, builds the Docker image and starts the compose stack with it (`deploy/smoke.sh`): health, web app, daemon downloads, `backup.sh` and `restore.sh`. Sign-in and a connected daemon are not part of that check, and the arm64 image is built but not run.
 
 ## Live checks
 
@@ -31,9 +35,15 @@ Every pull request and push to `main` runs the tests, builds the Docker image an
 - The terminal in Firefox, Safari or on a physical phone, and with shells other than bash.
 - Two physical hosts, TLS through Caddy, and a physical phone.
 - Real usage-limit responses from either provider.
+- The image of the boxes on arm64. Its parts exist for it, but it was only built on amd64.
+- Boxes with Podman older than 6.2, and on Debian, Ubuntu and Fedora. CI is set up to use the Podman of Ubuntu, but this has not run yet. Ubuntu limits who may make user namespaces, which can prevent the sandbox of Codex inside a box.
+- The commands that the installer names for Debian, Ubuntu, Fedora and Arch. They were not run on a fresh machine.
+- Previews through Caddy, with a real certificate and DNS record.
+- A private repository at GitHub with the key of a project.
 
 ## Known limits in 0.1
 
+- From within a box, an agent cannot start sub-sessions or containers, and a box cannot move to another machine. Packages of Debian cannot be added to one, because nothing in it has root.
 - A whole conversation goes along only between Claude logins on the same machine, with a Claude Code that has `--allow-account-switch`. To another machine, or between Claude and Codex, the agent gets a summary of up to 24,000 characters.
 - Two sessions cannot run in the same checkout at once. The second is refused; start it in a new worktree to work in parallel.
 - Worktrees stay until they are deleted on the Worktrees page or their branch is on the Branches page, except those of merged sub-sessions, and schedules cannot use them.

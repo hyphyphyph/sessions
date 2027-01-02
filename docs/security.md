@@ -2,8 +2,32 @@
 
 - **The hub is trusted with content.** It stores transcripts, diffs, commands and approvals in PostgreSQL and its operator can read them. This is not end-to-end encryption. Backups contain the same data.
 - **Provider credentials stay on the execution machine.** The hub sees only labels, CLI versions and sign-in status.
-- **Machine access is shell access** to the daemon's OS user. Logins and projects are conveniences, not isolation: everyone with access to a machine can start sessions in every Git repository found in its projects folder, by default the home directory. Sessions start only in projects the machine reports, or without a project in the home directory. The hub can also list the names of subfolders of the projects folder and create new, empty folders and projects in them. The machine refuses hidden folders, links and anything outside.
+- **Machine access is shell access** to the daemon's OS user, for those who may run things directly on it. Others are kept in [boxes](#boxes), with the limits described there. Logins and projects are conveniences, not isolation: everyone with access to a machine can start sessions in every Git repository found in its projects folder, by default the home directory. Sessions start only in projects the machine reports, or without a project in the home directory. The hub can also list the names of subfolders of the projects folder and create new, empty folders and projects in them. The machine refuses hidden folders, links and anything outside.
 - **Threads are private to their owner.** Administrators manage machines and grants but cannot open other people's threads in the app. Losing access to any machine a thread used hides the whole thread; an outage does not.
+
+## Boxes
+
+A session runs in a box, a Podman container of its own without root, or directly on the machine. See [boxes.md](boxes.md) for how they are made.
+
+**What a box protects.** The agent, and everything it starts, sees the home of its box and not the home directory of the machine, other boxes, the daemon's settings, credential and database, or the Podman socket. It has no capabilities, cannot gain privileges, and has limits for memory and the number of processes. So a mistake, or an agent misled by something it read, destroys at most what is in the box and what it can reach with its logins and keys and over the network.
+
+**What it does not protect.**
+
+- **The logins in it.** All logins of the machine are in every box, unless the project names the ones it may have. Every program in the box can read and use them, and send them elsewhere. Name only the needed ones for repositories you do not fully trust.
+- **The SSH key of the project.** It can be read in the box, so it can be copied. It reaches what you added it to, for as long as it is there. Give it write access only where agents should push.
+- **The network.** A box reaches the internet and the network of the machine, including other computers there, and services of the machine that listen on all addresses, such as a database without a password. Bind those to `127.0.0.1`, or protect them with a firewall or password.
+- **The kernel.** It is shared with the machine. A box is not a virtual machine, and a flaw in the kernel or Podman can lead out of it, to the daemon's OS user.
+- **Storage.** There is no limit for how much a box writes to disk.
+
+**What is in a box is not trusted.** An agent, or something it ran, may have changed every file in it. The daemon does not run Git or other programs of the machine in its folders, because settings and hooks there can name commands: it runs them inside the box. Keep to that yourself. If you open `~/.local/share/sessions/boxes/…/home` on the machine, do not run Git, an editor that runs tasks, or scripts there.
+
+**The image** is built on each machine from a text in the daemon. Its base and uv are pinned by their checksum; packages of Debian and GitHub's `gh` are the newest when it is built, checked by the signatures of their publishers. It is not built again by itself when those have security updates, only when an update of JibJarb changes the text. An image you name for a project is downloaded and used as it is.
+
+**Previews** show pages that an agent made. They have addresses of their own, never below that of the app, because a page there could act as you. Only the owner of the session can open them, through a cookie that counts for that one address, which the app gives out with a link that works once. Nothing is published on the machine: the hub passes the connection on and can see what is in it. Do not enter passwords there that you would not give to the agent.
+
+**Directly on the machine** there is no such border. The agent is a program of the daemon's OS user, held back only by its own permissions and, for Codex, its sandbox. With Allow everything it can do all that user can. Administrators with access to the machine may always do this; everybody else needs to be allowed for each machine. Who had access to a machine before there were boxes keeps this until an administrator changes it. It is the same as giving them a shell. Everything under Execution about the home directory, worktrees, terminals and the files of the machine is about sessions of this kind.
+
+To serve boxes, the daemon uses Podman through the socket of its own user. It adds no power: whatever reaches that socket already runs as that user. The daemon itself keeps `NoNewPrivileges`.
 
 ## How long can removed access last?
 

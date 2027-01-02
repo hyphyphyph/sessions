@@ -48,5 +48,35 @@ NoNewPrivileges=yes
 WantedBy=default.target
 UNITFILE
 systemctl --user daemon-reload 2>/dev/null || true
+# Boxes, the containers sessions can run in, need Podman without root. Sessions directly on the machine work without it, so nothing here stops an installation or an update.
+# An update runs this too: it does not start Podman, which can take seconds, and its output is not shown to anyone.
+boxes() {
+  me="$(id -un)"; add=""; todo=""
+  # Arch and Fedora have newuidmap anyway, Debian in a package of its own that Podman only recommends.
+  if ! command -v podman >/dev/null || ! command -v newuidmap >/dev/null; then
+    case "$(. /etc/os-release 2>/dev/null; echo " ${ID:-} ${ID_LIKE:-} ")" in
+      *" debian "*|*" ubuntu "*) todo="sudo apt-get install -y podman uidmap passt dbus-user-session" ;;
+      *" fedora "*|*" rhel "*) todo="sudo dnf install -y podman" ;;
+      *" arch "*) todo="sudo pacman -S --needed podman" ;;
+      *) todo="# install podman and newuidmap with the package manager of this machine" ;;
+    esac
+  fi
+  # Numbers for the users inside a container. New ones start after everybody else's.
+  from="$(cat /etc/subuid /etc/subgid 2>/dev/null | awk -F: 'BEGIN { m = 100000 } $2 + $3 > m { m = $2 + $3 } END { printf "%d", m }')"
+  for k in uid gid; do
+    awk -F: -v n="$me" -v i="$(id -u)" '$1 == n || $1 == i { f = 1 } END { exit !f }' "/etc/sub$k" 2>/dev/null || add="$add --add-sub${k}s $from-$((from + 65535))"
+  done
+  [ -z "$add" ] || todo="${todo:+$todo
+  }sudo usermod$add $me
+  podman system migrate"
+  if [ -z "$todo" ]; then
+    # To keep it off, mask it: systemctl --user mask podman.socket
+    if [ -S "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/podman/podman.sock" ] || timeout 10 systemctl --user enable --now podman.socket >/dev/null 2>&1; then echo "Podman is ready: sessions can run in boxes."; return; fi
+  fi
+  echo "Sessions can run directly on this machine. To run them in boxes too, which needs Podman:"
+  echo "  ${todo:+$todo
+  }systemctl --user enable --now podman.socket"
+}
+boxes || true
 echo "Installed. Next: $BIN/jibjarb enroll $HUB"
 echo "To keep it running after you log out: loginctl enable-linger"
