@@ -1,5 +1,5 @@
-import { mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
-import { extname, join } from 'node:path'
+import { closeSync, constants, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
+import { extname, join, resolve } from 'node:path'
 import { DATA_DIR } from './config.ts'
 
 // Files the user attached, which the agent opens by path. They outlive the turn, so that a later message can refer to them again.
@@ -17,8 +17,8 @@ export function fileName(name: string) {
   while (Buffer.byteLength(stem.join('') + ext) > 200) stem.pop()
   return stem.join('') + ext
 }
-/** Writes them and returns what the agent is told. A file that is there already, such as from a message sent again, is used as it is; another one of the same name gets a number. */
-export function keepFiles(dir: string, files: { name: string; data: string }[] | undefined): string {
+/** Writes them and returns what the agent is told. A file that is there already, such as from a message sent again, is used as it is; another one of the same name gets a number. `seen`: where the agent finds that folder, if it is in a box. */
+export function keepFiles(dir: string, files: { name: string; data: string }[] | undefined, seen = dir): string {
   if (!files?.length) return ''
   const paths = files.map((f) => {
     const data = Buffer.from(f.data, 'base64'), name = fileName(f.name), ext = extname(name)
@@ -28,7 +28,17 @@ export function keepFiles(dir: string, files: { name: string; data: string }[] |
       try { if (readFileSync(path).equals(data)) return path } catch { /* a folder, or not readable */ }
     }
   })
-  return `\n\nThe user attached ${paths.length === 1 ? 'this file' : 'these files'}:\n${paths.map((p) => '- ' + p).join('\n')}`
+  return `\n\nThe user attached ${paths.length === 1 ? 'this file' : 'these files'}:\n${paths.map((p) => '- ' + seen + p.slice(dir.length)).join('\n')}`
+}
+/** Reads a file in a folder that a box can write to, or null. Links may lead around inside it but never out. Where the file really is, is asked once more after opening it: nothing can be exchanged any more then. */
+export function readInside(root: string, path: string, max: number): Buffer | null {
+  let fd: number | undefined
+  try {
+    const top = realpathSync(root) + '/', real = realpathSync(resolve(root, path)); if (!real.startsWith(top)) return null
+    fd = openSync(real, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    const s = fstatSync(fd); if (!s.isFile() || s.size > max || !readlinkSync(`/proc/self/fd/${fd}`).startsWith(top)) return null
+    const b = readFileSync(fd); return b.length <= max ? b : null
+  } catch { return null } finally { if (fd !== undefined) closeSync(fd) }
 }
 /** Deletes those of sessions that have not worked for 30 days. */
 export function sweepFiles(now = Date.now()) {

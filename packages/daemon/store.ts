@@ -3,6 +3,7 @@ import { chmodSync, mkdirSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import type { DaemonEvent } from '../protocol/index.ts'
 import { DATA_DIR } from './config.ts'
+import { procId } from './env.ts'
 import { friendly } from './names.ts'
 
 export type RunRow = { id: string; thread: string; generation: number; checkout: string; status: string; started: number }
@@ -11,6 +12,8 @@ export type WorktreeRow = { id: string; project: string; projectId: string; labe
 export type LookRow = { run: string; thread: string; repo: string }
 /** A branch or worktree that appeared while a session worked. Without a thread it is not clear which one. */
 export type MadeRow = { repo: string; kind: 'tree' | 'branch'; /** The path or the branch. */ name: string; thread: string; /** What the worktree has checked out. */ branch: string | null }
+/** A session's box. `spec` is what it was made with last, `cloned` the folder of each repository and whether it is there, `ready` whether the setup command has run, `state` the repositories as they were seen last. All but `ready` as JSON. */
+export type BoxRow = { thread: string; spec: string; cloned: string; ready: number; state: string }
 /** The process that carries out a turn. `pid` and `start` are missing until it has taken its `spec`. */
 export type TurnRow = { run: string; path: string; sock: string; unit: string | null; pid: number | null; start: string | null; spec: string | null }
 /** Local journal: runs are recorded before launch and events before sending, so a crash on either side is reconcilable.
@@ -32,7 +35,9 @@ export class Store {
       create table if not exists looks (run text primary key, thread text not null, repo text not null);
       create table if not exists hints (run text not null, text text not null);
       create table if not exists seen (repo text primary key, json text not null);
-      create table if not exists made (repo text not null, kind text not null, name text not null, thread text not null, branch text, primary key (repo, kind, name));`)
+      create table if not exists made (repo text not null, kind text not null, name text not null, thread text not null, branch text, primary key (repo, kind, name));
+      create table if not exists boxes (thread text primary key, spec text not null, cloned text not null default '{}', ready integer not null default 0, state text not null default '[]');
+      create table if not exists builder (one integer primary key check (one=1), pid integer not null, start text not null);`)
     if (!this.db.prepare(`select 1 from pragma_table_info('worktrees') where name='setup'`).get()) this.db.exec('alter table worktrees add column setup text')
     for (const w of this.worktrees()) this.take(w.id, basename(dirname(w.path)), friendly()) // made before they had names
   }
@@ -100,5 +105,20 @@ export class Store {
   made() { return this.db.prepare('select * from made order by rowid').all() as MadeRow[] }
   make(m: MadeRow) { this.db.prepare('insert into made(repo,kind,name,thread,branch) values (?,?,?,?,?) on conflict(repo,kind,name) do update set thread=excluded.thread, branch=excluded.branch').run(m.repo, m.kind, m.name, m.thread, m.branch) }
   unmake(m: MadeRow) { this.db.prepare('delete from made where repo=? and kind=? and name=?').run(m.repo, m.kind, m.name) }
+  boxes() { return this.db.prepare('select * from boxes').all() as BoxRow[] }
+  box(thread: string) { return this.db.prepare('select * from boxes where thread=?').get(thread) as BoxRow | undefined }
+  keepBox(thread: string, spec: string) { this.db.prepare('insert into boxes(thread,spec) values (?,?) on conflict(thread) do update set spec=excluded.spec').run(thread, spec) }
+  setBox(thread: string, k: 'cloned' | 'ready' | 'state', v: string | number) { this.db.prepare(`update boxes set ${k}=? where thread=?`).run(v, thread) }
+  dropBox(thread: string) { this.db.prepare('delete from boxes where thread=?').run(thread) }
+  /** Only one process at a time gets an image. One that has ended without giving this back does not count. */
+  build(): boolean {
+    const start = procId(process.pid)!; this.db.exec('begin immediate')
+    try {
+      const had = this.db.prepare('select pid, start from builder').get() as { pid: number; start: string } | undefined, free = !had || procId(had.pid) !== had.start
+      if (free) this.db.prepare('insert or replace into builder values (1,?,?)').run(process.pid, start)
+      this.db.exec('commit'); return free
+    } catch (e) { this.db.exec('rollback'); throw e }
+  }
+  built() { this.db.prepare('delete from builder where pid=?').run(process.pid) }
   worktrees() { return this.db.prepare('select * from worktrees').all() as WorktreeRow[] }
 }

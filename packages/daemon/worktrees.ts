@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process'
+import { spawn, type ChildProcess } from 'node:child_process'
 import { chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, realpathSync } from 'node:fs'
 import { dirname, join, sep } from 'node:path'
 import type { WorktreeLook } from '../protocol/index.ts'
@@ -55,13 +55,14 @@ export function copyFiles(from: string, to: string, files: string[]): string[] {
 }
 
 /** Runs the project's setup command. Its processes carry the run's id, so stopping the turn stops them too. */
-export function setup(cwd: string, command: string, runId: string): Promise<{ code: number; out: string }> {
+export const setup = (cwd: string, command: string, runId: string) => result(spawn('/bin/sh', ['-c', command], { cwd, env: { ...baseEnv(), ...OWNED, SESSIONS_RUN_ID: runId }, stdio: ['ignore', 'pipe', 'pipe'] }), runId)
+/** What a command of a run said, and how it ended. */
+export function result(p: ChildProcess, runId: string, ms = SETUP_TIME): Promise<{ code: number; out: string }> {
   return new Promise((ok) => {
-    const p = spawn('/bin/sh', ['-c', command], { cwd, env: { ...baseEnv(), ...OWNED, SESSIONS_RUN_ID: runId }, stdio: ['ignore', 'pipe', 'pipe'] })
-    let out = '', late = false; const t = setTimeout(() => { late = true; void quiesce(runId) }, SETUP_TIME)
+    let out = '', late = false; const t = setTimeout(() => { late = true; void quiesce(runId) }, ms)
     // The end of the output says most, above all when it failed.
     const take = (d: Buffer) => { out += d; if (out.length > 400_000) out = out.slice(-200_000) }
-    p.stdout.on('data', take); p.stderr.on('data', take)
+    p.stdout!.on('data', take); p.stderr!.on('data', take)
     const end = (code: number, more = '') => { clearTimeout(t); ok({ code, out: out + more }) }
     p.on('error', (e) => end(127, e.message))
     // Not `close`: something it left in the background may keep the output open.

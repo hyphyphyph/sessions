@@ -20,7 +20,7 @@ const MODELS = ['fable', 'opus', 'sonnet', 'haiku']
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']
 const DISALLOWED = ['CronCreate', 'CronDelete', 'ScheduleWakeup', 'RemoteTrigger', 'PushNotification', 'SendMessage', 'SendToProject', 'SendToProjectContext', 'EnterWorktree', 'ExitWorktree', 'Monitor']
 
-const SHOW = (home: boolean) => 'The user reads this conversation in a web app that shows images. To show an image file from the project or the temporary folder, such as a screenshot you took, write it as Markdown: ![short description](path). PNG, JPEG, WebP and GIF work.' + (home ? ' This conversation has no project: it starts in the home directory of the machine.' : '')
+const SHOW = (home: boolean, box = false) => 'The user reads this conversation in a web app that shows images. To show an image file from the project or the temporary folder, such as a screenshot you took, write it as Markdown: ![short description](path). PNG, JPEG, WebP and GIF work.' + (home ? ' This conversation has no project: it starts in the home directory of the machine.' : box ? ' You work in a container of your own. Keep everything in its home directory: the rest can be lost between messages.' : '')
 
 export function describe(name: string, i: any): string {
   if (typeof i?.command === 'string') return i.command
@@ -36,11 +36,10 @@ function fileDiff(r: any, cwd: string): FileDiff[] | undefined {
   return [{ path: String(r.filePath).replace(cwd + '/', ''), diff: bound(clean(lines.join('\n')), LIMITS.output), additions: lines.filter((l) => l[0] === '+').length, deletions: lines.filter((l) => l[0] === '-').length }]
 }
 /** Repository settings can inject environment or key helpers, which would silently bill an API account. */
-export function projectAuthOverride(cwd: string) {
+export function projectAuthOverride(cwd: string, read = (p: string) => existsSync(p) ? readFileSync(p, 'utf8') : undefined) {
   for (const f of ['.claude/settings.json', '.claude/settings.local.json']) {
-    const p = join(cwd, f)
-    if (!existsSync(p)) continue
-    try { const s = JSON.parse(readFileSync(p, 'utf8')); if (s.apiKeyHelper || Object.keys(s.env ?? {}).some((k) => /^(ANTHROPIC_|CLAUDE_CODE_USE_|CLAUDE_CONFIG_DIR|CLAUDE_CODE_OAUTH)/.test(k))) return f } catch { /* the CLI ignores invalid settings too */ }
+    const text = read(join(cwd, f)); if (!text) continue
+    try { const s = JSON.parse(text); if (s.apiKeyHelper || Object.keys(s.env ?? {}).some((k) => /^(ANTHROPIC_|CLAUDE_CODE_USE_|CLAUDE_CONFIG_DIR|CLAUDE_CODE_OAUTH)/.test(k))) return f } catch { /* the CLI ignores invalid settings too */ }
   }
 }
 
@@ -65,7 +64,8 @@ const SWITCH = 'allow-account-switch'
 const folderOf = (p: LocalProfile, id: string) => { const all = join(p.configDir, 'projects'); return existsSync(all) ? readdirSync(all).find((d) => existsSync(join(all, d, id + '.jsonl'))) : undefined }
 
 export const claude: Adapter = {
-  async carry(from, to, id, copy) {
+  async carry(from, to, id, copy, shared) {
+    if (shared) return (await exec(to.command, ['--help'], profileEnv(to))).out.includes('--' + SWITCH)
     if (!/^[\w-]+$/.test(id)) return false
     const name = folderOf(from, id); if (!name) return false
     if (!copy) return (await exec(to.command, ['--help'], profileEnv(to))).out.includes('--' + SWITCH)
@@ -121,7 +121,7 @@ export const claude: Adapter = {
     /** Messages it has not read yet, by the id under which Claude repeats each one when it reads it. */
     const unread = new Map<string, string>(); let order = Promise.resolve()
     const done = (async (): Promise<Outcome> => {
-      const over = !c.home && c.profile.auth === 'subscription' && projectAuthOverride(c.cwd)
+      const over = !c.home && c.profile.auth === 'subscription' && projectAuthOverride(c.cwd, c.box && ((p) => c.box!.read(p)?.toString()))
       if (over) return { status: 'failed', error: `${over} in this repository overrides Claude authentication. Nothing was sent.` }
       // Loaded on use: the SDK is installed from npm on each machine under Anthropic's own terms, never redistributed by the hub.
       const sdk = await import('@anthropic-ai/claude-agent-sdk').catch(() => null)
@@ -130,12 +130,12 @@ export const claude: Adapter = {
       q = sdk.query({
         prompt: input(),
         options: {
-          cwd: c.cwd, env: c.env, pathToClaudeCodeExecutable: c.profile.command, model: c.model ?? undefined, resume: c.nativeId ?? undefined, additionalDirectories: c.files ? [c.files] : undefined,
+          cwd: c.cwd, env: c.env, pathToClaudeCodeExecutable: c.profile.command, model: c.model ?? undefined, resume: c.nativeId ?? undefined, additionalDirectories: [...(c.files ? [c.files] : []), ...(c.folders ?? [])],
           settingSources: c.home ? [] : ['project'], /* there, they would be the user's own settings */ effort: (c.effort as 'low' | null) ?? undefined, permissionMode: planning ? 'plan' : claudeMode(), includePartialMessages: true, forwardSubagentText: c.nested, disallowedTools: DISALLOWED,
-          systemPrompt: { type: 'preset', preset: 'claude_code', append: SHOW(c.home) + (c.tools ? '\n\n' + c.tools.about : '') },
+          systemPrompt: { type: 'preset', preset: 'claude_code', append: SHOW(c.home, !!c.box) + (c.tools ? '\n\n' + c.tools.about : '') },
           ...(c.tools ? { mcpServers: { sessions: { type: 'stdio' as const, command: c.tools.command, args: c.tools.args, alwaysLoad: true } }, allowedTools: ['mcp__sessions'] /* the daemon asks by itself */ } : {}),
           extraArgs: { 'replay-user-messages': null, ...(c.carried ? { [SWITCH]: null } : {}) },
-          spawnClaudeCodeProcess: (o) => spawn(o.command, o.args, { cwd: o.cwd, env: o.env as Record<string, string>, stdio: ['pipe', 'pipe', 'ignore'], signal: o.signal }) as any,
+          spawnClaudeCodeProcess: (o) => c.box ? c.box.spawn(c.profile.command, o.command === c.profile.command ? o.args : o.args.slice(1), { cwd: o.cwd, env: o.env, stdio: ['pipe', 'pipe', 'ignore'], signal: o.signal }) as any : spawn(o.command, o.args, { cwd: o.cwd, env: o.env as Record<string, string>, stdio: ['pipe', 'pipe', 'ignore'], signal: o.signal }) as any,
           canUseTool: async (tool, i, o) => {
             if (tool === 'AskUserQuestion') {
               const questions = (i.questions as any[]).slice(0, 6).map((x) => ({ question: String(x.question).slice(0, 2000), header: String(x.header ?? '').slice(0, 100), multiSelect: !!x.multiSelect, options: (x.options ?? []).slice(0, 8).map((y: any) => ({ label: String(y.label).slice(0, 500), description: String(y.description ?? '').slice(0, 2000) })) }))

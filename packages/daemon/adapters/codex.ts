@@ -1,7 +1,8 @@
-import { spawn } from 'node:child_process'
+import { spawn, type ChildProcess } from 'node:child_process'
 import { lstatSync, realpathSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
+import type { Readable, Writable } from 'node:stream'
 import { LIMITS, type FileDiff, type Limits } from '../../protocol/index.ts'
 import { exec, profileEnv } from '../env.ts'
 import { bound, clean } from '../redact.ts'
@@ -15,8 +16,9 @@ type Msg = { id?: number | string; method?: string; params?: any; result?: any; 
 class Rpc {
   private n = 0; private wait = new Map<number, { ok: (v: any) => void; no: (e: Error) => void }>()
   child; exited: Promise<void>
-  constructor(command: string, env: Record<string, string>, cwd: string, private on: (m: Msg) => void, config: string[] = []) {
-    this.child = spawn(command, ['app-server', ...config.flatMap((x) => ['-c', x])], { cwd, env, stdio: ['pipe', 'pipe', 'ignore'] })
+  constructor(command: string, env: Record<string, string>, cwd: string, private on: (m: Msg) => void, config: string[] = [], box?: RunContext['box']) {
+    const args = ['app-server', ...config.flatMap((x) => ['-c', x])], o = { cwd, env, stdio: ['pipe', 'pipe', 'ignore'] as ['pipe', 'pipe', 'ignore'] }
+    this.child = (box ? box.spawn(command, args, o) : spawn(command, args, o)) as ChildProcess & { stdin: Writable; stdout: Readable }
     this.child.stdin.on('error', () => {})
     this.exited = new Promise((r) => { const f = () => { for (const w of this.wait.values()) w.no(new Error('Codex exited unexpectedly.')); this.wait.clear(); r() }; this.child.on('close', f); this.child.on('error', f) })
     createInterface({ input: this.child.stdout }).on('line', (l) => {
@@ -80,7 +82,9 @@ export const codex: Adapter = {
     const ended = new Promise<Outcome>((r) => { finish = r }), streamed = new Set<string>(), usage: NonNullable<Outcome['usage']> = {}, unread = new Set<string>(), changes = new Map<string, any[]>()
     // The daemon asks the user by itself, and an answer can take a while. JSON strings are valid TOML.
     const own = c.tools ? [`command=${JSON.stringify(c.tools.command)}`, `args=${JSON.stringify(c.tools.args)}`, 'default_tools_approval_mode="approve"', 'tool_timeout_sec=3600'].map((x) => 'mcp_servers.sessions.' + x) : []
-    const rpc = new Rpc(c.profile.command, c.env, c.cwd, (m) => void handle(m).catch((e) => finish({ status: 'failed', error: clean(e.message), nativeId: thread })), own)
+    // Otherwise Codex notes this in its settings, which a box cannot change.
+    if (c.box) own.push(`projects.${JSON.stringify(c.cwd)}.trust_level="trusted"`)
+    const rpc = new Rpc(c.profile.command, c.env, c.cwd, (m) => void handle(m).catch((e) => finish({ status: 'failed', error: clean(e.message), nativeId: thread })), own, c.box)
     const interrupt = () => { if (turn) rpc.call('turn/interrupt', { threadId: thread, turnId: turn }).catch(() => {}); setTimeout(() => finish({ status: 'cancelled', nativeId: thread }), 4000).unref() }
     async function handle({ id, method, params: p }: Msg) {
       if (id !== undefined) { // server asks us something; anything not understood is refused
@@ -91,7 +95,7 @@ export const codex: Adapter = {
         }
         if (method === 'item/fileChange/requestApproval') {
           const list = changes.get(p.itemId) ?? [], text = files(list, c.cwd).map((f) => `${f.path}\n${f.diff}`).join('\n\n')
-          const d = await c.ask({ tool: 'File change', command: text || 'File details were not provided', reason: [p.reason && clean(p.reason), p.grantRoot && `Requests write access under ${p.grantRoot}`].filter(Boolean).join(' ') || undefined, item: p.itemId, auto: true, edit: !p.grantRoot && inProject(c.cwd, list.flatMap((x) => [x.path, x.kind?.move_path ?? []].flat()), c.home) })
+          const d = await c.ask({ tool: 'File change', command: text || 'File details were not provided', reason: [p.reason && clean(p.reason), p.grantRoot && `Requests write access under ${p.grantRoot}`].filter(Boolean).join(' ') || undefined, item: p.itemId, auto: true, edit: !p.grantRoot && inProject(c.box?.home ?? c.cwd, list.flatMap((x) => [x.path, x.kind?.move_path ?? []].flat()).map((x) => c.box?.hostPath(x) ?? x), c.home) })
           return rpc.send({ id, result: { decision: d.decision === 'allow' ? 'accept' : 'decline' } })
         }
         c.emit({ type: 'notice', level: 'warn', code: 'unsupported', message: `Codex requested "${method}", which JibJarb does not support. It was refused.` })
@@ -125,7 +129,7 @@ export const codex: Adapter = {
       }
     }
     let shown = 0, begun = () => {}; const started = new Promise<void>((r) => { begun = r })
-    const input = (text: string, images: RunContext['images']) => [...images.map((im) => { const path = join(c.scratch, `${shown++}.${im.mime.split('/')[1]}`); writeFileSync(path, Buffer.from(im.data, 'base64'), { mode: 0o600 }); return { type: 'localImage', path } }), { type: 'text', text, text_elements: [] }]
+    const input = (text: string, images: RunContext['images']) => [...images.map((im) => { const path = join(c.scratch, `${shown++}.${im.mime.split('/')[1]}`); writeFileSync(path, Buffer.from(im.data, 'base64'), { mode: 0o600 }); return { type: 'localImage', path: c.box?.seen(path) ?? path } }), { type: 'text', text, text_elements: [] }]
     const done = (async (): Promise<Outcome> => {
       void rpc.exited.then(() => finish({ status: cancelled ? 'cancelled' : 'failed', error: cancelled ? undefined : 'Codex exited before finishing the turn.', nativeId: thread || undefined }))
       try {
