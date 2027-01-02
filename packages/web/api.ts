@@ -2,7 +2,7 @@ import { batch, createEffect, createSignal, on, onCleanup } from 'solid-js'
 import { createStore, reconcile } from 'solid-js/store'
 import type { Attachment, FromBrowser, MachineView, ProjectView, ScheduleView, ThreadEvent, ThreadSummary, ToBrowser } from '../protocol/index.ts'
 
-export type State = { me: { id: string; name: string; email: string | null; isAdmin: boolean; csrf: string }; contact: string; threads: ThreadSummary[]; projects: ProjectView[]; schedules: ScheduleView[]; machines: MachineView[] }
+export type State = { me: { id: string; name: string; email: string | null; isAdmin: boolean; csrf: string; /** The logins chosen before, the last one first. */ logins: string[] }; contact: string; threads: ThreadSummary[]; projects: ProjectView[]; schedules: ScheduleView[]; machines: MachineView[] }
 let csrf = ''
 export class ApiError extends Error { constructor(public status: number, m: string, /** All the hub said. */ public data: any = {}) { super(m) } }
 export async function api<T = any>(method: string, path: string, body?: unknown): Promise<T> {

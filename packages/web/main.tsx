@@ -6,7 +6,7 @@ import { normalizeProps, useMachine } from '@zag-js/solid'
 import { batch, createComputed, createEffect, createMemo, createSignal, createUniqueId, ErrorBoundary, For, lazy, Match, on, onCleanup, onMount, Show, Suspense, Switch, untrack, type JSX } from 'solid-js'
 import { render } from 'solid-js/web'
 import './style.css'
-import { BOX, BOX_HOME, HOME, ImageName, inBox } from '../protocol/index.ts'
+import { BOX, BOX_HOME, HOME, ImageName, inBox, lastLogin } from '../protocol/index.ts'
 import type { BoxRepo, Checkout, Folder, MachineView, Permission, ProjectView, Target, ThreadSummary, WorktreeLook } from '../protocol/index.ts'
 import { ago, api, auth, connectHub, hub, linked, local, log, preload, refresh, removed, signedOut, type State } from './api.ts'
 import { SubSessions } from './subs.tsx'
@@ -356,7 +356,7 @@ const WORKS_IN = [{ value: 'folder', name: 'Project folder' }, { value: 'tree', 
 /** A session that has not started: where it works above, write below as in any session. In a project its defaults are filled in, and changes count for this session only. */
 function NewSession(p: { project?: ProjectView; /** Starts without a project. Another can still be chosen. */ free?: boolean }) {
   const go = useGo(), home = p.project, last = before(), own = home && usable().find((m) => m.id === home.machineId), loose = (id?: string | null) => id === HOME || id === BOX
-  const [mid, setMid] = createSignal(own?.id ?? likely(last.machineId)), [cid, setCid] = createSignal(p.free && !loose(last.checkoutId) ? '' : (home ?? last).checkoutId ?? ''), [pid, setPid] = createSignal(''), [browse, setBrowse] = createSignal(false)
+  const [mid, setMid] = createSignal(own?.id ?? likely(last.machineId)), [cid, setCid] = createSignal(p.free && !loose(last.checkoutId) ? '' : (home ?? last).checkoutId ?? ''), [pid, setPid] = createSignal(''), /** As it was when this page opened: a choice on another device must not change the login under a message. */ [chose, setChose] = createSignal([...hub.state?.me.logins ?? []]), [browse, setBrowse] = createSignal(false)
   const m = () => usable().find((x) => x.id === mid()) ?? usable()[0]!, folders = useFolders(m), used = folders.used
   /** Projects for boxes are chosen from the same list as folders. */
   const boxes = createMemo(() => projects().filter((x) => x.place === 'box' && x.machineId === m().id).map((x): Checkout => ({ id: x.checkoutId, projectId: x.key, project: x.name, path: '', branch: null, worktree: false, activeAt: Math.max(x.createdAt, ...threads().filter((t) => t.projectId === x.id).map((t) => t.updatedAt)) })))
@@ -367,7 +367,8 @@ function NewSession(p: { project?: ProjectView; /** Starts without a project. An
   createComputed(() => { if (!(free() && m().direct) && !(cid() === BOX && !home) && !cs().some((c) => c.id === cid())) setCid((home ? cs().find((c) => c.id === home.checkoutId && m().id === home.machineId) ?? cs().find((c) => c.projectId === home.key && !c.worktree) : p.free ? undefined : cs()[0])?.id ?? usually()) })
   const c = () => free() ? root() ? { id: HOME, project: '', path: root()!, branch: null } : undefined : cid() === BOX ? { id: BOX, project: '', path: BOX_HOME, branch: null } : cs().find((x) => x.id === cid()), defaults = () => home ?? projects().find((x) => x.machineId === m().id && x.checkoutId === cid()), there = () => defaults()?.machineId === m().id ? defaults() : undefined
   // A project's own login is used even when it is not ready: that is shown, never worked around.
-  const x = () => ps().find((x) => x.id === (pid() || there()?.profileId)) ?? ps().find((x) => x.status === 'ready') ?? ps()[0], usual = () => there()?.profileId === x()?.id || !there()?.profileId ? there() : undefined
+  const x = () => ps().find((x) => x.id === (pid() || there()?.profileId)) ?? lastLogin(ps(), chose()) ?? ps().find((x) => x.status === 'ready') ?? ps()[0], usual = () => there()?.profileId === x()?.id || !there()?.profileId ? there() : undefined
+  const login = (id: string) => { batch(() => { setPid(id); setChose((l) => [id, ...l]) }); void api('PUT', '/api/me/login', { profileId: id }).then(refresh).catch((e) => tell(e.message)) }
   const ready = () => linked() && m().online && !!c() && x()?.status === 'ready'
   // Never remembered, and dropped when another machine or login is chosen.
   const at = () => m().id + ':' + x()?.id, [chosen, setChosen] = createSignal<{ at: string; permission: Permission } | null>(null), permission = () => chosen()?.at === at() ? chosen()!.permission : usual()?.permission ?? null
@@ -399,7 +400,7 @@ function NewSession(p: { project?: ProjectView; /** Starts without a project. An
   // Made once, because choosing here replaces the composer and the menu has to stay open.
   const where = <Destination parts={[...(x() ? [cap(x()!.adapter), x()!.label] : ['No login']), m().name]} dot={!linked() ? '' : m().online ? 'on' : 'bad'} color={x() && loginColor(m().id, x()!.id)} places={[
     { name: 'Machine', value: m().id, items: (home?.place === 'box' ? [m()] : usable()).map((x) => ({ value: x.id, label: x.name, note: x.online ? undefined : 'offline' })), onChange: (v) => batch(() => { setMid(v); setPid('') }) },
-    { name: 'Login', value: x()?.id ?? '', items: ps().map((x) => ({ value: x.id, label: `${cap(x.adapter)} · ${x.label}`, color: loginColor(m().id, x.id), used: x.status === 'ready' ? tightest(x.limits)?.percent : undefined, note: x.status === 'ready' ? x.simulated ? 'simulated' : undefined : x.status.replace('_', ' ') })), onChange: setPid }]} />
+    { name: 'Login', value: x()?.id ?? '', items: ps().map((x) => ({ value: x.id, label: `${cap(x.adapter)} · ${x.label}`, color: loginColor(m().id, x.id), used: x.status === 'ready' ? tightest(x.limits)?.percent : undefined, note: x.status === 'ready' ? x.simulated ? 'simulated' : undefined : x.status.replace('_', ' ') })), onChange: login }]} />
   const list = () => <Projects list={cs()} value={cid()} used={used} machine={m()} onPick={pick} home={root()} box={!home} />
   return <><Title>New session</Title>
     <div class="scroll"><div class="content start"><Show when={home} fallback={<><h2>What are we working on?</h2><p class="mut">Choose a project on {m().name}, start a new one, or go without.</p>{list()}<Show when={inABox()}><div class="below"><BoxTrouble m={m()} /></div></Show><Show when={free() && root()}><div class="notice warn below" role="note"><Icon n="host" /><div><b>This is a system session.</b> There is no box around it. The agent works in {tilde(root()!) === '~' ? 'the home directory' : root()} and can change {m().name} itself.</div></div></Show><Place /></>}>

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { WebSocket } from 'ws'
-import { BOX, BOX_HOME, boxOf, effortsOf, HOME, ImageName, imageType, inBox, isImage, LIMITS, RepoUrl, type Attachment, type BoxRepo, type BoxSpec, type ImageType, type Pending, type Checkout, type Mode, type Permission, type Profile } from '../protocol/index.ts'
+import { BOX, BOX_HOME, boxOf, effortsOf, HOME, ImageName, imageType, inBox, isImage, lastLogin, LIMITS, RepoUrl, type Attachment, type BoxRepo, type BoxSpec, type ImageType, type Pending, type Checkout, type Mode, type Permission, type Profile } from '../protocol/index.ts'
 import type { BranchDelete, DaemonEvent, EventBody, FromBrowser, HandoffPreview, Inspection, Inventory, MachineView, Made, ProjectView, RunOutcome, ScheduleEdit, ScheduleRun, ScheduleTarget, ScheduleView, Target, TargetLabel, ThreadEvent, ThreadSummary, ToBrowser, ToHub, WorktreeDelete, WorktreeList, WorktreeView } from '../protocol/index.ts'
 import type { Config } from './config.ts'
 import { GitAccess } from './access.ts'
@@ -369,13 +369,16 @@ export class Service {
         exists(select 1 from threads t where t.parent=p.id and ${VISIBLE}) as seen, not exists(select 1 from threads t where t.parent=p.id) as empty, exists(select 1 from ssh_keys k where k.project_id=p.id) as own_key from projects p where p.owner=$1) x where granted or seen order by name`, [user])
     return rows.map((p) => ({ id: p.id, name: p.name, key: p.key, createdAt: p.created_at, machineId: p.machine_id, checkoutId: p.checkout_id, path: p.granted ? p.path : '', profileId: p.profile_id, model: p.model, permission: p.permission, worktree: p.worktree, setup: p.setup, copy: p.copy, parallel: p.parallel, empty: p.empty, place: p.place, repos: p.repos, image: p.image, ownKey: p.own_key, logins: p.logins }))
   }
+  /** The logins this user chose, the last one first. */
+  async chosenLogins(user: string): Promise<string[]> { return (await this.db.one('select logins from users where id=$1', [user]))?.logins ?? [] }
+  async choseLogin(user: string, login: string, q?: Q) { await this.db.rows('update users set logins=(array_prepend($2::text, array_remove(logins,$2::text)))[1:20] where id=$1', [user, login], q); this.poke(user) }
   private async project(user: string, id: string) { return (await this.projects(user)).find((p) => p.id === id) ?? fail(404, 'This project does not exist or is no longer available to you.') }
   /** The project a folder belongs to: the one that has it as its default, or one for the same repository on another machine. Otherwise a new one. Without `start` the user asked for a project in this very folder. */
-  private async projectFor(q: Q, user: string, machineId: string, c: Checkout, start: { profileId?: string; model?: string | null } | null) {
+  private async projectFor(q: Q, user: string, machineId: string, c: Checkout, start: { model?: string | null } | null) {
     const mine = await this.db.one('update projects set key=$4 where owner=$1 and machine_id=$2 and checkout_id=$3 returning id', [user, machineId, c.id, c.projectId], q) // the key changes with the first commit
       ?? (start && await this.db.one('select id from projects where owner=$1 and key=$2 and (machine_id<>$3 or $4) order by name=$5 desc, created_at limit 1', [user, c.projectId, machineId, c.worktree, c.project], q))
-      ?? await this.db.one(`insert into projects(owner,name,key,machine_id,checkout_id,path,profile_id,model) values ($1,$2,$3,$4,$5,$6,$7,$8)
-        on conflict (owner,machine_id,checkout_id) do update set key=excluded.key returning id`, [user, c.project, c.projectId, machineId, c.id, c.path, start?.profileId ?? null, start?.model ?? null], q)
+      ?? await this.db.one(`insert into projects(owner,name,key,machine_id,checkout_id,path,model) values ($1,$2,$3,$4,$5,$6,$7)
+        on conflict (owner,machine_id,checkout_id) do update set key=excluded.key returning id`, [user, c.project, c.projectId, machineId, c.id, c.path, start?.model ?? null], q)
     return mine!.id as string
   }
   private async machine(user: string, id: string) { return await this.db.one('select m.* from machines m join machine_access a on a.machine_id=m.id where a.user_id=$1 and m.id=$2 and m.revoked_at is null', [user, id]) ?? fail(404, 'That machine is not available to you.') }
@@ -407,7 +410,7 @@ export class Service {
     if (!same && box) { const why = noBoxes(await this.machine(user.id, b.machineId) as any); if (why) return fail(409, why) }
     const p = b.profileId ? f?.inv?.profiles.find((x) => x.id === b.profileId) : undefined
     if (f && b.profileId && !p) return fail(409, 'That login is no longer configured on the machine.')
-    if (b.model && (!b.profileId || (p && !p.models.includes(b.model)))) return fail(400, 'That model is not offered by this login.')
+    if (b.model && f && !(p ? [p] : f.inv?.profiles ?? []).some((x) => x.models.includes(b.model!))) return fail(400, p ? 'That model is not offered by this login.' : 'That model is not offered by any login on the machine.')
     if (p) this.checkPermission(p, b.permission)
     const now = { place, repos: b.repos ? checkRepos(b.repos) : old.repos, image: b.image === undefined ? old.image : checkImage(b.image), logins: b.logins ? [...new Set(b.logins)] : b.logins === undefined ? old.logins : null }
     const changed = (['place', 'repos', 'image', 'logins'] as const).filter((k) => JSON.stringify(now[k]) !== JSON.stringify(old[k]))
@@ -592,7 +595,7 @@ export class Service {
       // Too late is worse than not at all: a morning report should not appear in the evening.
       if (r.at < Date.now() - PATIENCE) return await set('failed', r.error ?? 'The hub was not running at that time.')
       const t = r.target as ScheduleTarget, p = r.project ? await this.project(r.owner, r.project) : null, { own, profiles, logins, c, m } = await this.placeFor(r.owner, p, t.machineId)
-      const wanted = t.profileId ?? (own ? p!.profileId : null), l = wanted ? profiles.find((x) => x.id === wanted) : profiles.find((x) => x.status === 'ready' && !barred(logins, x))
+      const wanted = t.profileId ?? (own ? p!.profileId : null), able = profiles.filter((x) => x.status === 'ready' && !barred(logins, x)), l = wanted ? profiles.find((x) => x.id === wanted) : lastLogin(able, await this.chosenLogins(r.owner)) ?? able[0]
       if (!l) return await set('pending', wanted ? `That login is no longer configured on ${m.name}.` : `No login is ready on ${m.name}.`)
       const usual = own && (!p!.profileId || p!.profileId === l.id) ? p! : null, model = t.model ?? (usual?.model && l.models.includes(usual.model) ? usual.model : null)
       const thread = await this.create({ id: r.owner }, { machineId: t.machineId, checkoutId: c.id, profileId: l.id, model }, { text: r.prompt, actionId: 'schedule-' + r.id, model, mode: 'default', attachments: [] }, r.permission ?? usual?.permission ?? null, p?.id, r.name)
@@ -1061,7 +1064,7 @@ export class Service {
         if (!(await this.db.one(`update handoffs set status='done' where id=$1 and status='transferring' returning id`, [id], q))) throw new RemoteError('The handoff was cancelled.')
         const seg = await this.addSegment(q, t.id, r, target.model, h.mode === 'native' ? null : input.context, src.machine_id === target.machineId && src.profile_id === target.profileId ? src.permission : null)
         if (h.mode === 'native') await q.query('update segments set native_id=$2 where id=$1', [seg, src.native_id])
-        await q.query('update handoffs set new_segment_id=$2 where id=$1', [id, seg]); await moved?.(q)
+        await q.query('update handoffs set new_segment_id=$2 where id=$1', [id, seg]); await this.choseLogin(user.id, target.profileId, q); await moved?.(q)
         await this.audit(user.id, 'handoff', t.id, { from: pv.from, to: pv.to }, q)
         return this.append(q, t.id, null, {
           type: 'boundary', from: pv.from, to: pv.to, mode: h.mode, context: h.mode === 'native' ? '' : input.context,

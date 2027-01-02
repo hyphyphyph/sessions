@@ -111,6 +111,8 @@ export const Profile = z.object({
 })
 export type Profile = z.infer<typeof Profile>
 /** The effort levels of one model, or of the default when none is chosen. */
+/** The login chosen last, of those that are here. `chosen` has their ids, the last one first. */
+export const lastLogin = <T extends { id: string }>(here: T[], chosen: string[]) => { for (const id of chosen) { const l = here.find((x) => x.id === id); if (l) return l } }
 export const effortsOf = (p: Profile, model?: string | null) => (model ? p.modelInfo?.find((m) => m.id === model) : p.defaultModel)?.efforts ?? p.efforts
 /** One folder name, nothing that could lead elsewhere. */
 export const ProjectName = z.string().trim().max(100).regex(/^[\p{L}\p{N}_][\p{L}\p{N} ._-]*$/u, 'Use letters, numbers, spaces, dots, dashes and underscores.')

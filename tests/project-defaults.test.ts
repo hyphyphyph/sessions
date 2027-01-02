@@ -1,7 +1,7 @@
 // A project holds defaults; its sessions start from them, may differ, and stay in it.
 import { afterAll, beforeAll, expect, test } from 'vitest'
 import { chromium, type Browser, type Page } from 'playwright'
-import { copyFileSync, mkdirSync, mkdtempSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { Db } from '../packages/hub/db.ts'
@@ -28,9 +28,13 @@ test('sessions from before projects are sorted into them', async () => {
       await db.rows('update threads set segment_id=$2 where id=$1', [t, s]); return t
     }
     await thread(u1, 'newest', 'k', 0, [[m1, 'c1', 'work'], [m2, 'wt', 'x']]); await thread(u1, 'older', 'k', 1, [[m1, 'c1', 'personal']]); await thread(u1, 'other machine', 'k', 2, [[m2, 'c2', 'x']]); await thread(u1, 'second clone', 'k', 3, [[m1, 'c3', 'x']]); await thread(u1, 'other repo', 'z', 4, [[m1, 'c4', 'x']]); await thread(u2, 'someone else', 'k', 5, [[m1, 'c1', 'x']])
-    await db.migrate(from)
+    for (const f of readdirSync(from)) if (f < '016') copyFileSync(join(from, f), join(old, f))
+    await db.migrate(old)
     const rows = await db.rows('select t.title, p.id, p.owner, p.checkout_id as c, p.profile_id as l from threads t join projects p on p.id=t.parent and p.owner=t.owner order by t.updated_at desc')
     expect(rows.map((r) => [r.title, r.c, r.l])).toEqual([['newest', 'c1', 'work'], ['older', 'c1', 'work'], ['other machine', 'c1', 'work'], ['second clone', 'c3', 'x'], ['other repo', 'c4', 'x'], ['someone else', 'c1', 'x']]); expect(new Set(rows.map((r) => r.id)).size).toBe(4)
+    // A login that came from the first session gives way to the last choice. One that was set stays.
+    await db.rows("update projects set permission='edits' where checkout_id='c3'"); await db.rows("update projects set profile_id='set' where checkout_id='c4'"); await db.migrate(from)
+    expect((await db.rows('select checkout_id as c, profile_id as l from projects where owner=$1 order by 1', [u1])).map((r) => [r.c, r.l])).toEqual([['c1', null], ['c3', 'x'], ['c4', 'set']]); const l = (await db.rows('select logins from users order by subject')).map((r) => r.logins as string[]); expect(l[0]![0]).toBe('x'); expect([...l[0]!].sort()).toEqual(['personal', 'work', 'x']); expect(l[1]).toEqual(['x'])
   } finally { await db.pool.end() }
 })
 
@@ -42,7 +46,7 @@ test('a session belongs to its project, wherever it runs', async () => {
   expect(await w.admin.thread(r.body.id)).toMatchObject({ project: 'site', projectId: id, permission: 'edits', label: { machine: 'brainrock', profile: 'Work' } }); expect((await projects()).find((p) => p.id === id)).toMatchObject({ machineId: S().id, checkoutId: site, permission: null, empty: false })
   // Without a project it goes by the folder; a clone on another machine joins the same project.
   const one = await w.admin.start(await w.target('snotrock', 'work'), '!say hi'), two = await w.admin.start(await w.target('brainrock'), '!say hi'); await w.admin.idle(one); await w.admin.idle(two)
-  const [t1, t2] = [await w.admin.thread(one), await w.admin.thread(two)]; expect(t1.projectId).toBe(t2.projectId); expect(await named('Outboard')).toMatchObject({ id: t1.projectId, machineId: S().id, profileId: 'work' })
+  const [t1, t2] = [await w.admin.thread(one), await w.admin.thread(two)]; expect(t1.projectId).toBe(t2.projectId); expect(await named('Outboard')).toMatchObject({ id: t1.projectId, machineId: S().id, profileId: null })
   // Asked for by hand, the clone gets a project of its own.
   const own = (await w.admin.ok('POST', '/api/projects', { machineId: B().id, checkoutId: await folder(B().id, '/outboard') })).id; expect(own).not.toBe(t1.projectId); await w.admin.ok('DELETE', `/api/projects/${own}`)
   // Existing sessions keep their settings, and take the new name.
@@ -81,6 +85,17 @@ test('one click starts a session in a project, with its defaults', async () => {
   // Settings.
   await p.getByRole('button', { name: 'Project settings' }).click(); const sheet = p.getByRole('dialog', { name: 'Project settings' }); await shot(p, '83-settings'); expect(await sheet.getByRole('button', { name: 'Remove project' }).count()).toBe(0); await sheet.getByLabel('Project name').fill('Homepage'); await sheet.getByLabel('Login').click(); await p.getByRole('option', { name: /Codex/ }).click(); await sheet.getByLabel('Permissions').click(); await p.getByRole('option', { name: /Ask/ }).first().click(); await sheet.getByRole('button', { name: 'Save' }).click(); await sheet.waitFor({ state: 'detached' })
   await p.getByRole('heading', { name: 'Homepage' }).waitFor(); await until('new login', async () => (await to()).includes('Codex')); await plus('Homepage').waitFor(); expect(await named('Homepage')).toMatchObject({ profileId: 'codex' }); await p.context().close()
+}, 40_000)
+
+test('a new session has the login chosen last, unless its project names one', async () => {
+  const lab = (await w.admin.ok('POST', '/api/projects', { machineId: S().id, checkoutId: await repo(S(), 'lab') })).id, at = (p: Page) => p.getByRole('button', { name: /^Destination/ }), to = (p: Page, l: string) => until(l, async () => (await at(p).getAttribute('aria-label'))!.includes(l)), chosen = async () => (await w.admin.state()).me.logins[0]
+  const p = await open('/p/' + lab), menu = p.getByRole('dialog', { name: 'Where it runs' }); await at(p).click(); await menu.getByText('Claude · Work').click(); await until('kept', async () => await chosen() === 'work')
+  // Another device, and then another choice there. The page that is open already does not change under the message.
+  const q = await open('/p/' + lab); await to(q, 'Claude, Work, snotrock'); await q.goto(w.origin + '/new'); await to(q, 'Claude, Work'); await w.admin.ok('PUT', '/api/me/login', { profileId: 'personal' }); await sleep(300); await to(p, 'Claude, Work'); await p.reload(); await to(p, 'Claude, Personal')
+  // Starting a session where the project names the login is no choice. Continuing with another login is.
+  await p.goto(w.origin + '/p/' + (await named('Homepage')).id); await to(p, 'Codex'); const id = await w.admin.start({ machineId: S().id, checkoutId: await folder(S().id, '/lab'), profileId: 'personal' }, '!say hi'); await w.admin.idle(id); expect(await chosen()).toBe('personal'); expect((await projects()).find((x) => x.id === lab).profileId).toBe(null)
+  const h = await w.admin.ok('POST', `/api/threads/${id}/handoffs`, { machineId: S().id, profileId: 'work' }); await w.admin.ok('POST', `/api/handoffs/${h.id}/commit`, { confirm: true, context: h.context, untracked: [], text: '', actionId: randomUUID() }); await until('moved', async () => await chosen() === 'work'); await p.goto(w.origin + '/p/' + lab); await to(p, 'Claude, Work')
+  await p.getByRole('button', { name: 'Project settings' }).click(); await p.getByText('The one chosen last').waitFor(); await shot(p, '91-login-chosen-last'); await p.context().close(); await q.context().close()
 }, 40_000)
 
 test('new project from the sidebar, and its removal', async () => {

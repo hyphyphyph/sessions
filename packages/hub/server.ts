@@ -94,8 +94,9 @@ export async function startHub(cfg: Config) {
   const admin = (c: Context<Env>) => c.get('user').isAdmin ? c.get('user') : fail(404, 'Not found.')
   api.get('/state', async (c) => {
     const u = c.get('user')
-    return c.json({ me: { id: u.id, name: u.name ?? u.email ?? 'You', email: u.email, isAdmin: u.isAdmin, csrf: u.csrf }, contact: cfg.ADMIN_CONTACT, threads: await svc.threads(u.id, (c.req.query('q') ?? '').slice(0, 200)), projects: await svc.projects(u.id), schedules: await svc.schedules(u.id), machines: await svc.machines(u) })
+    return c.json({ me: { id: u.id, name: u.name ?? u.email ?? 'You', email: u.email, isAdmin: u.isAdmin, csrf: u.csrf, logins: await svc.chosenLogins(u.id) }, contact: cfg.ADMIN_CONTACT, threads: await svc.threads(u.id, (c.req.query('q') ?? '').slice(0, 200)), projects: await svc.projects(u.id), schedules: await svc.schedules(u.id), machines: await svc.machines(u) })
   })
+  api.put('/me/login', async (c) => { await svc.choseLogin(c.get('user').id, (await body(c, z.object({ profileId: Id }))).profileId); return c.json({ ok: true }) })
   api.post('/threads', async (c) => {
     const b = await body(c, z.object({ target: Target, permission: Permission.nullish(), projectId: Uuid.nullish(), worktree: z.object({ from: BranchName.nullable(), name: TreeName.optional() }).nullish() }).and(Message))
     return c.json({ id: await svc.create(c.get('user'), b.target, b, b.permission, b.projectId, undefined, b.worktree) })

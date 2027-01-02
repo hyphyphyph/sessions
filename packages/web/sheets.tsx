@@ -1,12 +1,12 @@
 import { batch, createEffect, createMemo, createSignal, For, Index, Match, on, onCleanup, Show, Switch } from 'solid-js'
-import { boxOf, HOME, ImageName } from '../protocol/index.ts'
+import { boxOf, HOME, ImageName, lastLogin } from '../protocol/index.ts'
 import type { FileDiff, HandoffPreview, MachineView, ProjectView, ThreadSummary } from '../protocol/index.ts'
 import { actionId, ago, api, hub, type State } from './api.ts'
 import { ProjectKey, Repos } from './access.tsx'
 import { BoxTrouble } from './boxes.tsx'
 import { LEVELS } from './composer.tsx'
 import { boxState, byRepo, noBoxes, reposIn, reposWrong } from './repos.ts'
-import { cap, Check, Copy, Diff, Err, Fold, Icon, modelChoices, Radios, Select, Sheet, UpdateNote } from './ui.tsx'
+import { cap, Check, Copy, Diff, Err, Fold, Icon, modelChoices, modelName, Radios, Select, Sheet, UpdateNote } from './ui.tsx'
 
 const size = (n: number) => n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : n < 1073741824 ? `${(n / 1048576).toFixed(1)} MB` : `${(n / 1073741824).toFixed(1)} GB`
 export const profileText = (p: { adapter: string; label: string; simulated: boolean; status: string }) => `${cap(p.adapter)} · ${p.label}${p.simulated ? ' (simulated)' : ''}${p.status === 'ready' ? '' : ' · ' + ({ signed_out: 'signed out', missing_cli: 'CLI missing', checking: 'checking', error: 'problem' } as any)[p.status]}`
@@ -99,7 +99,7 @@ const PLACES = [{ value: 'box', name: 'Box' }, { value: 'machine', name: 'This m
 export function ProjectSheet(p: { p: ProjectView; ms: MachineView[]; onClose: () => void; onRemoved: () => void }) {
   const x = p.p, was = x.place === 'box', [name, setName] = createSignal(x.name), [mid, setMid] = createSignal(x.machineId), [cid, setCid] = createSignal(was ? '' : x.checkoutId), [pid, setPid] = createSignal(x.profileId ?? ''), [model, setModel] = createSignal(x.model ?? ''), [level, setLevel] = createSignal<string>(x.permission ?? ''), [tree, setTree] = createSignal(x.worktree), [setup, setSetup] = createSignal(x.setup), [copy, setCopy] = createSignal(x.copy), [many, setMany] = createSignal(String(x.parallel)), [err, setErr] = createSignal(''), [busy, setBusy] = createSignal(false)
   const [place, setPlace] = createSignal<string>(x.place), [repos, setRepos] = createSignal(x.repos.join('\n')), [image, setImage] = createSignal(x.image ?? ''), [some, setSome] = createSignal(x.logins), box = () => place() === 'box'
-  const m = () => p.ms.find((m) => m.id === mid()), folders = () => m()?.inventory?.checkouts ?? [], all = () => m()?.inventory?.profiles ?? [], logins = () => all().filter((l) => !box() || !some() || some()!.includes(l.id)), login = () => logins().find((l) => l.id === pid())
+  const m = () => p.ms.find((m) => m.id === mid()), folders = () => m()?.inventory?.checkouts ?? [], all = () => m()?.inventory?.profiles ?? [], logins = () => all().filter((l) => !box() || !some() || some()!.includes(l.id)), login = () => pid() ? logins().find((l) => l.id === pid()) : lastLogin(logins(), hub.state?.me.logins ?? []) ?? logins()[0]
   const here = () => mid() === x.machineId, gone = () => !was && here() && !folders().some((c) => c.id === x.checkoutId) // still the default until another is chosen
   const machine = (v: string) => batch(() => { setMid(v); setPid(''); setModel(''); setSome(here() ? x.logins : null); setCid(here() && !was ? x.checkoutId : folders().find((c) => c.projectId === x.key && !c.worktree)?.id ?? '') })
   /** A login that is not in the box cannot be the one sessions start with. */
@@ -116,8 +116,8 @@ export function ProjectSheet(p: { p: ProjectView; ms: MachineView[]; onClose: ()
     <Show when={!box() && m() && !m()!.direct}><small class="warn-t">You may only use boxes on {m()!.name}. An administrator can change that.</small></Show>
     <Show when={box()} fallback={<Select label="Folder" value={cid()} onChange={setCid} items={[...(cid() ? [] : [{ value: '', label: 'Choose a folder' }]), ...(gone() ? [{ value: x.checkoutId, label: `${tilde(x.path)} · not found` }] : []), ...folders().filter((c) => !c.worktree || c.id === cid()).map((c) => ({ value: c.id, label: tilde(c.path) }))]} />}>
       <Show when={m()}>{(m) => <BoxTrouble m={m()} />}</Show><Repos value={repos()} onChange={setRepos} /></Show>
-    <Select label="Login" value={pid()} onChange={(v) => batch(() => { setPid(v); setModel('') })} items={[{ value: '', label: 'Any that is ready' }, ...(x.profileId && pid() === x.profileId && here() && !all().some((l) => l.id === x.profileId) ? [{ value: x.profileId, label: `${x.profileId} · not found` }] : []), ...logins().map((l) => ({ value: l.id, label: profileText(l) }))]} />
-    <Show when={login()?.models.length}><Select label="Model" value={model()} onChange={setModel} items={modelChoices(login())} /></Show>
+    <Select label="Login" value={pid()} onChange={(v) => batch(() => { setPid(v); setModel('') })} items={[{ value: '', label: 'The one chosen last' }, ...(x.profileId && pid() === x.profileId && here() && !all().some((l) => l.id === x.profileId) ? [{ value: x.profileId, label: `${x.profileId} · not found` }] : []), ...logins().map((l) => ({ value: l.id, label: profileText(l) }))]} />
+    <Show when={login()?.models.length}><Select label="Model" value={model()} onChange={setModel} items={[...modelChoices(login()), ...(model() && !login()!.models.includes(model()) ? [{ value: model(), label: `${modelName(model())} · only with other logins` }] : [])]} /></Show>
     <Select label="Permissions" value={level()} onChange={setLevel} items={[{ value: '', label: 'The login’s default' }, ...LEVELS.map((l) => ({ value: l.id, label: `${l.label} · ${l.about}` }))]} />
     <Show when={level() === 'all'}><small class="warn-t">Every new session here will run commands without asking.</small></Show>
     <Show when={box()} fallback={<>
