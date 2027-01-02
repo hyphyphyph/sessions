@@ -7,5 +7,5 @@ create unique index ssh_keys_project on ssh_keys(project_id) where project_id is
 create table github_app (one boolean primary key default true check (one), app_id text not null, client_id text not null, slug text not null, sealed text not null, created_at timestamptz not null default now());
 -- A user who has connected GitHub. `sealed` is JSON with the access and the refresh token.
 create table github_users (user_id uuid primary key references users on delete cascade, github_id text not null, login text not null, sealed text not null, problem text, updated_at timestamptz not null default now());
--- A box on its way to another machine. What is in it is never stored: it only passes through.
-create table moves (id uuid primary key, thread_id uuid not null references threads on delete cascade, source uuid not null references machines on delete cascade, target uuid not null references machines on delete cascade, created_at timestamptz not null default now(), done_at timestamptz);
+-- A box on its way to another machine. What is in it is never stored: it only passes through. A row stays until the copy that is not needed any more is deleted, also after its session.
+create table moves (id uuid primary key, thread_id uuid not null, source uuid not null references machines on delete cascade, target uuid not null references machines on delete cascade, created_at timestamptz not null default now(), done_at timestamptz);

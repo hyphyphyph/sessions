@@ -1,11 +1,14 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { rename, rm, statfs } from 'node:fs/promises'
 import { join } from 'node:path'
 import { boxOf, BOX_HOME, inBox, LIMITS, type BoxRepo, type BoxSpec, type BoxState, type FileDiff, type Inventory } from '../protocol/index.ts'
+import { adapterFor } from './adapters/index.ts'
 import { DATA_DIR, type LocalProfile } from './config.ts'
 import { rank, secretName, splitDiff } from './git.ts'
 import { Box, container, getImage, imageOf, open, plain, type Step } from './box.ts'
 import { GUIDES } from './furnish.ts'
+import * as move from './move.ts'
 import { dirOf, nameOf, OWNER, podman, trouble } from './podman.ts'
 import { each } from './projects.ts'
 import type { Store } from './store.ts'
@@ -14,7 +17,7 @@ const EVERY = Number(process.env.SESSIONS_BOX_MS ?? 3000), IDLE = Number(process
 
 // ---------- Git, which only ever runs in the box ----------
 /** Goes to each repository in the home, also to worktrees inside of one, with its folder in $d. Hidden folders of the home itself belong to programs. */
-const REPOS = (depth: number, work: string) => `export GIT_OPTIONAL_LOCKS=0 LC_ALL=C; git() { command git -c core.quotePath=false -c core.fsmonitor=false -c core.bigFileThreshold=1m "$@"; }
+export const REPOS = (depth: number, work: string) => `export GIT_OPTIONAL_LOCKS=0 LC_ALL=C; git() { command git -c core.quotePath=false -c core.fsmonitor=false -c core.bigFileThreshold=1m "$@"; }
 cd ${BOX_HOME} || exit 1
 { [ ! -e .git ] || echo ./.git; find . -maxdepth ${depth} \\( -name node_modules -o -path './.*' \\) -prune -o -name .git -print -prune 2>/dev/null; } | sort | head -n 100 | while IFS= read -r g; do d=\${g%/.git}; d=\${d#./}; ( cd -- "$d" 2>/dev/null || exit; ${work} ) </dev/null; done`
 // What Git cannot tell counts as work, so that nothing is deleted because of an error.
@@ -63,8 +66,44 @@ export class Boxes {
   runs(thread: string) { return this.store.running().filter((r) => r.checkout === boxOf(thread)) }
   private idle(thread: string) { if (this.runs(thread).length) throw new Error('A turn is still running in this box.') }
 
+  // ---------- moving one to another machine ----------
+  private moving = new Map<string, { id: string; stop: AbortController }>(); private cleared?: Promise<void>
+  /** Under the lock for as long as it takes. What cannot wait for that is refused. */
+  private async move<T>(thread: string, id: string, f: (stop: AbortSignal) => Promise<T>): Promise<T> {
+    const stop = new AbortController(); this.still(plain(thread)); this.moving.set(thread, { id, stop })
+    try { await this.cleared; return await this.lock(thread, async () => { this.idle(thread); return f(stop.signal) }) } finally { this.moving.delete(thread); this.used.set(thread, Date.now()) }
+  }
+  private still(thread: string) { if (this.moving.has(thread)) throw new Error('This box is just being moved. Try again in a moment.') }
+  /** The hub has given up on it. */
+  drop(id: string) { for (const m of this.moving.values()) if (m.id === id) m.stop.abort() }
+  async measure(thread?: string): Promise<{ bytes: number; left: string[]; free: number }> {
+    const b = thread ? await this.running(thread) : null, s = await statfs(DATA_DIR); return { ...(b ? await move.look(b) : { bytes: 0, left: [] }), free: s.bavail * s.bsize }
+  }
+  /** The box stays as it is. */
+  send(thread: string, id: string, hub: move.Hub): Promise<move.Sum> {
+    return this.move(thread, id, async (stop) => {
+      const row = this.store.box(thread); if (!row || !existsSync(dirOf(thread))) throw new Error('The box of this session is not on this machine any more.')
+      return move.send(await this.wake(thread, JSON.parse(row.spec)), hub, id, { cloned: JSON.parse(row.cloned), state: JSON.parse(row.state) }, stop)
+    })
+  }
+  /** Beside what may be here from before, which is replaced only once all has arrived. */
+  receive(thread: string, id: string, spec: BoxSpec, hub: move.Hub): Promise<move.Sum> {
+    return this.move(thread, id, async (stop) => {
+      if (this.why) { await this.check(); if (this.why) throw new Error(this.why) }
+      plain(spec.key); const dir = join(DATA_DIR, 'boxes', '.move-' + plain(id)), image = imageOf(spec); await getImage(this.store, image, { runId: 'box-' + randomUUID(), step: quiet })
+      try {
+        const { head, ...sum } = await move.receive(hub, id, dir, image, stop); await this.erase(thread); await rename(dir, dirOf(thread))
+        this.store.putBox({ thread, spec: JSON.stringify(spec), cloned: JSON.stringify(head.cloned), state: JSON.stringify(head.state) })
+        // Its logins are others than the one the conversation began with, which Claude wants to be told.
+        const talks = move.talks(dirOf(thread)); if (talks.length) for (const p of this.o.logins(spec)) if (p.adapter === 'claude' && await adapterFor(p).carry?.(p, p, talks[0]!, false, true).catch(() => false)) for (const n of talks) this.store.carry(n, p.id)
+        this.unknown = true; this.o.changed(); return sum
+      } finally { await move.wipe(dir).catch((e) => console.error('left from a move:', e.message)) }
+    })
+  }
+
   /** Before a turn. `go` records it, still under the lock, so that nothing stops or deletes the box in between. */
-  start(thread: string, asked: BoxSpec | undefined, profile: LocalProfile, go: (box: { spec: BoxSpec; logins: LocalProfile[] }) => Promise<void>) {
+  async start(thread: string, asked: BoxSpec | undefined, profile: LocalProfile, go: (box: { spec: BoxSpec; logins: LocalProfile[] }) => Promise<void>) {
+    this.still(thread)
     return this.lock(thread, async () => {
       const spec = asked ?? this.spec(thread); if (!spec) throw new Error('The hub did not say what this box is made of.')
       if (this.why) { await this.check(); if (this.why) throw new Error(this.why) }
@@ -118,6 +157,7 @@ export class Boxes {
 
   // ---------- ending them ----------
   async stop(thread: string, cancel: (run: { runId: string; generation: number }) => Promise<unknown>) {
+    this.still(thread)
     for (const r of this.runs(plain(thread))) await cancel({ runId: r.id, generation: r.generation })
     for (const end = Date.now() + 45_000; this.runs(thread).length && Date.now() < end;) await new Promise((r) => setTimeout(r, 50))
     await this.lock(thread, async () => { this.idle(thread); await this.halt(thread) }); await this.tick(true)
@@ -141,11 +181,11 @@ export class Boxes {
   private async erase(thread: string) {
     const dir = dirOf(thread), name = nameOf(thread), row = this.store.box(thread)
     if (row || existsSync(dir)) { if (await container(name)) { const r = await podman(['rm', '-f', '-t', '2', name]); if (r.code) throw new Error('The box could not be deleted.') } } else return
-    try { rmSync(dir, { recursive: true, force: true }) } catch {
+    try { await rm(dir, { recursive: true, force: true }) } catch { // not at once: a large one takes longer than the hub waits for a sign of life
       // Folders that are read-only, and files of other ids of the box. Only root in a box may delete all of those.
       const image = imageOf(row ? JSON.parse(row.spec) : { image: null }); await getImage(this.store, image, { runId: 'box-' + randomUUID(), step: quiet })
       await podman(['run', '--rm', '--pull', 'never', '--network', 'none', '--userns', 'keep-id', '--user', '0:0', '--security-opt', 'label=disable', '--label', `${OWNER}=${DATA_DIR}`, '--mount', `type=bind,"src=${dir.replaceAll('"', '""')}",dst=/box`, '--entrypoint', '/bin/sh', image, '-c', 'rm -rf /box/* /box/.[!.]*'], 10 * MINUTE)
-      try { rmSync(dir, { recursive: true, force: true }) } catch (e: any) { throw new Error(`Some files of the box could not be deleted: ${e.code}`) }
+      try { await rm(dir, { recursive: true, force: true }) } catch (e: any) { throw new Error(`Some files of the box could not be deleted: ${e.code}`) }
     }
     this.store.dropBox(thread); for (const m of [this.up, this.ports, this.used, this.next, this.worked]) m.delete(thread)
   }
@@ -153,7 +193,7 @@ export class Boxes {
   /** Tidies up after sessions that were deleted while this machine was offline. */
   keep(threads: string[]): Promise<void> {
     return this.keeping ??= (async () => {
-      const wanted = new Set(threads), has = new Set(this.store.boxes().map((r) => r.thread)); try { for (const d of readdirSync(join(DATA_DIR, 'boxes'))) has.add(d) } catch { /* none yet */ }
+      const wanted = new Set(threads), has = new Set(this.store.boxes().map((r) => r.thread)); try { for (const d of readdirSync(join(DATA_DIR, 'boxes'))) if (!d.startsWith('.')) has.add(d) } catch { /* none yet */ }
       for (const t of has) if (!wanted.has(t) && !this.runs(t).length) await this.delete(t, false).then((r) => { if (r.gone) console.log('deleted the box of', t, 'which has no session any more') }).catch((e) => console.error('box', t, e.message))
     })().finally(() => { this.keeping = undefined })
   }
@@ -162,7 +202,7 @@ export class Boxes {
   /** The running ones, with their first process. `unknown`: one may have been started or ended since Podman was asked. */
   private up = new Map<string, number>(); private unknown = true; private ports = new Map<string, number[]>()
   private used = new Map<string, number>(); private next = new Map<string, number>(); private worked = new Set<string>(); private timer?: NodeJS.Timeout; private ticking: Promise<void> = Promise.resolve(); private waits = false; private told = ''
-  watch() { this.timer = setInterval(() => void this.tick(), EVERY) }
+  watch() { this.cleared = move.leftovers().catch((e) => console.error('left from a move:', e.message)); this.timer = setInterval(() => void this.tick(), EVERY) }
   close() { clearInterval(this.timer) }
   tick(now = false): Promise<void> {
     if (this.waits && !now) return this.ticking
@@ -178,7 +218,7 @@ export class Boxes {
     }
     await each([...this.up], async ([thread, pid]) => {
       const ports = listening(pid), now = Date.now(); this.ports.set(thread, ports)
-      if (busy.has(thread) || ports.length || !this.used.has(thread)) this.used.set(thread, now)
+      if (busy.has(thread) || this.moving.has(thread) || ports.length || !this.used.has(thread)) this.used.set(thread, now)
       // Only turns change something, so after one it is looked at once more. A large repository is asked less often.
       if (busy.has(thread)) this.worked.add(thread); else if (!this.worked.has(thread) && this.next.has(thread)) { if (now - this.used.get(thread)! > IDLE) await this.lock(thread, async () => { if (!this.runs(thread).length) { await this.halt(thread); this.up.delete(thread) } }).catch((e) => console.error('box', thread, e.message)); return }
       if (busy.has(thread) && now < (this.next.get(thread) ?? 0)) return

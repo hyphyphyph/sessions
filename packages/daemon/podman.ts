@@ -18,7 +18,7 @@ export async function trouble(): Promise<string | null> {
 }
 /** The label on everything made here. It names the data folder, so that installations on one machine leave each other alone. The uninstaller looks for it too. */
 export const OWNER = 'jibjarb.data'
-/** The container of a session. */
-export const nameOf = (thread: string) => `jibjarb-${thread}`
+/** The container of a session. Only tests have two machines with one Podman, where a session that moves would have the same name twice. */
+export const nameOf = (thread: string) => `${process.env.SESSIONS_BOX_NAME ?? 'jibjarb-'}${thread}`
 /** What stays when the container goes: `home` with the repositories, and `talk` with the conversations. */
 export const dirOf = (thread: string) => join(DATA_DIR, 'boxes', thread)

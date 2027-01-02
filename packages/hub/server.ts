@@ -284,7 +284,10 @@ export async function startHub(cfg: Config) {
   // ----- sockets -----
   const wsDaemon = new WebSocketServer({ noServer: true, maxPayload: LIMITS.frame }), wsBrowser = new WebSocketServer({ noServer: true, maxPayload: 64_000, perMessageDeflate: { threshold: 1024, zlibDeflateOptions: { level: 3 } } })
   /** Previews have hosts of their own, and never reach the app. */
-  const split = (o: object, app: (q: IncomingMessage, s: any) => void) => createServer(o, (q, s) => { if (!svc.previews.request(q, s)) app(q, s) })
+  const split = (o: object, app: (q: IncomingMessage, s: any) => void) => createServer({ ...o, requestTimeout: 0, headersTimeout: 60_000 }, (q, s) => {
+    if (svc.previews.request(q, s) || svc.moves.request(q, s)) return
+    const t = setTimeout(() => { if (!q.complete) q.destroy() }, 300_000); s.on('close', () => clearTimeout(t)); app(q, s) // what Node does by itself, but a box may take longer
+  })
   const server = await new Promise<Server>((ok) => { const s = serve({ fetch: app.fetch, port: cfg.PORT, hostname: cfg.HOST, createServer: split as typeof createServer }, () => ok(s)) as Server })
   server.on('upgrade', async (req: IncomingMessage, socket, head) => {
     const deny = (s: string) => socket.end(`HTTP/1.1 ${s}\r\nconnection: close\r\ncontent-length: 0\r\n\r\n`)

@@ -109,6 +109,8 @@ export class Store {
   boxes() { return this.db.prepare('select * from boxes').all() as BoxRow[] }
   box(thread: string) { return this.db.prepare('select * from boxes where thread=?').get(thread) as BoxRow | undefined }
   keepBox(thread: string, spec: string) { this.db.prepare('insert into boxes(thread,spec) values (?,?) on conflict(thread) do update set spec=excluded.spec').run(thread, spec) }
+  /** One that came from another machine. Its setup command runs again, because what that made may have stayed behind. */
+  putBox(b: Omit<BoxRow, 'ready'>) { this.db.prepare('insert or replace into boxes(thread,spec,cloned,ready,state) values (?,?,?,0,?)').run(b.thread, b.spec, b.cloned, b.state) }
   setBox(thread: string, k: 'cloned' | 'ready' | 'state', v: string | number) { this.db.prepare(`update boxes set ${k}=? where thread=?`).run(v, thread) }
   dropBox(thread: string) { this.db.prepare('delete from boxes where thread=?').run(thread) }
   /** Only one process at a time gets an image. One that has ended without giving this back does not count. */

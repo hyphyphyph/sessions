@@ -146,7 +146,7 @@ export class Turns {
   private async sweep() {
     const units = new Map<string, string>() // turns from before the app was renamed have another prefix
     const look = async () => {
-      const runs = new Set(owned().map((p) => p.run))
+      const runs = new Set(owned().map((p) => p.run).filter((r) => !r.startsWith('box-'))) // those get an image, which may take long
       if (this.scopes && await this.scopes) for (const [, unit, id] of (await exec('systemctl', ['--user', 'list-units', '--plain', '--no-legend', 'jibjarb-turn-*.scope', 'sessions-turn-*.scope'], this.env())).out.matchAll(/^\s*((?:jibjarb|sessions)-turn-(\S+)\.scope)/gm)) if (this.store.run(id!)) { runs.add(id!); units.set(id!, unit!) } // others belong to another installation
       return new Set([...runs].filter((id) => !this.live.has(id) && !this.store.isRunning(id)))
     }
