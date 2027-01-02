@@ -2,12 +2,13 @@ import { batch, createEffect, createMemo, createSignal, For, Index, Match, on, o
 import { boxOf, HOME, ImageName } from '../protocol/index.ts'
 import type { FileDiff, HandoffPreview, MachineView, ProjectView, ThreadSummary } from '../protocol/index.ts'
 import { actionId, ago, api, hub, type State } from './api.ts'
-import { BoxTrouble, PublicKey, Repos } from './boxes.tsx'
+import { ProjectKey, Repos } from './access.tsx'
+import { BoxTrouble } from './boxes.tsx'
 import { LEVELS } from './composer.tsx'
 import { boxState, byRepo, noBoxes, reposIn, reposWrong } from './repos.ts'
 import { cap, Check, Copy, Diff, Err, Fold, Icon, modelChoices, Radios, Select, Sheet, UpdateNote } from './ui.tsx'
 
-const size = (n: number) => n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`
+const size = (n: number) => n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : n < 1073741824 ? `${(n / 1048576).toFixed(1)} MB` : `${(n / 1073741824).toFixed(1)} GB`
 export const profileText = (p: { adapter: string; label: string; simulated: boolean; status: string }) => `${cap(p.adapter)} · ${p.label}${p.simulated ? ' (simulated)' : ''}${p.status === 'ready' ? '' : ' · ' + ({ signed_out: 'signed out', missing_cli: 'CLI missing', checking: 'checking', error: 'problem' } as any)[p.status]}`
 
 /** Prefers a different ready login on the same machine: the common case is one selection plus confirmation. */
@@ -20,10 +21,10 @@ function suggest(t: ThreadSummary, ms: MachineView[]) {
 }
 
 export function MoveSheet(p: { t: ThreadSummary; draft: string; onClose: () => void; onDone: (sent: boolean) => void }) {
-  const t = p.t, free = t.target.checkoutId === HOME, /** A box stays on its machine, and has only the logins of its project. */ logins = t.box ? hub.state?.projects.find((x) => x.id === t.projectId)?.logins : null
-  const usable = () => (hub.state?.machines ?? []).filter((m) => m.granted && !m.revoked && (!t.box || m.id === t.target.machineId)).map((m) => !logins || !m.inventory ? m : { ...m, inventory: { ...m.inventory, profiles: m.inventory.profiles.filter((x) => logins.includes(x.id) || x.id === t.target.profileId) } }), [sel, setSel] = createSignal(suggest(t, usable())), [model, setModel] = createSignal('')
+  const t = p.t, free = t.target.checkoutId === HOME, /** A box has only the logins of its project. */ logins = t.box ? hub.state?.projects.find((x) => x.id === t.projectId)?.logins : null
+  const usable = () => (hub.state?.machines ?? []).filter((m) => m.granted && !m.revoked && (!t.box || m.id === t.target.machineId || !noBoxes(m))).map((m) => !logins || !m.inventory ? m : { ...m, inventory: { ...m.inventory, profiles: m.inventory.profiles.filter((x) => logins.includes(x.id) || m.id === t.target.machineId && x.id === t.target.profileId) } }), [sel, setSel] = createSignal(suggest(t, usable())), [model, setModel] = createSignal('')
   const [pv, setPv] = createSignal<HandoffPreview | null>(null), [ctx, setCtx] = createSignal(''), [files, setFiles] = createSignal<string[]>([]), [text, setText] = createSignal(p.draft || 'Continue from the current state. Verify what is still unverified, then finish the task.')
-  const [err, setErr] = createSignal(''), [busy, setBusy] = createSignal(false), [nonce, setNonce] = createSignal(0), [stopping, setStopping] = createSignal(false), act = actionId()
+  const [err, setErr] = createSignal(''), [busy, setBusy] = createSignal(false), [nonce, setNonce] = createSignal(0), [stopping, setStopping] = createSignal(false), act = actionId(), /** A box on its way to another machine. */ [going, setGoing] = createSignal<HandoffPreview | null>(null), [cut, setCut] = createSignal(false), [sure, setSure] = createSignal(false)
   const m = () => usable().find((x) => x.id === sel().m), profiles = () => m()?.inventory?.profiles ?? [], login = () => profiles().find((x) => x.id === sel().p)
   const running = createMemo(() => !!t.run), same = createMemo(() => sel().m === t.target.machineId && sel().p === t.target.profileId)
   createEffect(on([sel, model, running, nonce, same], ([to, model, running, , same]) => {
@@ -32,27 +33,30 @@ export function MoveSheet(p: { t: ThreadSummary; draft: string; onClose: () => v
     let live = true; setErr(''); onCleanup(() => { live = false })
     api<HandoffPreview>('POST', `/api/threads/${t.id}/handoffs`, { machineId: to.m, profileId: to.p, model: model || null }).then((r) => { if (live) batch(() => { setCtx(r.context); setFiles([]); setPv(r) }) }, (e) => { if (live) setErr(e.message) })
   }))
-  const close = () => { const x = pv(); if (x) api('POST', `/api/handoffs/${x.id}/cancel`, {}).catch(() => {}); p.onClose() }
+  const close = () => { const x = going() ?? pv(); if (x) api('POST', `/api/handoffs/${x.id}/cancel`, {}).catch(() => {}); p.onClose() }
   const commit = async () => {
-    setBusy(true); setErr('')
-    try { await api('POST', `/api/handoffs/${pv()!.id}/commit`, { confirm: true, context: ctx(), untracked: files(), text: text(), actionId: act }); p.onDone(!!text().trim()) } catch (e: any) { setErr(e.message); setBusy(false) }
+    setBusy(true); setErr(''); setCut(false); setSure(false); if (t.box && !pv()!.sameHost) setGoing(pv())
+    try { await api('POST', `/api/handoffs/${pv()!.id}/commit`, { confirm: true, context: ctx(), untracked: files(), text: text(), actionId: act }); p.onDone(!!text().trim()) } catch (e: any) { if (going() && [0, 502, 503, 504, 524].includes(e.status)) setCut(true); else batch(() => { setErr(e.message); setBusy(false); setGoing(null) }) }
   }
+  // It can take many minutes, so a connection that breaks says nothing about the move. Where the session is does.
+  createEffect(() => { if (cut() && t.target.machineId === sel().m) p.onDone(false) })
   const stop = () => { setStopping(true); api('POST', `/api/threads/${t.id}/stop`, {}).then((r) => { if (!r.stopped) { setErr('The machine is offline, so the turn cannot be confirmed as stopped.'); setStopping(false) } }, (e) => { setErr(e.message); setStopping(false) }) }
-  return <Sheet title="Continue on" onClose={close}><Show when={!running()} fallback={
+  return <Sheet title="Continue on" onClose={() => going() ? setSure(true) : close()}><Show when={!going()} fallback={<Moving pv={going()!} cut={cut()} sure={sure()} onKeep={() => setSure(false)} onCancel={close} />}><Show when={!running()} fallback={
     <div class="stack"><p>A turn is still running on {t.label.machine}. {free || t.box ? 'The session moves' : 'Files move'} only when it has stopped.</p>
       <div class="actions"><button class="line" onClick={close}>Wait for turn</button><button class="primary" disabled={stopping()} onClick={stop}>{stopping() ? 'Waiting for it to stop…' : 'Stop and continue'}</button></div><Err m={err()} /></div>}>
     <div class="stack">
-      <Show when={!t.box} fallback={<p class="mut">The session stays in its box on {t.label.machine}, with all its files. Only the login changes.</p>}><Select label="Machine" value={sel().m} disabled={busy()} items={usable().map((x) => ({ value: x.id, label: `${x.name}${x.id === t.target.machineId ? ' (current)' : ''}${x.online ? '' : ' · offline'}` }))} onChange={(v) => { const l = usable().find((x) => x.id === v)?.inventory?.profiles; batch(() => { setModel(''); setSel({ m: v, p: l?.find((x) => x.status === 'ready' && x.adapter === t.label.adapter)?.id ?? l?.[0]?.id ?? '' }) }) }} /></Show>
+      <Show when={!t.box || usable().length > 1}><Select label="Machine" value={sel().m} disabled={busy()} items={usable().map((x) => ({ value: x.id, label: `${x.name}${x.id === t.target.machineId ? ' (current)' : ''}${!x.online ? ' · offline' : t.box && x.id !== t.target.machineId && !x.inventory?.moves ? ' · has to update' : ''}` }))} onChange={(v) => { const l = usable().find((x) => x.id === v)?.inventory?.profiles; batch(() => { setModel(''); setSel({ m: v, p: l?.find((x) => x.status === 'ready' && x.adapter === t.label.adapter)?.id ?? l?.[0]?.id ?? '' }) }) }} /></Show>
       <Select label="Login" value={sel().p} disabled={busy()} items={profiles().map((x) => ({ value: x.id, label: profileText(x) + (sel().m === t.target.machineId && x.id === t.target.profileId ? ' · current' : '') }))} onChange={(v) => batch(() => { setModel(''); setSel({ ...sel(), p: v }) })} />
       <Select label="Model" value={model()} disabled={busy()} items={modelChoices(login())} onChange={setModel} />
     </div>
-    <Show when={same()}><p class="mut">{!t.box ? 'This is the current destination. Choose another login or machine.' : profiles().length > 1 ? 'This is the current login. Choose another.' : `There is no other login for it on ${t.label.machine}. You can add one under Machines.`}</p></Show>
-    <Show when={!same() && !pv() && !err()}><p class="mut" role="status">{free || t.box ? 'Checking the destination…' : 'Checking files and destination…'}</p></Show>
+    <Show when={same()}><p class="mut">{!t.box || usable().length > 1 ? 'This is the current destination. Choose another login or machine.' : profiles().length > 1 ? 'This is the current login. Choose another.' : `There is no other login for it on ${t.label.machine}. You can add one under Machines.`}</p></Show>
+    <Show when={!!t.box && !!m()?.inventory && !profiles().length}><p class="mut">{logins ? 'This project allows no login that is' : 'There is no login'} on {m()!.name}.</p></Show>
+    <Show when={!same() && !pv() && !err() && !!sel().p}><p class="mut" role="status">{free || t.box ? 'Checking the destination…' : 'Checking files and destination…'}</p></Show>
     <Show when={pv()} keyed>{(pv) => { const insp = pv.inspection
       return <>
         <div class="box pad stack" style={{ margin: 0 }}>
-          <Show when={pv.blockers.length} fallback={<div class="row ok"><Icon n="check" /><b>{t.box ? 'Stays in its box' : free ? pv.sameHost ? 'Stays in the home directory' : 'Continues in the home directory there. Files stay where they are.' : pv.sameHost ? 'Keeps the current checkout' : `Matching base ${insp?.head?.slice(0, 8)}, new worktree`}</b></div>}><For each={pv.blockers}>{(b) => <div class="row err" style={{ 'align-items': 'start' }}><Icon n="hand" /><span>{b}</span></div>}</For></Show>
-          <Show when={!pv.sameHost && !free} fallback={<Show when={!t.box}><small class="path" title={pv.destination}><bdi>{pv.destination}</bdi></small></Show>}><Show when={insp} keyed>{(insp) => <>
+          <Show when={pv.blockers.length} fallback={<div class="row ok"><Icon n="check" /><b>{t.box ? pv.sameHost ? 'Stays in its box' : 'Everything comes along' : free ? pv.sameHost ? 'Stays in the home directory' : 'Continues in the home directory there. Files stay where they are.' : pv.sameHost ? 'Keeps the current checkout' : `Matching base ${insp?.head?.slice(0, 8)}, new worktree`}</b></div>}><For each={pv.blockers}>{(b) => <div class="row err" style={{ 'align-items': 'start' }}><Icon n="hand" /><span>{b}</span></div>}</For></Show>
+          <Show when={!pv.sameHost && !free} fallback={<Show when={!t.box} fallback={<small>All files stay as they are. Only the login changes.</small>}><small class="path" title={pv.destination}><bdi>{pv.destination}</bdi></small></Show>}><Show when={pv.box}>{(x) => <Along box={x()} to={pv.to.machine} setup={!!hub.state?.projects.find((y) => y.id === t.projectId)?.setup.trim()} />}</Show><Show when={insp} keyed>{(insp) => <>
             <small>{insp.files.length} changed file{insp.files.length === 1 ? '' : 's'}, {size(insp.patchBytes)}. Staged and unstaged state is preserved. Ignored files and credentials stay behind.</small>
             <For each={insp.files}>{(f) => <div class="row mono"><span class="path" title={f.path}><bdi>{f.path}</bdi></span><span class="amt">{f.staged ? 'staged ' : ''}<span class="add-t">+{f.additions ?? 'bin'}</span> <span class="del-t">−{f.deletions ?? 'bin'}</span></span></div>}</For>
             <Show when={insp.untracked.length}><div><small>Untracked files. Select the ones to include:</small><For each={insp.untracked}>{(u) => <Check disabled={!!u.blocked || busy()} checked={files().includes(u.path)} onChange={(v) => setFiles(v ? [...files(), u.path] : files().filter((x) => x !== u.path))}><span class="path mono" title={u.path}><bdi>{u.path}</bdi></span><small class="amt">{u.blocked ? `stays: ${u.blocked}` : size(u.size)}</small></Check>}</For></div></Show></>}</Show></Show>
@@ -61,8 +65,21 @@ export function MoveSheet(p: { t: ThreadSummary; draft: string; onClose: () => v
         <Show when={pv.mode !== 'native'} fallback={<p>The whole conversation comes along.</p>}><Fold class="box" style={{ margin: 0 }} summary={<>Review and edit context <small class="amt">{ctx().length.toLocaleString()} characters</small></>}><div class="pad stack"><textarea class="edit" aria-label="Context to send" value={ctx()} maxLength={24000} disabled={busy()} onInput={(e) => setCtx(e.target.value)} /><small>Left out: {pv.omitted.join('. ')}.</small></div></Fold></Show>
         <label class="f">Next instruction<textarea class="edit" style={{ 'min-height': '70px', 'font-family': 'inherit' }} value={text()} disabled={busy()} onInput={(e) => setText(e.target.value)} /></label></> }}</Show>
     <Err m={err()} />
-    <div class="actions"><button class="line" onClick={close}>Cancel</button><Show when={err() || pv()?.blockers.length}><button class="line" disabled={busy()} onClick={() => setNonce(nonce() + 1)}>Check again</button></Show><button class="primary" disabled={!pv() || !!pv()!.blockers.length || busy()} onClick={commit}>{busy() ? 'Moving…' : login() ? `Continue on ${cap(login()!.adapter)} · ${login()!.label}` : 'Continue'}</button></div>
-  </Show></Sheet>
+    <div class="actions"><button class="line" onClick={close}>Cancel</button><Show when={err() || pv()?.blockers.length}><button class="line" disabled={busy()} onClick={() => setNonce(nonce() + 1)}>Check again</button></Show><button class="primary" disabled={!pv() || !!pv()!.blockers.length || busy()} onClick={commit}>{busy() ? 'Moving…' : t.box && sel().m !== t.target.machineId ? `Continue on ${m()?.name}` : login() ? `Continue on ${cap(login()!.adapter)} · ${login()!.label}` : 'Continue'}</button></div>
+  </Show></Show></Sheet>
+}
+/** What comes along to another machine, and what does not. */
+function Along(p: { box: { bytes: number; left: string[] }; to: string; setup: boolean }) {
+  const List = () => <ul class="left mono"><For each={p.box.left}>{(x) => <li class="path" title={x}><bdi>{x}</bdi></li>}</For></ul>, n = () => p.box.left.length
+  return <><small>{size(p.box.bytes)}. All files with their branches, commits and changes, pushed or not, and ignored files such as .env.</small>
+    <Show when={n()}><Show when={n() > 4} fallback={<div><small>Stays behind, because it can be made again:</small><List /></div>}><Fold head="summary fold" summary={<><Icon n="chev" />{n()} folders stay behind</>}><small>They can be made again:</small><List /></Fold></Show></Show>
+    <Show when={p.setup}><small>The setup command runs again on {p.to}.</small></Show></>
+}
+/** Closing the dialog would cancel the move, so that is only done when it is meant. */
+function Moving(p: { pv: HandoffPreview; cut: boolean; sure: boolean; onKeep: () => void; onCancel: () => void }) {
+  return <div class="stack"><div class="stack tight" role="status"><b>Moving to {p.pv.to.machine}…</b><div class="meter going"><div /></div><small>{p.pv.box ? `${size(p.pv.box.bytes)}. ` : ''}Until all of it is there, the session stays on {p.pv.from.machine}.</small></div>
+    <Show when={p.cut}><p class="warn-t">The connection was interrupted. The move may still go on, and this closes when it is done.</p></Show>
+    <Show when={p.sure} fallback={<div class="actions"><button class="line" onClick={p.onCancel}>Cancel the move</button></div>}><p>Cancel the move? The session then stays on {p.pv.from.machine}, as it was.</p><div class="actions"><button class="line" ref={(e) => queueMicrotask(() => e.focus())} onClick={p.onKeep}>Keep moving</button><button class="line danger" onClick={p.onCancel}>Cancel the move</button></div></Show></div>
 }
 
 export function DiffSheet(p: { t: ThreadSummary; m?: MachineView; /** A worktree its agent made, instead of where the session works. */ tree?: string; onClose: () => void }) {
@@ -114,7 +131,7 @@ export function ProjectSheet(p: { p: ProjectView; ms: MachineView[]; onClose: ()
         <Show when={some()}><div><For each={all()}>{(l) => <Check checked={some()!.includes(l.id)} onChange={(on) => limit(on ? [...some()!, l.id] : some()!.filter((y) => y !== l.id))}><span class="clip">{profileText(l)}</span></Check>}</For></div><Show when={!some()!.length}><Err m="Choose at least one." /></Show></Show>
         <small>A session can change to any login in its box, and its agent can read them all. Choose only some to keep others away from this project, such as your personal account.</small></div>
       <ImageField value={image()} onChange={setImage} />
-      <section class="stack tight" aria-label="SSH key"><div class="f">Public SSH key</div><Show when={was && here()} fallback={<small>{was ? 'Each machine has its own key.' : 'Private repositories need a key.'} Save, and it is shown here.</small>}><PublicKey project={x} /></Show></section></Show><Err m={err()} />
+      <Show when={was}><ProjectKey project={x} /></Show></Show><Err m={err()} />
     <div class="actions"><Show when={x.empty}><button type="button" class="danger" disabled={busy()} title={was ? undefined : 'The folder on the machine stays'} onClick={() => void act(() => api('DELETE', `/api/projects/${x.id}`), p.onRemoved)}>Remove project</button></Show><button class="primary push" disabled={busy() || !name().trim() || wrong()}>Save</button></div></form></Sheet>
 }
 

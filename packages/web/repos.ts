@@ -7,6 +7,9 @@ export const boxState = (t: ThreadSummary, m?: MachineView) => m?.inventory?.box
 /** A path as seen from the home of the box. */
 export const inside = (path: string) => path.startsWith(BOX_HOME + '/') ? path.slice(BOX_HOME.length + 1) : path
 export const nameOf = (r: BoxRepo) => inside(r.path).split('/').filter(Boolean).at(-1) ?? r.path
+/** owner/name in lower case, if the address is one at GitHub. `host` is another for GitHub Enterprise. */
+export function gitHubName(url: string, host = 'github.com') { const m = url.match(/^(?:https:\/\/|ssh:\/\/(?:[\w.-]+@)?|[\w.-]+@)([A-Za-z0-9.-]+)(?::\d+)?[/:]([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/); return m && m[1]!.toLowerCase() === host ? `${m[2]}/${m[3]}`.toLowerCase() : null }
+export const hostOf = (url: string) => url.match(/^(?:\w+:\/\/)?(?:[^@/]+@)?([^:/]+)/)?.[1] ?? url
 /** The name of a repository from its address. */
 export const repoName = (url: string) => url.replace(/\/+$/, '').split(/[/:]/).at(-1)!.replace(/\.git$/, '')
 

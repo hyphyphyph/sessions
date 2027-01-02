@@ -2,10 +2,10 @@ import * as menu from '@zag-js/menu'
 import { normalizeProps, useMachine } from '@zag-js/solid'
 import { createMemo, createSignal, createUniqueId, For, Show } from 'solid-js'
 import { Portal } from 'solid-js/web'
-import type { BoxRepo, MachineView, ProjectView, ThreadSummary } from '../protocol/index.ts'
+import type { BoxRepo, MachineView, ThreadSummary } from '../protocol/index.ts'
 import { api } from './api.ts'
 import { n } from './branches.tsx'
-import { boxState, inside, nameOf, noBoxes, reposWrong } from './repos.ts'
+import { boxState, inside, nameOf, noBoxes } from './repos.ts'
 import { Copy, Err, Icon, Sheet, tell } from './ui.tsx'
 
 const work = (r: BoxRepo) => [r.changed && n(r.changed, 'changed file'), r.ahead && n(r.ahead, 'unpushed commit')].filter(Boolean).join(' · ')
@@ -14,20 +14,6 @@ const work = (r: BoxRepo) => [r.changed && n(r.changed, 'changed file'), r.ahead
 export function BoxTrouble(p: { m: MachineView; children?: any }) {
   const parts = () => { const why = noBoxes(p.m) ?? '', x = why.match(/^(.*\brun:)\s*(\S.*)$/s); return x ? { text: x[1]!, cmd: x[2]! } : { text: why, cmd: '' } }
   return <Show when={noBoxes(p.m)}><div class="notice warn" role="status" aria-label={`Boxes on ${p.m.name}`}><Icon n="hand" /><div class="grow stack tight"><div><b>Boxes are not ready on {p.m.name}.</b> {parts().text}</div><Show when={parts().cmd}><div class="codebox"><pre>{parts().cmd}</pre><Copy text={parts().cmd} label="Copy command" /></div></Show>{p.children}</div></div></Show>
-}
-
-/** Only complains once the user is done writing. */
-export function Repos(p: { value: string; onChange: (v: string) => void }) {
-  const [left, setLeft] = createSignal(false)
-  return <div class="stack tight"><label class="f">Repositories, one on each line<textarea class="edit short" aria-label="Repositories" spellcheck={false} autocapitalize="off" rows={3} placeholder="git@github.com:you/app.git" value={p.value} onBlur={() => setLeft(true)} onInput={(e) => { setLeft(false); p.onChange(e.target.value) }} /></label>
-    <Err m={left() ? reposWrong(p.value) : ''} /><small>Each new box gets its own copy of them. Without any, a box starts empty.</small></div>
-}
-/** The public half of the SSH key that the boxes of a project use. */
-export function PublicKey(p: { project: ProjectView }) {
-  const [key, setKey] = createSignal(''), [err, setErr] = createSignal(''), load = () => { setErr(''); api<{ publicKey: string }>('GET', `/api/projects/${p.project.id}/key`).then((r) => setKey(r.publicKey.trim()), (e) => setErr(e.message)) }
-  load()
-  return <div class="stack tight"><Show when={key()} fallback={<Show when={err()} fallback={<small role="status">Reading the key…</small>}><div class="row"><Err m={err()} /><button type="button" class="line push" onClick={load}>Try again</button></div></Show>}><div class="codebox key"><pre aria-label="Public SSH key">{key()}</pre><Copy text={key()} label="Copy the key" /></div></Show>
-    <small>Private repositories need this key, and an address that starts with git@ or ssh://. At GitHub, add it in the repository under Settings, Deploy keys. Allow write access if sessions should push. A deploy key works for one repository. For several, add it to your account under Settings, SSH and GPG keys.</small></div>
 }
 
 /** In the header: the repositories in the box, as they are now. */
