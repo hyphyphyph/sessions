@@ -170,6 +170,8 @@ export const Bundle = z.object({
 export type Bundle = z.infer<typeof Bundle>
 
 // ---- hub -> daemon RPC ----
+/** Said by either machine when the connection ended while a box was on its way. The other one often knows why. */
+export const MOVE_BROKEN = 'The connection was lost while the box was on its way.'
 // ---- branches ----
 const Sha = z.string().regex(/^[0-9a-f]{40,64}$/)
 export const BranchName = z.string().max(250).regex(/^[^-\x00-\x20\x7f~^:?*[\\][^\x00-\x20\x7f~^:?*[\\]*$/)
@@ -292,12 +294,14 @@ export const Rpc = {
   'box.stop': z.object({ thread: Id }),
   /** Deletes the boxes of all other sessions that are not running and would lose nothing. */
   'box.keep': z.object({ threads: z.array(Id).max(100_000) }),
-  /** What `box.send` would send, about. */
-  'box.look': z.object({ thread: Id }),
+  /** What `box.send` would send, about. Without a session only what there is room for. */
+  'box.look': z.object({ thread: Id.optional() }),
   /** Packs the box of a session and sends it to the hub: `PUT /api/daemon/moves/<move>`. The box stays as it is. */
   'box.send': z.object({ thread: Id, move: Id }),
   /** Fetches it with `GET` from there into a new box, in place of one that is left here from before. */
   'box.receive': z.object({ thread: Id, move: Id, box: BoxSpec }),
+  /** Ends either of them. A connection that only stands still would not tell. */
+  'box.drop': z.object({ move: Id }),
   'profiles.check': z.object({}),
   'daemon.update': z.object({}),
 } as const
@@ -337,9 +341,10 @@ export type RpcResult = {
   'box.delete': { gone: boolean; /** What would be lost. */ repos: BoxRepo[] }
   'box.stop': { ok: true }
   'box.keep': { ok: true }
-  'box.look': { bytes: number; /** Folders that stay behind because they can be made again, such as node_modules. */ left: string[] }
+  'box.look': { bytes: number; /** Folders that stay behind because they can be made again, such as node_modules. */ left: string[]; /** Bytes the disk has room for. */ free?: number }
   'box.send': { bytes: number; sha256: string }
   'box.receive': { bytes: number; sha256: string }
+  'box.drop': { ok: true }
   'profiles.check': { ok: true }
   'daemon.update': { ok: true }
 }

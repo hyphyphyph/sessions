@@ -13,8 +13,8 @@ async function pretend(w: World, name: string) {
   const secret = randomUUID(), e = await (await fetch(w.origin + '/api/enroll', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name, credentialHash: sha(secret) }) })).json()
   const id = (await w.admin.ok('POST', '/api/enrollments/approve', { code: e.code, fingerprint: e.fingerprint })).id as string, runs = new Map<string, any>(); let ws: WebSocket, n = 0
   const m = {
-    id, calls: [] as Call[], answers: {} as Partial<Record<RpcName, (p: any) => any>>, /** Turns end at once unless this is off. */ quick: true,
-    inv: { hostname: name, osUser: 'agent', daemonVersion: '1', folder: '/code', home: '/home/x', worktrees: true, trees: true, branches: true, subs: true, files: true, carry: true, terminal: { sudo: false }, profiles: [login('personal', 'Personal'), login('work', 'Work'), login('codex', 'Codex', 'codex')], checkouts: [{ id: 'c1', projectId: 'repo1', project: 'Outboard', path: '/code/outboard', branch: 'main', worktree: false }, { id: 'c2', projectId: 'repo2', project: 'Rudder', path: '/code/rudder', branch: 'main', worktree: false }], boxes: { ready: true, list: [] } } as Inventory,
+    id, secret, calls: [] as Call[], answers: {} as Partial<Record<RpcName, (p: any) => any>>, /** Turns end at once unless this is off. */ quick: true,
+    inv: { hostname: name, osUser: 'agent', daemonVersion: '1', folder: '/code', home: '/home/x', worktrees: true, trees: true, branches: true, subs: true, files: true, carry: true, moves: true, terminal: { sudo: false }, profiles: [login('personal', 'Personal'), login('work', 'Work'), login('codex', 'Codex', 'codex')], checkouts: [{ id: 'c1', projectId: 'repo1', project: 'Outboard', path: '/code/outboard', branch: 'main', worktree: false }, { id: 'c2', projectId: 'repo2', project: 'Rudder', path: '/code/rudder', branch: 'main', worktree: false }], boxes: { ready: true, list: [] } } as Inventory,
     of: (method: RpcName) => m.calls.filter((c) => c.method === method).map((c) => c.p),
     last: (method: RpcName) => m.of(method).at(-1),
     emit(runId: string, body: DaemonBody) { const r = runs.get(runId); ws.send(JSON.stringify({ t: 'events', events: [{ n: ++n, id: randomUUID(), runId, threadId: r.threadId, generation: r.generation, at: Date.now(), body }] })) },
@@ -118,7 +118,7 @@ test('what cannot be done yet, or not there, is refused plainly', async () => {
   const id = await make({ name: 'Limits' }); await put(id, { logins: ['work'] }); const said = async (r: Promise<any>) => { const x = await r; return [x.status, x.body.error] }
   expect(await said(begin(box(), id))).toEqual([403, expect.stringContaining('Personal is not among the logins')]); expect((await w.admin.state()).threads.some((t: any) => t.projectId === id)).toBe(false)
   expect((await said(begin(box('work'), id, w.admin, { worktree: { from: null } })))[1]).toContain('worktree'); expect((await said(begin({ ...box(), checkoutId: 'box:' + randomUUID() })))[0]).toBe(400)
-  const one = await started(box('work'), id); await w.admin.idle(one); expect(await said(w.admin.req('POST', `/api/threads/${one}/handoffs`, { machineId: N.id, profileId: 'work' }))).toEqual([409, 'A session in a box cannot move to another machine yet.'])
+  const one = await started(box('work'), id); await w.admin.idle(one)
   let back = await report(M, { boxes: { ready: false, why: 'Podman is missing.', list: [] } }); expect(await said(begin(box()))).toEqual([409, 'snotrock cannot run sessions in boxes. Podman is missing.']); expect((await said(w.admin.say(one, 'x')))[0]).toBe(409); await back()
   back = await report(M, { boxes: undefined }); expect(await said(begin(box()))).toEqual([409, 'Update the daemon on snotrock to run sessions in boxes.']); await back()
   await put(id, { logins: ['personal'] }); expect(await said(w.admin.say(one, 'x'))).toEqual([403, expect.stringContaining('Work is not among')])
@@ -134,6 +134,43 @@ test('another login in the same box', async () => {
   await put(id, { logins: ['codex'] }); expect((await move('work')).h.blockers).toEqual([expect.stringContaining('Work is not among')])
   await put(id, { logins: null }); const late = await move('personal'); await put(id, { logins: ['codex'] }); expect((await late.go()).status).toBe(403); expect((await w.admin.thread(one)).target.profileId).toBe('codex')
 })
+
+/** Like `send` and `receive` of a real daemon, with a few bytes. */
+const road = (m: Machine, move: string, o: RequestInit = {}) => fetch(`${w.origin}/api/daemon/moves/${move}`, { headers: { authorization: `Bearer ${m.id}.${m.secret}` }, ...o }), sum = (b: string) => ({ bytes: b.length, sha256: sha(b) })
+const send = (body: string, told = body) => async (p: any) => { const r = await road(M, p.move, { method: 'PUT', body }); if (!r.ok) throw new Error('not taken'); return sum(told) }, receive = async (p: any) => sum(await (await road(N, p.move)).text())
+test('a box goes to another machine, and what stands in its way is said before', async () => {
+  const id = await make({ name: 'Moves' }), one = await started(box(), id); await w.admin.idle(one); M.answers['box.look'] = () => ({ bytes: 2e9, left: ['boat/node_modules'], free: 1 }); N.answers['box.look'] = () => ({ bytes: 0, left: [], free: 9e9 })
+  const prep = (profileId = 'personal') => w.admin.ok('POST', `/api/threads/${one}/handoffs`, { machineId: N.id, profileId }), go = (h: any, text = '') => w.admin.req('POST', `/api/handoffs/${h.id}/commit`, { confirm: true, context: h.context, untracked: [], text, actionId: act() }), rows = () => w.hub.db.rows('select source, target, done_at from moves where thread_id=$1', [one])
+  expect(await prep()).toMatchObject({ mode: 'native', sameHost: false, blockers: [], box: { bytes: 2e9, left: ['boat/node_modules'] }, destination: '/home/agent' }); expect(await prep('codex')).toMatchObject({ mode: 'portable', context: expect.stringContaining('The box has moved to another machine, brainrock') })
+  const stops = async (why: any[]) => { const h = await prep(); expect(h.blockers).toEqual(why); expect((await go(h)).status).toBe(409) }
+  N.answers['box.look'] = () => ({ bytes: 0, left: [], free: 1e9 }); await stops(['brainrock has not enough disk space: the box needs about 2.0 GB, and 1.0 GB are free.']); N.answers['box.look'] = () => ({ bytes: 0, left: [], free: 9e9 })
+  M.answers['box.look'] = () => { throw new Error('The image of this box has no tar.') }; await stops(['The image of this box has no tar.']); M.answers['box.look'] = () => ({ bytes: 5, left: [] })
+  for (const [m, name] of [[M, 'snotrock'], [N, 'brainrock']] as const) {
+    const was = m.inv, set = async (inv: Inventory) => { m.inv = inv; m.report(); await sleep(200) }
+    await set({ ...was, moves: undefined }); await stops([`Update the daemon on ${name} to move sessions in boxes.`]); await set({ ...was, boxes: { ready: false, why: 'Podman is missing.', list: [] } }); await stops([`${name} cannot run sessions in boxes. Podman is missing.`]); await set(was)
+  }
+  await put(id, { logins: ['work'] }); await stops([expect.stringContaining('Personal is not among')]); await put(id, { logins: null })
+  await M.down(); await stops(['snotrock is offline, so the box cannot be moved.']); await M.up(); await N.down(); await stops(['brainrock is offline.']); await N.up()
+  // Only these two machines, each once, and only while it is under way.
+  let move = ''; const codes: number[] = [], ask = async (m: Machine, method: string) => { const r = await road(m, move, { method, ...(method === 'PUT' ? { body: 'evil' } : {}) }); codes.push(r.status); await r.body?.cancel() }
+  N.answers['box.receive'] = async (p) => { move = p.move; for (const [m, x] of [[M, 'GET'], [N, 'PUT'], [N, 'DELETE'], [M, 'PUT']] as const) await ask(m, x); codes.push((await fetch(`${w.origin}/api/daemon/moves/${move}`, { headers: { authorization: `Bearer ${N.id}.wrong` } })).status); const r = await road(N, move); await ask(N, 'GET'); return sum(await r.text()) }
+  M.answers['box.send'] = async (p) => { const r = await send('the whole box')(p); await ask(M, 'PUT'); return r }; M.calls.length = N.calls.length = 0
+  expect((await go(await prep(), 'Go on')).status).toBe(200); await w.admin.idle(one); expect(codes).toEqual([404, 404, 404, 409, 401, 409, 409]); await ask(N, 'GET'); expect(codes.at(-1)).toBe(404)
+  expect(N.last('box.receive')).toEqual({ thread: one, move, box: { repos: ['https://github.com/acme/boat.git'], image: null, setup: '', logins: null, key: 'box:' + id } }); expect(N.last('run.start')).toMatchObject({ prompt: 'Go on', nativeId: 'native-' + one, checkoutId: 'box:' + one }); expect(M.of('run.start')).toEqual([]); expect(M.of('box.stop')).toEqual([{ thread: one }])
+  await until('deleted', () => M.last('box.delete')); expect(M.last('box.delete')).toEqual({ thread: one, force: true }); await until('forgotten', async () => !(await rows()).length); expect((await project(id)).machineId).toBe(M.id); expect((await w.admin.thread(one)).target).toMatchObject({ machineId: N.id, checkoutId: 'box:' + one })
+}, 60_000)
+test('a move that fails changes nothing, and is tidied up on the machine it went to', async () => {
+  const one = await started(box()); await w.admin.idle(one); for (const m of [M, N]) m.answers['box.look'] = () => ({ bytes: 5, left: [] })
+  const go = async () => { const h = await w.admin.ok('POST', `/api/threads/${one}/handoffs`, { machineId: N.id, profileId: 'work' }); return w.admin.req('POST', `/api/handoffs/${h.id}/commit`, { confirm: true, context: h.context, untracked: [], text: '', actionId: act() }) }
+  const fails = async (why: string) => { N.calls.length = 0; expect((await go())).toMatchObject({ status: 409, body: { error: `${why} The session is still on snotrock.` } }); await until('deleted', () => N.last('box.delete')); await until('forgotten', async () => !(await w.hub.db.rows('select 1 from moves where thread_id=$1', [one])).length); expect(M.of('box.delete')).toEqual([]); expect((await w.admin.thread(one)).target.machineId).toBe(M.id) }
+  N.answers['box.receive'] = receive; M.answers['box.send'] = send('a box', 'another'); await fails('What arrived is not what was sent. Try again.')
+  M.answers['box.send'] = () => { throw new Error('Files in the box changed.') }; await fails('Files in the box changed.')
+  M.answers['box.send'] = send('a box'); N.answers['box.receive'] = async (p) => { const r = await road(N, p.move); await r.body!.cancel(); throw new Error('There is not enough disk space.') }; await fails('There is not enough disk space.')
+  N.answers['box.receive'] = receive; await put(await make({ name: 'x' }), {}); M.answers['box.send'] = async (p) => { const r = await send('a box')(p); N.inv = { ...N.inv, boxes: { ready: false, why: 'Gone.', list: [] } }; N.report(); await sleep(200); return r }
+  // Nothing can be deleted there now, so it waits.
+  expect((await go()).body.error).toContain('brainrock cannot run sessions in boxes. Gone.'); expect(await w.hub.db.rows('select done_at from moves where thread_id=$1', [one])).toEqual([{ done_at: null }]); N.calls.length = 0; N.inv = { ...N.inv, boxes: { ready: true, list: [] } }; N.report(); await until('deleted', () => N.last('box.delete'))
+  expect((await w.admin.say(one, 'still here')).status).toBe(200); await w.admin.idle(one); expect(M.last('run.start').threadId).toBe(one)
+}, 60_000)
 
 test('only some may work directly on a machine, and boxes are for everyone with access', async () => {
   expect((await access({ userId: samId, direct: true })).body.error).toContain('access to the machine first'); expect((await access({ userId: samId })).status).toBe(400); expect((await sam.req('POST', `/api/machines/${M.id}/access`, { userId: samId, direct: true })).status).toBe(404)
@@ -176,7 +213,7 @@ test('a box goes with its session, unless work would be lost', async () => {
   // While the machine is away, only the record goes. Then the machine hears of every session that is left, whoever it belongs to and wherever it is now.
   await M.down(); expect((await del(three)).status).toBe(200); expect(M.of('box.delete').some((p) => p.thread === three)).toBe(false); await w.hub.db.rows('update threads set archived=true where id=$1', [two]); M.calls.length = 0
   let free = () => {}; M.answers['box.keep'] = () => new Promise((ok) => { free = () => ok({ ok: true }) }); await M.up(); await until('told', () => M.of('box.keep').length)
-  const left = (await w.hub.db.rows(`select t.id from threads t join segments s on s.id=t.segment_id where s.checkout_id='box:'||t.id and s.machine_id=$1`, [M.id])).map((x) => x.id); expect(M.last('box.keep').threads.toSorted()).toEqual(left.toSorted()); expect(left).toContain(two); expect(left).not.toContain(three); expect((await w.hub.db.rows('select distinct owner from threads where id=any($1)', [left])).length).toBe(2)
+  const left = (await w.hub.db.rows(`select distinct t.id from threads t join segments s on s.thread_id=t.id where s.checkout_id='box:'||t.id and s.machine_id=$1`, [M.id])).map((x) => x.id); expect(M.last('box.keep').threads.toSorted()).toEqual(left.toSorted()); expect(left).toContain(two); expect(left).not.toContain(three); expect((await w.hub.db.rows('select distinct owner from threads where id=any($1)', [left])).length).toBe(2)
   // A box made meanwhile is not in that list, so its first turn waits.
   const fresh = started(box(), id); await sleep(400); expect(M.of('run.start')).toEqual([]); free(); await w.admin.idle(await fresh); expect(M.of('run.start')).toHaveLength(1); M.report(); await sleep(200); expect(M.of('box.keep')).toHaveLength(1)
   // Not before the machine can tell what its boxes hold. Boxes of its old entry are in the list after it was enrolled again.

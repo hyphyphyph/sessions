@@ -2,7 +2,7 @@ import { existsSync, realpathSync, rmdirSync } from 'node:fs'
 import { hostname, userInfo } from 'node:os'
 import { dirname, join } from 'node:path'
 import { BOX, HOME, inBox, Rpc, type BoxSpec, type Checkout, type Inventory, type RpcName, type RpcParams, type RpcResult } from '../protocol/index.ts'
-import { DATA_DIR, loadConfig, saveConfig, VERSION, type Config, type LocalProject } from './config.ts'
+import { DATA_DIR, loadConfig, loadCredential, saveConfig, VERSION, type Config, type LocalProject } from './config.ts'
 import { publicKey } from './box.ts'
 import { Boxes } from './boxes.ts'
 import { dirOf } from './podman.ts'
@@ -72,6 +72,8 @@ export class Runner {
   }
   /** The logins a box gets, always in the same order, so that it is not made again without need. */
   private logins(s: BoxSpec) { return this.cfg.profiles.filter((p) => usable(p) && (!s.logins || s.logins.includes(p.id))).sort((a, b) => a.id < b.id ? -1 : 1) }
+  /** Where boxes pass through on their way to another machine. */
+  private hub() { if (this.closing) throw new Error('The daemon is restarting. Try again in a few seconds.'); return { url: this.cfg.hub!, bearer: `${this.cfg.machineId}.${loadCredential()}` } }
   private folder() { const f = projectsFolder(this.cfg.folder); if (!f) throw new Error('The projects folder of this machine does not exist.'); return f }
   private last: Promise<unknown> = Promise.resolve()
   /** One at a time, so an older answer never arrives after a newer one. */
@@ -80,7 +82,7 @@ export class Runner {
     const checkouts = await each(this.checkouts().filter((c) => existsSync(c.path)).slice(0, MAX_CHECKOUTS), async (c): Promise<Checkout> => ({ id: c.id, projectId: c.projectId, project: c.label, path: c.path, branch: await git.branch(c.path), worktree: c.worktree, name: c.worktree ? this.store.named(c.id)?.name : undefined, activeAt: activeAt(c.path) }))
     return {
       folder: projectsFolder(this.cfg.folder) ?? undefined, home: homeFolder(),
-      hostname: hostname(), osUser: userInfo().username, daemonVersion: VERSION, branches: true, worktrees: true, trees: true, named: true, made: this.watch.made(), subs: true, files: true, carry: true, access: true, terminal: homeFolder() ? terminalSupport() : undefined, boxes: await this.boxes.view(), ...this.self(), checkouts,
+      hostname: hostname(), osUser: userInfo().username, daemonVersion: VERSION, branches: true, worktrees: true, trees: true, named: true, made: this.watch.made(), subs: true, files: true, carry: true, access: true, moves: true, terminal: homeFolder() ? terminalSupport() : undefined, boxes: await this.boxes.view(), ...this.self(), checkouts,
       profiles: this.cfg.profiles.filter(usable).map((p) => ({ id: p.id, label: p.label, adapter: p.adapter, simulated: p.simulated, permission: p.permission === 'acceptEdits' ? 'edits' as const : 'ask' as const, ...(this.health.get(p.id) ?? { status: 'checking' as const, models: [], efforts: [] }) })),
     }
   }
@@ -190,9 +192,10 @@ export class Runner {
     },
     'terminal.open': (p) => { if (this.closing) throw new Error('The daemon is restarting. Try again in a few seconds.'); return this.terminals.open(p.owner, { cols: p.cols, rows: p.rows }, this.checkout(HOME).path) },
     'terminal.keep': async (p) => { await this.terminals.keep(p.owners); return { ok: true } },
-    'box.look': async () => { throw new Error('Not built yet.') },
-    'box.send': async () => { throw new Error('Not built yet.') },
-    'box.receive': async () => { throw new Error('Not built yet.') },
+    'box.look': (p) => this.boxes.measure(p.thread),
+    'box.send': (p) => this.boxes.send(p.thread, p.move, this.hub()),
+    'box.receive': (p) => this.boxes.receive(p.thread, p.move, p.box, this.hub()),
+    'box.drop': (p) => { this.boxes.drop(p.move); return { ok: true } },
     'box.key': async (p) => ({ publicKey: await publicKey(p.key) }),
     'box.delete': (p) => this.boxes.delete(p.thread, p.force),
     'box.stop': async (p) => { await this.boxes.stop(p.thread, (r) => this.turns.cancel(r)); return { ok: true } },
